@@ -72,7 +72,7 @@
     overlay.querySelector('#apply-cancel').addEventListener('click', close);
     ModalUtils.bindOverlayDismiss(overlay, close);
     bindEsc();
-    setTimeout(() => overlay.querySelector('#apply-confirm')?.focus(), 0);
+    setTimeout(() => ModalUtils.focusForKeyboard(overlay.querySelector('#apply-confirm')), 0);
 
     overlay.querySelector('#apply-confirm').addEventListener('click', async () => {
       const btn = overlay.querySelector('#apply-confirm');
@@ -307,7 +307,7 @@
     overlay.querySelector('#apply-cancel').addEventListener('click', close);
     ModalUtils.bindOverlayDismiss(overlay, close);
     bindEsc();
-    setTimeout(() => overlay.querySelector('[data-apply]')?.focus(), 0);
+    setTimeout(() => ModalUtils.focusForKeyboard(overlay.querySelector('[data-apply]')), 0);
 
     // Apply buttons (delegated by data-apply). In edit mode with unsaved edits
     // the actions are: save (save then apply) / nosave (apply the saved state
@@ -437,7 +437,7 @@
       // single-action "got it" / delete confirms). Multi-option dialogs (paste
       // conflicts: append/overwrite/skip) must NOT auto-focus — pressing Enter
       // would then silently pick whatever is focused.
-      if (autoFocus) setTimeout(() => overlay.querySelector('.modal__actions button')?.focus(), 0);
+      if (autoFocus) setTimeout(() => ModalUtils.focusForKeyboard(overlay.querySelector('.modal__actions button')), 0);
 
       const onKey = (e) => {
         if (e.key === 'Escape') { e.preventDefault(); close(null); return; }

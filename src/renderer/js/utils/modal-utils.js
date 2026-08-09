@@ -53,5 +53,24 @@
     overlay.addEventListener('animationend', handler);
   }
 
-  window.ModalUtils = { bindOverlayDismiss, fadeOutOverlay };
+  // Focus an element as if the user had reached it via keyboard, so the
+  // :focus-visible ring shows. A plain JS .focus() does NOT trigger
+  // :focus-visible (that pseudo-class matches only keyboard-initiated focus),
+  // so a programmatically focused button (e.g. a dialog's default action)
+  // would be focused yet show no ring. focus({ focusVisible: true }) tells the
+  // browser to treat this as keyboard-visible focus. Ships in Chrome 145+;
+  // older WebView2 ignores the option (silent degrade — focused, no ring,
+  // Enter still works). Honors the project rule that the focus ring is a
+  // keyboard-position indicator and must not appear for mouse-initiated focus.
+  function focusForKeyboard(el) {
+    if (!el || !el.focus) return;
+    try {
+      el.focus({ focusVisible: true });
+    } catch (_) {
+      // Older engines without FocusOptions support: fall back to plain focus.
+      el.focus();
+    }
+  }
+
+  window.ModalUtils = { bindOverlayDismiss, fadeOutOverlay, focusForKeyboard };
 })();
