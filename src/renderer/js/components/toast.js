@@ -15,7 +15,7 @@
       const iconHtml = icon ? Icons.use(icon) : '';
 
       const renderBody = (rec) => {
-        rec.el.querySelector('.toast__msg').innerHTML = `${iconHtml} ${message}`;
+        rec.el.querySelector('.toast__msg').innerHTML = `${iconHtml}${message}`;
         let badge = rec.el.querySelector('.toast__count');
         if (rec.count > 1) {
           if (!badge) {

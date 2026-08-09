@@ -643,9 +643,9 @@
     // image-but-uncached → placeholder (load() fills it).
     function htmlFor(raw, label) {
       const labelText = `<span class="file-thumb__name" title="${esc(raw)}">${esc(label || '')}</span>`;
-      if (!isImage(raw)) return `${placeholderHtml(raw)} ${labelText}`;
-      if (cache.has(raw)) return `${imgHtml(cache.get(raw))} ${labelText}`;
-      return `${placeholderHtml(raw)} ${labelText}`;
+      if (!isImage(raw)) return `${placeholderHtml(raw)}${labelText}`;
+      if (cache.has(raw)) return `${imgHtml(cache.get(raw))}${labelText}`;
+      return `${placeholderHtml(raw)}${labelText}`;
     }
 
     // Async-fill every `.file-thumb[data-path]` under `root`. `root` may be an
@@ -667,7 +667,7 @@
         if (!isImage(raw)) continue;
         const label = pathBasename(raw);
         if (cache.has(raw)) {                           // rehydrate from cache (fixes same-source siblings)
-          span.innerHTML = `${imgHtml(cache.get(raw))} <span class="file-thumb__name" title="${esc(raw)}">${esc(label)}</span>`;
+          span.innerHTML = `${imgHtml(cache.get(raw))}<span class="file-thumb__name" title="${esc(raw)}">${esc(label)}</span>`;
           continue;
         }
         const p = resolveDiskPath(raw, skPath);
@@ -675,7 +675,7 @@
           const result = await getPreview(p);
           if (result && result.success && result.data) {
             cache.set(raw, result.data);
-            span.innerHTML = `${imgHtml(result.data)} <span class="file-thumb__name" title="${esc(raw)}">${esc(label)}</span>`;
+            span.innerHTML = `${imgHtml(result.data)}<span class="file-thumb__name" title="${esc(raw)}">${esc(label)}</span>`;
           }
         } catch (_) { /* skip failed thumbnail */ }
       }

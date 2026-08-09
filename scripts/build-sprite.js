@@ -22,15 +22,18 @@
 // so never hand-edit inside the sentinels (edit the source files + re-run).
 //
 // Usage:
-//   node scripts/build-sprite.js        # write the merged sprite into index.html
-//   node scripts/build-sprite.js --check # exit 1 if index.html is out of sync (no writes)
+//   node scripts/build-sprite.js         # write the merged sprite into index.html
+//   node scripts/build-sprite.js --check  # exit 1 if index.html is out of sync (no writes)
+//   node scripts/build-sprite.js --watch  # rebuild whenever an icon source file changes
 const fs = require('fs');
 const path = require('path');
 
 const root = path.resolve(__dirname, '..');
 const ICONS_DIR = path.join(root, 'src/renderer/assets/icons');
 const INDEX = path.join(root, 'src/renderer/index.html');
-const checkOnly = process.argv.includes('--check');
+const args = process.argv.slice(2);
+const checkOnly = args.includes('--check');
+const watch = args.includes('--watch');
 
 // Files in icons/ that are NOT sprite symbols (referenced directly via <img>,
 // not through <use>). Add standalone image assets here as needed.
@@ -100,6 +103,66 @@ function toCurrentColor(text) {
     .replace(/(fill|stroke)\s*=\s*"(#000(?:000)?|#fff(?:fff)?|black|white)"/gi, '$1="currentColor"');
 }
 
+// Infer fill="currentColor" on shapes that don't declare a fill and can't
+// inherit one. SVG's default fill is black; AI exports often omit fill on
+// solid shapes, so a bare <rect .../> renders black instead of the theme color.
+//
+// Inheritance rule: if the ROOT <symbol> carries a fill attribute, every shape
+// without its own fill inherits it (e.g. outline icons set fill="none" on the
+// root and let shapes inherit) — those are left alone. Only when the root has
+// NO fill do bare shapes fall through to the SVG default (black), and those get
+// fill="currentColor" so they track the theme. A shape's own stroke doesn't
+// count as a fill declaration — a stroke-only path with no fill still needs a
+// fill to avoid the black default (it just won't be visible behind the stroke).
+const PAINT_TAGS = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'use']);
+function inferPaint(attrs, inner) {
+  if (/\bfill\s*=/.test(attrs)) return inner; // root fill → shapes inherit it
+  return inner.replace(/<([a-zA-Z][\w:-]*)((?:[^>]*?))\/?>/g, (full, tag, attrStr) => {
+    if (!PAINT_TAGS.has(tag)) return full;
+    if (/\bfill\s*=/.test(attrStr)) return full; // shape declares its own fill
+    return `<${tag}${attrStr} fill="currentColor">`;
+  });
+}
+
+// Remove elements that AI marks as hidden. Illustrator exports hidden layers
+// and guide lines as <g display="none">…</g> (after class inlining turns
+// .cls{display:none} into a display="none" attribute). These are editor cruft,
+// not part of the icon — drop the whole subtree. Self-closing hidden tags
+// (<foo ... display="none"/>) are removed too.
+//
+// Handles nested groups by matching balanced open/close tags: from a
+// display="none" opener, scan forward counting same-name open vs close tags
+// until balanced, then cut that span.
+function stripHidden(inner) {
+  // Self-closing hidden elements.
+  let out = inner.replace(/<[a-zA-Z][\w:-]*[^>]*\bdisplay\s*=\s*"none"[^>]*\/>/g, '');
+  // Paired hidden elements (with possible nested same-name children).
+  const openRe = /<([a-zA-Z][\w:-]*)\b[^>]*\bdisplay\s*=\s*"none"[^>]*>/g;
+  let guard = 0;
+  for (;;) {
+    if (++guard > 200) break; // pathological input safety valve
+    const m = openRe.exec(out);
+    if (!m) break;
+    const tag = m[1];
+    const start = m.index;
+    // Walk forward from after the opener, counting same-name open/close depth.
+    let i = start + m[0].length;
+    let depth = 1;
+    const tagRe = new RegExp(`</?${tag}\\b[^>]*>`, 'g');
+    tagRe.lastIndex = i;
+    let tm;
+    while ((tm = tagRe.exec(out)) !== null) {
+      depth += tm[0].startsWith('</') ? -1 : 1;
+      if (depth === 0) { i = tm.index + tm[0].length; break; }
+    }
+    // Cut the hidden element + its subtree. If no closing tag was found, cut
+    // just the opener (malformed input — don't eat the rest of the file).
+    out = out.slice(0, start) + out.slice(i);
+    openRe.lastIndex = start; // re-scan from here (input shortened)
+  }
+  return out;
+}
+
 // Attributes to KEEP on the <svg> (carried onto <symbol>). Everything else
 // (id, version, x, y, style, enable-background, xml:space, xmlns:xlink, …) is
 // Illustrator noise. xmlns* are stripped separately below.
@@ -126,16 +189,23 @@ function sanitize(raw, file) {
   if (!open) throw new Error(`[build-sprite] ${file}: no <svg> opening tag found`);
   let inner = text.slice(open[0].length).replace(/<\/svg>\s*$/, '').trim();
   if (!inner) throw new Error(`[build-sprite] ${file}: empty <svg> body`);
-  // Order matters: strip <style> → inline its rules onto elements → THEN map
-  // hardcoded colors to currentColor. Running currentColor last means it sees
-  // the post-inline attributes (stroke="#000000" on the path), not just the
-  // CSS source (stroke:#000000 inside <style>, which the attr-regex misses).
+  // Order matters: strip <style> → inline its rules onto elements → drop
+  // hidden layers → THEN map hardcoded colors to currentColor. currentColor
+  // runs last so it sees post-inline attributes (stroke="#000000" on the
+  // path), not just the CSS source (stroke:#000000 inside <style>).
   const { rules, inner: stripped } = parseStyles(inner);
   inner = inlineClasses(stripped, rules);
+  inner = stripHidden(inner);
   // Normalize colors on BOTH the <svg> attrs and the inner markup, now that
-  // every style is in attribute form.
+  // every style is in attribute form: hardcoded black/white → currentColor so
+  // icons follow the theme. fill/stroke presence and placement are preserved.
   const attrs = toCurrentColor(cleanSvgAttrs(open[1]));
   inner = toCurrentColor(inner);
+  // Only after color normalization do we know whether the icon declares any
+  // paint at all. If nothing anywhere has fill or stroke (typical of AI solid
+  // exports where shapes are bare), infer fill="currentColor" on each shape so
+  // they don't fall back to the SVG default (black).
+  inner = inferPaint(attrs, inner);
   return { attrs, inner };
 }
 
@@ -178,18 +248,43 @@ function patch() {
   return true;
 }
 
-try {
-  const changed = patch();
-  if (checkOnly) {
-    if (changed) {
-      console.error('[build-sprite] index.html sprite is out of sync with assets/icons/*.svg — run `npm run build:sprite`.');
-      process.exit(1);
+// One-shot merge + report. Returns true if a write happened (or would have,
+// under --check). Exits the process on error or when --check/--watch aren't set.
+function run() {
+  try {
+    const changed = patch();
+    if (checkOnly) {
+      if (changed) {
+        console.error('[build-sprite] index.html sprite is out of sync with assets/icons/*.svg — run `npm run build:sprite`.');
+        process.exit(1);
+      }
+      console.log('[build-sprite] OK — sprite in sync.');
+    } else {
+      console.log(changed ? `[build-sprite] updated sprite in index.html.` : '[build-sprite] already in sync, no changes.');
     }
-    console.log('[build-sprite] OK — sprite in sync.');
-  } else {
-    console.log(changed ? '[build-sprite] updated sprite in index.html.' : '[build-sprite] already in sync, no changes.');
+  } catch (e) {
+    console.error(e.message);
+    if (!watch) process.exit(1);
   }
-} catch (e) {
-  console.error(e.message);
-  process.exit(1);
+}
+
+if (watch) {
+  // Recompile the sprite whenever an icon source file changes. Editors and
+  // Illustrator exports often fire several events per save (write + rename,
+  // or one per changed file in a bulk edit), so debounce: wait until the burst
+  // settles, then merge once. fs.watch recursive is supported natively on
+  // Windows (the project's only target platform).
+  run();
+  let timer = null;
+  fs.watch(ICONS_DIR, { recursive: true }, (event, filename) => {
+    if (!filename || !filename.endsWith('.svg')) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      console.log(`[build-sprite] ${filename} changed — rebuilding...`);
+      run();
+    }, 150);
+  });
+  console.log('[build-sprite] watching assets/icons/*.svg for changes (Ctrl+C to stop)');
+} else {
+  run();
 }

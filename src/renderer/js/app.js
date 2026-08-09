@@ -994,7 +994,7 @@
     const mode = state.get('appMode');
     // The button shows the mode you'll switch TO (not the current one).
     const toEdit = mode === 'use';
-    btnToggleMode.innerHTML = Icons.use(toEdit ? 'edit' : 'pointer') + ' ' + i18n.t(toEdit ? 'mode.edit' : 'mode.use');
+    btnToggleMode.innerHTML = Icons.use(toEdit ? 'edit' : 'pointer') + i18n.t(toEdit ? 'mode.edit' : 'mode.use');
     btnToggleMode.title = toEdit ? i18n.t('mode.switchToEdit') : i18n.t('mode.switchToUse');
   }
 
@@ -1009,7 +1009,7 @@
       const groups = state.get('groups') || [];
       const selGroupIsTable = selGroup != null && (groups.find(g => g.id === selGroup) || {}).type === 'table';
       btnApplyPreset.disabled = (!preset || isNew) && !selGroupIsTable;
-      btnApplyPreset.innerHTML = Icons.use('play') + ' ' + i18n.t('toolbar.apply');
+      btnApplyPreset.innerHTML = Icons.use('play') + i18n.t('toolbar.apply');
     } else {
       const active = state.get('activePresets') || {};
       const atg = state.get('activeTableGroups') || {};
@@ -1030,7 +1030,7 @@
         }
       }
       btnApplyPreset.disabled = !skin || total === 0;
-      btnApplyPreset.innerHTML = total > 0 ? Icons.use('play') + ' ' + i18n.t('toolbar.applyCount', { count: total }) : Icons.use('play') + ' ' + i18n.t('toolbar.apply');
+      btnApplyPreset.innerHTML = total > 0 ? Icons.use('play') + i18n.t('toolbar.applyCount', { count: total }) : Icons.use('play') + i18n.t('toolbar.apply');
     }
     btnToggleMode.disabled = !skin;
     // Rescan is use-mode only (editing assumes a stable skin on disk).

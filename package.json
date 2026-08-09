@@ -11,6 +11,7 @@
     "sync-version": "node scripts/sync-version.js",
     "version:check": "node scripts/sync-version.js --check",
     "build:sprite": "node scripts/build-sprite.js",
-    "sprite:check": "node scripts/build-sprite.js --check"
+    "sprite:check": "node scripts/build-sprite.js --check",
+    "sprite:watch": "node scripts/build-sprite.js --watch"
   }
 }

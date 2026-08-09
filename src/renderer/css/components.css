@@ -346,8 +346,10 @@ button.form-input.dd-trigger:disabled {
 }
 .skin-item__icon {
   width: 20px;
-  text-align: center;
   font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .skin-item__name {
   flex: 1;
@@ -696,7 +698,12 @@ tr[data-group-parent] .file-thumb__icon {
 .toast--warning { border-left: 3px solid var(--warning); }
 .toast--info { border-left: 3px solid var(--info); }
 .toast:hover { background: var(--bg-hover); }
-.toast__msg { flex: 1; }
+.toast__msg {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 /* Repeat counter for identical consecutive toasts (xN). A direct child of
    .toast (a flex row) so margin-left:auto pins it to the right edge. */
 .toast__count {
@@ -1889,7 +1896,7 @@ tr[data-group-parent] .file-thumb__icon {
 .preset-tree__group-header {
   display: flex;
   align-items: center;
-  padding: 5px 8px 5px 4px;
+  padding: 5px 8px;
   gap: 6px;
   cursor: default;
   user-select: none;
@@ -1928,8 +1935,10 @@ tr[data-group-parent] .file-thumb__icon {
 .preset-tree__collapse-icon {
   font-size: 14px;
   color: var(--text-muted);
-  width: 14px;
-  text-align: center;
+  width: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
   cursor: pointer;
 }
@@ -2016,7 +2025,7 @@ tr[data-group-parent] .file-thumb__icon {
 .preset-tree__item {
   display: flex;
   align-items: center;
-  padding: 5px 8px 5px 4px;
+  padding: 5px 8px;
   cursor: pointer;
   gap: 6px;
   border-radius: 4px;
@@ -2045,6 +2054,9 @@ tr[data-group-parent] .file-thumb__icon {
 }
 .preset-tree__item-icon {
   font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
 }
 .preset-tree__item-name {
@@ -2220,6 +2232,9 @@ tr[data-group-parent] .file-thumb__icon {
 :is(#tab-tint,#tab-layer) .tint-guide__arrow {
   font-size: 8px;
   line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 :is(#tab-tint,#tab-layer) .tint-preview__empty {
   position: absolute;
@@ -2315,6 +2330,9 @@ tr[data-group-parent] .file-thumb__icon {
   font-size: 11px;
   padding: 0 2px;
   line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   transition: color var(--transition-fast);
 }
 :is(#tab-tint,#tab-layer) .crop-tile-dir:hover {
