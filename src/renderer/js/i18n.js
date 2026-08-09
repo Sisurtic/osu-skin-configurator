@@ -163,6 +163,12 @@
       const v = t(el.getAttribute('data-i18n-title'));
       if (v) el.title = v;
     }
+    // Titles were (re)written into the native `title` attribute — hand them off
+    // to the custom Tooltip so they live in data-tt and the native tooltip
+    // never appears. migrateAll is a no-op before Tooltip.enable() ran.
+    if (window.Tooltip && typeof window.Tooltip.migrateAll === 'function') {
+      window.Tooltip.migrateAll();
+    }
     const ph = document.querySelectorAll('[data-i18n-placeholder]');
     for (const el of ph) {
       const v = t(el.getAttribute('data-i18n-placeholder'));

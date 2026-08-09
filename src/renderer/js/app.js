@@ -97,6 +97,9 @@
     }
 
     try {
+      // Dismiss any tooltip before the mode-switch animation starts, so it
+      // doesn't linger over the exiting layer.
+      if (window.Tooltip) Tooltip.hide();
       if (toEdit) {
         // use → edit: use-layer exits left + selector fades out (parallel);
         // AFTER they're gone, flip the mode (which fills the edit-layer + editor),
@@ -218,6 +221,10 @@
     } catch (_) { /* ignore — empty palette is fine */ }
 
     i18n.applyLocale();
+
+    // Activate the global custom tooltip (delegated; covers all current and
+    // future elements with a `title` attribute, replacing native tooltips).
+    if (window.Tooltip) Tooltip.enable();
 
     // Register the full re-render hook so language switches update everything
     // in one frame (no reload).
@@ -465,6 +472,10 @@
   // from in-memory editData, so form values are preserved; only labels
   // re-translate) and re-fire only display-only keys.
   function rerenderAll() {
+    // Any visible tooltip anchors into DOM that's about to be rebuilt — clear
+    // it first so it never dangles over stale content (mode switch, view swap,
+    // preset/skin change all flow through here).
+    if (window.Tooltip) Tooltip.hide();
     i18n.applyStatic();
     const keys = ['osuPath', 'presetDirty', 'activePresets', 'activeTableGroups',
                   'presets', 'groups', 'rootChildren'];

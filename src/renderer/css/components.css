@@ -2831,3 +2831,32 @@ tr[data-group-parent] .file-thumb__icon {
   background: var(--text-primary);
 }
 
+/* ── Custom Tooltip ──
+   Replaces every native `title` tooltip (utils/tooltip.js intercepts hovers
+   via document-level delegation). Single shared element, position:fixed with
+   viewport-relative coords set in JS. Sits above every other surface. */
+.tooltip {
+  position: fixed;
+  z-index: 10010;
+  max-width: 280px;
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  /* pre-line: literal \n in the text renders as a line break, and long text
+     wraps at max-width. (textContent is used, so \n isn't auto-converted.) */
+  white-space: pre-line;
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-pop);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity var(--transition-fast), transform var(--transition-fast);
+}
+.tooltip.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
