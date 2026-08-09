@@ -63,6 +63,9 @@
     const COUNT = 360 / STEP;
     const grid = overlay.querySelector('#skin-meta-hue-grid');
     let currentHue = snap(initialHue);
+    // Suppress the accent-hue transition while the dialog is open so dragging
+    // the hue picker tracks the pointer instantly. Removed in close().
+    document.documentElement.classList.add('no-accent-transition');
 
     function snap(h) { return (Math.round((((h % 360) + 360) % 360) / STEP) * STEP) % 360; }
 
@@ -111,6 +114,8 @@
     function close() {
       if (onKey) document.removeEventListener('keydown', onKey);
       onKey = null;
+      // Re-enable the accent-hue transition now that live picking is over.
+      document.documentElement.classList.remove('no-accent-transition');
       if (overlay) {
         const ov = overlay; overlay = null;
         ModalUtils.fadeOutOverlay(ov, () => ov.remove());

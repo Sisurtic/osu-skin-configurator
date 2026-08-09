@@ -77,20 +77,26 @@
       // No skin selected: the welcome page (view-welcome) is shown on top via
       // switchView, so leave the selector empty — don't render a noSkin state
       // (it would flash when switching skins before the new data loads).
+      viewEl.classList.remove('centered-view');
       viewEl.innerHTML = '';
       return;
     }
 
     if (presets.length === 0 && groups.length === 0) {
+      // Center the card like the welcome view: the centered-view class goes on
+      // viewEl (#view-selector) itself, not a wrapper div, so align/justify
+      // land on the flex container directly.
+      viewEl.classList.add('centered-view');
       viewEl.innerHTML = `
-        <div class="empty-state">
-          <div class="empty-state__icon">${Icons.use('file')}</div>
-          <div class="empty-state__title">${i18n.t('selector.none')}</div>
-          <div class="empty-state__desc">${i18n.t('selector.noneHint')}</div>
+        <div class="card">
+          <div class="card__icon">${Icons.use('file')}</div>
+          <div class="card__title">${i18n.t('selector.none')}</div>
+          <div class="card__desc">${i18n.t('selector.noneHint')}</div>
         </div>
       `;
       return;
     }
+    viewEl.classList.remove('centered-view');
 
     const presetMap = new Map(presets.map(p => [p.id, p]));
     const groupMap = new Map(groups.map(g => [g.id, g]));

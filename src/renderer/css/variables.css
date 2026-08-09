@@ -3,8 +3,20 @@
   inherits: false;
   initial-value: 100%;
 }
+/* Register --accent-hue as an animatable number so transitions on it interpolate
+   smoothly. Every accent shade (hsl(var(--accent-hue)…)) then fades together when
+   applyAccent() changes the hue on skin switch, instead of snapping. inherits:
+   true so descendants reading var(--accent-hue) see the interpolated value. */
+@property --accent-hue {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 140;
+}
 
 :root {
+  /* Smoothly interpolate --accent-hue (registered via @property above) so all
+     accent shades cross-fade together on skin switch. */
+  transition: --accent-hue 0.3s ease;
   /* Text */
   --text-primary: hsl(0, 0%, 91%);
   --text-secondary: hsl(0, 0%, 69%);
@@ -78,6 +90,13 @@
 
   /* Transitions */
   --transition-fast: 0.15s ease;
+}
+/* While the user is picking an accent hue in the skin-meta dialog (live drag),
+   disable the --accent-hue transition so the color tracks the pointer
+   instantly instead of lagging 0.3s behind. skin-meta-dialog.js toggles this
+   class on <html> for the dialog's lifetime. */
+:root.no-accent-transition {
+  transition: none;
 }
 
 /* Override browser default selection highlight (avoid white/blue flash in dark theme) */

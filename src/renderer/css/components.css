@@ -321,6 +321,7 @@ button.form-input.dd-trigger:disabled {
   cursor: pointer;
   transition: background var(--transition-fast);
   font-size: 13px;
+  color: var(--text-secondary);
 }
 .skin-item:hover {
   background: var(--bg-hover);
@@ -328,9 +329,6 @@ button.form-input.dd-trigger:disabled {
 .skin-item--active {
   background: var(--accent-bg);
   color: var(--accent);
-}
-.skin-item--active .skin-item__name {
-  font-weight: 600;
 }
 /* No hover highlight on the currently-selected skin. */
 .skin-item--active:hover {
@@ -344,18 +342,24 @@ button.form-input.dd-trigger:disabled {
   from { opacity: 0; transform: translateY(8px); }
   to   { opacity: 1; transform: translateY(0); }
 }
-.skin-item__icon {
-  width: 20px;
-  font-size: 14px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
+/* Pop the label when this skin becomes the selection: scale up then settle
+   back. One-shot keyframe (no fill mode lingering), added to the newly-active
+   item by JS on selection change. */
 .skin-item__name {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 600;
+  transform-origin: left center;
+}
+.skin-item--pop .skin-item__name {
+  animation: skin-item-pop 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+@keyframes skin-item-pop {
+  0%   { transform: scale(1); }
+  45%  { transform: scale(0.98); }
+  100% { transform: scale(1); }
 }
 .skin-item__badge {
   font-size: 11px;

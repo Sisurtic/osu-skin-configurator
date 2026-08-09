@@ -36,13 +36,25 @@
       return;
     }
 
-    // During the enter animation, don't rebuild the DOM (that would replace the
-    // animating elements). Only refresh the active-selection class in place.
-    if (!animate && enterLocked) {
-      listEl.querySelectorAll('.skin-item').forEach(item => {
-        item.classList.toggle('skin-item--active', item.dataset.skin === selectedSkin);
-      });
-      return;
+    // Pure selection change (skins list unchanged) or enter animation in
+    // progress: don't rebuild the DOM — toggle the active class in place so the
+    // highlight can transition. Items that keep their state are untouched.
+    if (!animate) {
+      const items = listEl.querySelectorAll('.skin-item');
+      const sameSet = items.length === filtered.length
+        && Array.from(items).every((item, i) => item.dataset.skin === filtered[i].name);
+      if (sameSet || enterLocked) {
+        let active = null;
+        items.forEach(item => {
+          const isNow = item.dataset.skin === selectedSkin;
+          item.classList.toggle('skin-item--active', isNow);
+          if (isNow) active = item;
+        });
+        // Pop on every selection — including re-clicking the already-active
+        // skin (state.set fires even for the same value, so this runs).
+        if (active) playPop(active);
+        return;
+      }
     }
 
     listEl.innerHTML = filtered.map((s, i) => `
@@ -88,6 +100,24 @@
     return div.innerHTML;
   }
 
+  // Pop the newly-active item's label (scale up then settle). The modifier is
+  // re-added via a one-frame force-reflow if the item was already --pop (rapid
+  // re-selects), so the keyframe restarts. Stripped on animationend — no fill
+  // mode lingers, so a later display:none→'' (edit↔use) can't replay it.
+  function playPop(item) {
+    const name = item.querySelector('.skin-item__name');
+    if (!name) return;
+    item.classList.remove('skin-item--pop');
+    void name.offsetWidth; // restart the keyframe if it's mid/just-finished
+    item.classList.add('skin-item--pop');
+    const done = () => {
+      item.classList.remove('skin-item--pop');
+      name.removeEventListener('animationend', done);
+    };
+    name.addEventListener('animationend', done);
+    setTimeout(done, 400); // fallback
+  }
+
   // Search filter
   searchInput.addEventListener('input', () => {
     render(allSkins, state.get('selectedSkin'));
@@ -100,7 +130,10 @@
   });
   state.on('selectedSkin', (skinName) => render(allSkins, skinName));
   state.on('appMode', () => render(allSkins, state.get('selectedSkin')));
-  // Keep preset count badge in sync when presets change
+  // Keep preset count badge in sync when presets change. Updates the in-memory
+  // count then patches ONLY the badge text in place (refreshLabels) — a full
+  // render isn't needed and would rebuild the DOM, killing the selection
+  // transition.
   state.on('presets', (presets) => {
     const skinName = state.get('selectedSkin');
     if (skinName && allSkins.length > 0) {
@@ -109,7 +142,7 @@
         const groups = state.get('groups') || [];
         const tableGroupCount = groups.filter(g => g.type === 'table').length;
         allSkins[idx] = { ...allSkins[idx], presetCount: (presets || []).length + tableGroupCount };
-        render(allSkins, skinName);
+        refreshLabels();
       }
     }
   });

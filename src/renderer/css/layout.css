@@ -97,7 +97,7 @@ button#decorum-tb-close:hover {
 .toolbar__left, .toolbar__right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
 }
 /* Toolbar icon buttons: uniform compact padding, equal spacing across the three icons */
 .toolbar__icon-btn {

@@ -84,7 +84,7 @@
     getVolume: () => call('prefs_get_volume'),
     setVolume: (volume) => call('prefs_set_volume', { volume }),
     getAudioMuted: () => call('prefs_get_audio_muted'),
-    setAudioMuted: (audioMuted) => call('prefs_set_audio_muted', { audio_muted: audioMuted }),
+    setAudioMuted: (audioMuted) => call('prefs_set_audio_muted', { audioMuted }),
 
     // --- global shortcuts (per-preset) ---
     bindGlobalShortcut: (skinName, presetIds, accelerator) => call('global_shortcuts_bind', { skinName, presetIds, accelerator }),

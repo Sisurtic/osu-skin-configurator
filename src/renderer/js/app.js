@@ -943,12 +943,20 @@
       volMenu.classList.toggle('vol-switch__menu--open');
       volBtn.blur();
     });
-    // Right-click → toggle mute (preserves the stored volume value).
+    // Right-click → toggle mute (preserves the stored volume value). Unmuting
+    // when the stored volume is 0 bumps it to 25 so there's actually something
+    // to hear (a mute toggle to "silent-but-not-muted" is pointless).
     volBtn.addEventListener('contextmenu', (e) => {
       e.preventDefault();
+      const wasMuted = AudioMgr.getMuted();
       AudioMgr.toggleMuted();
+      if (wasMuted && AudioMgr.getVolume() === 0) {
+        AudioMgr.setVolume(25);
+        persistVolumeDebounced();
+      }
       syncVolumeUI();
       api.prefsSetAudioMuted(AudioMgr.getMuted());
+      volBtn.blur();
     });
     // Snap a pointer Y to a quantized volume. Map pointer 0..1 (top..bottom)
     // to volume 100..0, then quantize to the nearest STEP so the slider moves
@@ -960,8 +968,10 @@
       return Math.round(raw / VOL_STEP) * VOL_STEP;
     };
     let volDragging = false;
-    // Drag anywhere on the grid + click a segment — both snap.
-    volGrid.addEventListener('mousedown', (e) => {
+    // Drag/click anywhere on the popover (not just the thin grid track) — the
+    // whole dropdown is the hit area. fromY still maps against the grid's rect
+    // so the pointer-to-volume math stays anchored to the actual track.
+    volMenu.addEventListener('mousedown', (e) => {
       volDragging = true;
       const mv = (ev) => {
         AudioMgr.setVolume(fromY(ev.clientY));
@@ -973,8 +983,8 @@
         document.removeEventListener('mouseup', up);
         persistVolumeDebounced();
         // Suppress the synthetic click that follows a mouseup outside the
-        // grid, else the document click-away listener closes the popover right
-        // after the drag ends. One-shot capture listener on the very next click.
+        // popover, else the document click-away listener closes it right after
+        // the drag ends. One-shot capture listener on the very next click.
         const swallow = (ce) => {
           ce.stopPropagation();
           document.removeEventListener('click', swallow, true);
@@ -988,11 +998,19 @@
       e.stopPropagation();
     });
     // Mouse wheel over the button or the open grid nudges the volume
-    // (up = louder, down = quieter). preventDefault stops the page scroll.
+    // (up = louder, down = quieter). Shift = coarse step for fast travel.
+    // preventDefault stops the page scroll.
     volSwitchEl.addEventListener('wheel', (e) => {
       e.preventDefault();
-      const step = e.deltaY < 0 ? VOL_STEP : -VOL_STEP;
+      const unit = e.shiftKey ? (VOL_STEP * 5) : VOL_STEP;
+      const step = e.deltaY < 0 ? unit : -unit;
       AudioMgr.setVolume(AudioMgr.getVolume() + step);
+      // Reaching 0 via the wheel mutes (and persists that state) so the icon
+      // flips to the muted glyph and the mute flag survives reload.
+      if (AudioMgr.getVolume() === 0) {
+        AudioMgr.setMuted(true);
+        api.prefsSetAudioMuted(true);
+      }
       syncVolumeUI();
       persistVolumeDebounced();
     }, { passive: false });
