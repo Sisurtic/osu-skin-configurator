@@ -40,7 +40,8 @@
     "toggleModeTitle": "Переключить использование / редактирование",
     "settingsTitle": "Горячие клавиши",
     "rescanTitle": "Обновить",
-    "langTitle": "Язык"
+    "langTitle": "Язык",
+    "volumeTitle": "Громкость"
   },
   "mode": {
     "use": "Использование",

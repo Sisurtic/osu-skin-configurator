@@ -59,6 +59,10 @@ const api = {
   prefsSetLocale: (tag) => window.tauriAPI.setLocalePref(tag),
   prefsGetUserColors: () => window.tauriAPI.getUserColors(),
   prefsSetUserColors: (colors) => window.tauriAPI.setUserColors(colors),
+  prefsGetVolume: () => window.tauriAPI.getVolume(),
+  prefsSetVolume: (volume) => window.tauriAPI.setVolume(volume),
+  prefsGetAudioMuted: () => window.tauriAPI.getAudioMuted(),
+  prefsSetAudioMuted: (audioMuted) => window.tauriAPI.setAudioMuted(audioMuted),
 
   // --- global shortcuts (per-preset) ---
   bindGlobalShortcut: (skinName, presetIds, accelerator) => window.tauriAPI.bindGlobalShortcut(skinName, presetIds, accelerator),

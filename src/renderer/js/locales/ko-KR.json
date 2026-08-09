@@ -40,7 +40,8 @@
     "toggleModeTitle": "사용 / 편집 모드 전환",
     "settingsTitle": "단축키",
     "rescanTitle": "새로고침",
-    "langTitle": "언어"
+    "langTitle": "언어",
+    "volumeTitle": "볼륨"
   },
   "mode": {
     "use": "사용 모드",

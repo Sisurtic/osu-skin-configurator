@@ -181,6 +181,55 @@ button#decorum-tb-close:hover {
   font-weight: 600;
 }
 
+/* ── Volume control ──
+   Same popover pattern as the language switcher: position:relative wrapper,
+   menu hidden by default, shown via the --open modifier. The vertical range
+   input is rendered as a vertical slider; with appearance:slider-vertical
+   Chromium maps min→bottom, max→top, so 100 sits at the top. */
+.vol-switch {
+  position: relative;
+}
+.vol-switch__menu {
+  display: none;
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-md);
+  z-index: 50;
+  padding: 10px;
+}
+.vol-switch__menu--open {
+  display: block;
+}
+/* Discrete vertical slider — same dashed-segment idiom as the skin-meta hue
+   picker: a column of equal segments separated by thin gaps (the gaps read as
+   a dashed track). Click or drag snaps to the nearest segment. Segments at or
+   below the current volume fill with the accent. min at the bottom, max at the
+   top (index 0 = top = 100). */
+.vol-switch__grid {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 8px;
+  height: 120px;
+  cursor: pointer;
+}
+.vol-switch__seg {
+  flex: 1 1 0;
+  width: 100%;
+  border-radius: 1px;
+  background: var(--border);
+  transition: background 0.1s ease;
+}
+.vol-switch__seg.is-active {
+  background: var(--accent);
+}
+
 /* ── Body (sidebar + main) ── */
 .app-body {
   display: flex;

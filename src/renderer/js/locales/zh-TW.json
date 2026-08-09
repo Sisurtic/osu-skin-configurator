@@ -40,7 +40,8 @@
     "toggleModeTitle": "切換使用/編輯模式",
     "settingsTitle": "快捷鍵",
     "rescanTitle": "重新整理",
-    "langTitle": "語言"
+    "langTitle": "語言",
+    "volumeTitle": "音量"
   },
   "mode": {
     "use": "使用模式",

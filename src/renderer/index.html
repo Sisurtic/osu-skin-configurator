@@ -53,6 +53,16 @@
 	C3.6,2.9,4.7,1.8,6,1.8z"/>
 <path fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M8.4,3h7.2"/>
 <polyline fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" points="9,12.4 10.9,14.3 15.6,9.7 "/></symbol>
+<symbol id="icon-volume-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></symbol>
+<symbol id="icon-volume-1" viewBox="0 0 24 24">
+<polygon fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="11,5 6,9 2,9 2,15 6,15 11,19 "/></symbol>
+<symbol id="icon-volume-2" viewBox="0 0 24 24">
+<polygon fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="11,5 6,9 2,9 2,15 6,15 11,19 "/>
+<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M15.5,8.5c2,2,2,5.1,0,7.1"/></symbol>
+<symbol id="icon-volume-3" viewBox="0 0 24 24">
+<polygon fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="11,5 6,9 2,9 2,15 6,15 11,19 "/>
+<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M15.5,8.5c2,2,2,5.1,0,7.1"/>
+<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M19.1,4.9c3.9,3.9,3.9,10.2,0,14.1"/></symbol>
 <symbol id="icon-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
 <symbol id="icon-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></symbol>
   </svg>
@@ -82,6 +92,14 @@
             <svg class="toolbar__icon" aria-hidden="true"><use href="#icon-lang"/></svg>
           </button>
           <div class="lang-switch__menu" id="lang-menu"></div>
+        </div>
+        <div class="vol-switch" id="vol-switch">
+          <button class="btn btn--ghost btn--sm toolbar__icon-btn" id="btn-volume" title="音量" data-i18n-title="toolbar.volumeTitle">
+            <svg class="toolbar__icon" aria-hidden="true"><use href="#icon-volume-3"/></svg>
+          </button>
+          <div class="vol-switch__menu" id="vol-menu">
+            <div class="vol-switch__grid" id="vol-grid"></div>
+          </div>
         </div>
         <button class="btn btn--ghost btn--sm toolbar__icon-btn" id="btn-settings" title="快捷键" data-i18n-title="toolbar.settingsTitle">
           <svg class="toolbar__icon" aria-hidden="true"><use href="#icon-keyboard"/></svg>
@@ -211,6 +229,7 @@
   <script src="js/utils/image-viewer.js"></script>
   <script src="js/utils/modal-utils.js"></script>
   <script src="js/utils/icons.js"></script>
+  <script src="js/utils/audio.js"></script>
   <script src="js/utils/tooltip.js"></script>
   <script src="js/components/toast.js"></script>
   <script src="js/components/cursor-particles.js"></script>

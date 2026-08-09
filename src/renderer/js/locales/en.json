@@ -40,7 +40,8 @@
     "toggleModeTitle": "Toggle use / edit mode",
     "settingsTitle": "Shortcuts",
     "rescanTitle": "Refresh",
-    "langTitle": "Language"
+    "langTitle": "Language",
+    "volumeTitle": "Volume"
   },
   "mode": {
     "use": "Use",

@@ -448,6 +448,29 @@ fn prefs_set_user_colors(app: AppHandle, colors: Vec<String>) -> Value {
     wrap_ok(json!(true))
 }
 
+#[tauri::command]
+fn prefs_get_volume(app: AppHandle) -> Value {
+    wrap_ok(json!(config_store::load(&app).volume))
+}
+#[tauri::command]
+fn prefs_set_volume(app: AppHandle, volume: u32) -> Value {
+    let mut cfg = config_store::load(&app);
+    cfg.volume = volume.min(100);
+    config_store::save(&app, &cfg);
+    wrap_ok(json!(true))
+}
+#[tauri::command]
+fn prefs_get_audio_muted(app: AppHandle) -> Value {
+    wrap_ok(json!(config_store::load(&app).audio_muted))
+}
+#[tauri::command]
+fn prefs_set_audio_muted(app: AppHandle, audio_muted: bool) -> Value {
+    let mut cfg = config_store::load(&app);
+    cfg.audio_muted = audio_muted;
+    config_store::save(&app, &cfg);
+    wrap_ok(json!(true))
+}
+
 // ── global shortcuts (per-preset hotkeys) ──
 
 #[tauri::command]
@@ -851,7 +874,7 @@ pub fn run() {
             groups_add, groups_remove, groups_rename, groups_move_preset, groups_move, groups_reorder, groups_set_collapsed, groups_set_collapsed_batch, groups_delete_recursive, groups_set_shortcut, groups_set_description, groups_set_preview, groups_set_actions, groups_apply, groups_flatten_subgroups, set_table_state, skin_set_meta, clone_table_state_for_groups,
             image_get_preview, file_exists,
             shortcuts_load, shortcuts_save,
-            prefs_get_mute_ini_warn, prefs_set_mute_ini_warn, prefs_get_locale, prefs_set_locale, prefs_get_user_colors, prefs_set_user_colors,
+            prefs_get_mute_ini_warn, prefs_set_mute_ini_warn, prefs_get_locale, prefs_set_locale, prefs_get_user_colors, prefs_set_user_colors, prefs_get_volume, prefs_set_volume, prefs_get_audio_muted, prefs_set_audio_muted,
             global_shortcuts_bind, global_shortcuts_unbind, global_shortcuts_bind_batch, global_shortcuts_reload,
             app_get_open_file, app_get_version, check_latest_release, download_and_run_latest_release, cancel_update_download, locales_list, set_locale,
         ])

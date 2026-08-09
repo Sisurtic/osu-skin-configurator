@@ -30,7 +30,16 @@ pub struct Config {
     pub locale: Option<String>,
     #[serde(default)]
     pub user_colors: Vec<String>,
+    // Audio playback level (0-100). Muting preserves this value (effective
+    // volume becomes 0 while muted, restored on unmute). Named audio_muted to
+    // avoid confusion with the unrelated mute_ini_comment_warn flag.
+    #[serde(default = "default_volume")]
+    pub volume: u32,
+    #[serde(default)]
+    pub audio_muted: bool,
 }
+
+fn default_volume() -> u32 { 70 }
 
 impl Default for Config {
     fn default() -> Self {
@@ -41,6 +50,8 @@ impl Default for Config {
             mute_ini_comment_warn: false,
             locale: None,
             user_colors: vec![],
+            volume: 70,
+            audio_muted: false,
         }
     }
 }

@@ -91,7 +91,7 @@
         if (ctx.state === 'suspended') await ctx.resume();
         const src = ctx.createBufferSource();
         src.buffer = hbBuffer;
-        src.connect(ctx.destination);
+        src.connect(AudioMgr.masterGain(ctx) || ctx.destination);
         src.start();
         return;
       } catch (_) { /* fall through to element playback */ }

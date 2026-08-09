@@ -40,7 +40,8 @@
     "toggleModeTitle": "使用 / 編集モードを切替",
     "settingsTitle": "ショートカット",
     "rescanTitle": "更新",
-    "langTitle": "言語"
+    "langTitle": "言語",
+    "volumeTitle": "音量"
   },
   "mode": {
     "use": "使用モード",

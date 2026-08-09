@@ -19,6 +19,9 @@
   applySuccessAudio.preload = 'auto';
   const applyErrorAudio = new Audio('assets/audio/notification-error.wav');
   applyErrorAudio.preload = 'auto';
+  // Route the chimes through AudioMgr so they respect the global volume/mute.
+  AudioMgr.registerHtmlAudio(applySuccessAudio);
+  AudioMgr.registerHtmlAudio(applyErrorAudio);
 
   // Play the apply success/fail chime. `ok` = success. Success and error are
   // separate elements, so they may overlap (allowed — a fail can interrupt a
@@ -249,6 +252,17 @@
         window.ColorPicker.setUserColors(cr.data);
       }
     } catch (_) { /* ignore — empty palette is fine */ }
+
+    // Seed the audio manager from the persisted volume + muted before any sound
+    // can play, then sync the toolbar icon/slider to match.
+    try {
+      const vr = await api.prefsGetVolume();
+      const mr = await api.prefsGetAudioMuted();
+      const v = (vr && vr.success && typeof vr.data === 'number') ? vr.data : 70;
+      const m = (mr && mr.success && typeof mr.data === 'boolean') ? mr.data : false;
+      AudioMgr.init(v, m);
+    } catch (_) { AudioMgr.init(70, false); }
+    syncVolumeUI();
 
     i18n.applyLocale();
 
@@ -863,6 +877,129 @@
     document.addEventListener('click', (e) => {
       if (!e.target.closest('#lang-switch')) {
         langMenu.classList.remove('lang-switch__menu--open');
+      }
+    });
+  }
+
+  // ── Volume control (toolbar) ──
+  // Discrete dashed-segment slider (same idiom as the skin-meta hue picker):
+  // a vertical column of segments; click/drag snaps to the nearest one.
+  // Left-click the button toggles the popover; right-click toggles mute
+  // (preserving the stored volume).
+  const VOL_SEGS = 20;            // segment count (each = 5 volume units)
+  const VOL_STEP = 100 / VOL_SEGS;
+  const volBtn = document.getElementById('btn-volume');
+  const volMenu = document.getElementById('vol-menu');
+  const volGrid = document.getElementById('vol-grid');
+  const volSwitchEl = document.getElementById('vol-switch');
+  const volIconUse = volBtn && volBtn.querySelector('use');
+  let volPersistTimer = null;
+  let volSegs = [];               // seg elements, index 0 = top (100) → bottom (0)
+
+  // Build the segment column once: top = max, bottom = min.
+  if (volGrid) {
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < VOL_SEGS; i++) {
+      const seg = document.createElement('div');
+      seg.className = 'vol-switch__seg';
+      frag.appendChild(seg);
+      volSegs.push(seg);
+    }
+    volGrid.appendChild(frag);
+  }
+
+  function syncVolumeIcon() {
+    if (volIconUse) volIconUse.setAttribute('href', '#icon-volume-' + AudioMgr.stage());
+  }
+  // Light every segment whose center volume is at or below the current level.
+  // Segment i (i=0 = top) spans volume [100-i*STEP, 100-(i-1)*STEP]; light it
+  // when the segment's midpoint <= effective volume. The bottom segment's
+  // midpoint is > 0 so volume 0 lights nothing.
+  function syncVolumeGrid() {
+    const v = AudioMgr.getEffectiveVolume();
+    for (let i = 0; i < volSegs.length; i++) {
+      const mid = 100 - (i + 0.5) * VOL_STEP;
+      volSegs[i].classList.toggle('is-active', v > 0 && mid <= v + 0.5);
+    }
+  }
+  function syncVolumeUI() {
+    syncVolumeIcon();
+    syncVolumeGrid();
+  }
+  // Debounce disk writes: a drag fires pointermove rapidly, but each set does
+  // a full load-modify-save of config.json on the IPC thread.
+  function persistVolumeDebounced() {
+    clearTimeout(volPersistTimer);
+    volPersistTimer = setTimeout(() => {
+      api.prefsSetVolume(AudioMgr.getVolume());
+      // If the drag auto-unmuted, persist that state too.
+      api.prefsSetAudioMuted(AudioMgr.getMuted());
+    }, 300);
+  }
+
+  if (volBtn && volMenu && volGrid && volSwitchEl) {
+    volBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      volMenu.classList.toggle('vol-switch__menu--open');
+      volBtn.blur();
+    });
+    // Right-click → toggle mute (preserves the stored volume value).
+    volBtn.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      AudioMgr.toggleMuted();
+      syncVolumeUI();
+      api.prefsSetAudioMuted(AudioMgr.getMuted());
+    });
+    // Snap a pointer Y to a quantized volume. Map pointer 0..1 (top..bottom)
+    // to volume 100..0, then quantize to the nearest STEP so the slider moves
+    // in discrete increments. Top = 100, bottom = 0 (both reachable).
+    const fromY = (clientY) => {
+      const r = volGrid.getBoundingClientRect();
+      const pct = Math.max(0, Math.min(1, (clientY - r.top) / r.height));
+      const raw = (1 - pct) * 100;
+      return Math.round(raw / VOL_STEP) * VOL_STEP;
+    };
+    let volDragging = false;
+    // Drag anywhere on the grid + click a segment — both snap.
+    volGrid.addEventListener('mousedown', (e) => {
+      volDragging = true;
+      const mv = (ev) => {
+        AudioMgr.setVolume(fromY(ev.clientY));
+        syncVolumeUI();
+      };
+      const up = (ev) => {
+        volDragging = false;
+        document.removeEventListener('mousemove', mv);
+        document.removeEventListener('mouseup', up);
+        persistVolumeDebounced();
+        // Suppress the synthetic click that follows a mouseup outside the
+        // grid, else the document click-away listener closes the popover right
+        // after the drag ends. One-shot capture listener on the very next click.
+        const swallow = (ce) => {
+          ce.stopPropagation();
+          document.removeEventListener('click', swallow, true);
+        };
+        document.addEventListener('click', swallow, true);
+      };
+      document.addEventListener('mousemove', mv);
+      document.addEventListener('mouseup', up);
+      mv(e);
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    // Mouse wheel over the button or the open grid nudges the volume
+    // (up = louder, down = quieter). preventDefault stops the page scroll.
+    volSwitchEl.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const step = e.deltaY < 0 ? VOL_STEP : -VOL_STEP;
+      AudioMgr.setVolume(AudioMgr.getVolume() + step);
+      syncVolumeUI();
+      persistVolumeDebounced();
+    }, { passive: false });
+    // Close when clicking elsewhere.
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#vol-switch')) {
+        volMenu.classList.remove('vol-switch__menu--open');
       }
     });
   }

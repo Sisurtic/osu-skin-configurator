@@ -283,7 +283,7 @@
     if (ctx.state === 'suspended') { try { ctx.resume(); } catch (e) { /* ignore */ } }
     const src = ctx.createBufferSource();
     src.buffer = buf;
-    src.connect(ctx.destination);
+    src.connect(AudioMgr.masterGain(ctx) || ctx.destination);
     src.onended = () => { if (currentSource === src) stopAudio(); };
     const when = ctx.currentTime;
     try { src.start(when, Math.min(offset, (buf.duration || duration) - 0.001)); }
