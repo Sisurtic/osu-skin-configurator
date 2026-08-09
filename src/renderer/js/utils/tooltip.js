@@ -122,11 +122,27 @@
     currentAnchor = null;
   }
 
+  // A node is "disabled" (inert, no tooltip) if it carries a native disabled
+  // property, an `is-disabled` / `--disabled` BEM class, or sits inside an
+  // ancestor container that makes its whole subtree inert. CSS
+  // pointer-events:none already suppresses hover for element-level disabled;
+  // this guard covers the ancestor-state cases and is the robust SoT.
+  function isDisabled(n) {
+    if (!n || n.nodeType !== 1) return false;
+    if (n.disabled === true) return true;                          // native button/input/select/textarea
+    if (n.classList.contains('is-disabled')) return true;          // .toggle.is-disabled
+    const cls = n.className;
+    if (typeof cls === 'string' && cls.includes('--disabled')) return true;  // *--disabled BEM
+    return !!n.closest('.tabs--disabled, .tabs--empty, .editor--locked, .stage:not(.stage--active)');
+  }
+
   // Resolve the tooltip anchor for an event target: the nearest ancestor
-  // (including itself) carrying a non-empty data-tt. null if none.
+  // (including itself) carrying a non-empty data-tt, SKIPPING any node that is
+  // in a disabled state (no tooltip on inert controls). null if none.
   function anchorFor(target) {
     if (!target || !target.closest) return null;
     for (let n = target; n && n.nodeType === 1; n = n.parentElement) {
+      if (isDisabled(n)) return null;
       const t = readText(n);
       if (t) return n;
     }

@@ -17,7 +17,7 @@
     if (document.getElementById('dialog-block-overlay')) return;
     const overlay = document.createElement('div');
     overlay.id = 'dialog-block-overlay';
-    overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;cursor:not-allowed;background:transparent';
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;cursor:default;background:transparent';
     document.body.appendChild(overlay);
   }
   function unblockUI() {

@@ -361,13 +361,14 @@
     });
 
     // Shift + wheel over the tab bar cycles tabs (plain wheel scrolls the page).
-    // Skips disabled (plain-group) and empty states where tab cycling is
-    // meaningless. Only while the bar is interactive.
+    // Skips the disabled (plain-group — only the active basic tab is live) and
+    // empty states, where tab cycling is meaningless.
     if (tabsEl) {
       tabsEl.addEventListener('wheel', (e) => {
         if (!e.shiftKey) return;             // plain wheel → native scroll
         if (tabsEl.classList.contains('tabs--empty')) return;
-        const list = tabs().filter(t => !t.classList.contains('tab--disabled') || t.classList.contains('tab--active'));
+        if (tabsEl.classList.contains('tabs--disabled')) return;
+        const list = tabs();
         if (list.length < 2) return;
         const curIdx = list.findIndex(t => t.classList.contains('tab--active'));
         const dir = e.deltaY > 0 ? 1 : -1;
