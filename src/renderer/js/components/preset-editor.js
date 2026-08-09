@@ -1424,6 +1424,15 @@
     cb.fileCopies = cb.fileCopies || [];
     cb.fileDeletes = cb.fileDeletes || [];
     cb.fileTints = (cb.fileTints || []).map(normalizeTint);
+    cb.fileLayers = cb.fileLayers || [];
+    // Nothing to paste — the clipboard resolved to zero actions across every
+    // category. Warn and bail before opening any conflict dialog.
+    const cbTotal = cb.skinIni.length + cb.fileCopies.length + cb.fileDeletes.length
+      + cb.fileTints.length + cb.fileLayers.length;
+    if (cbTotal === 0) {
+      Toast.warning(i18n.t('preset.noActionsPasted'));
+      return;
+    }
 
     // For each category, split clipboard entries into conflicting vs not.
     // Non-conflicting entries always append; conflicting entries follow the
@@ -1512,7 +1521,11 @@
     } else if (activeTab === 'ini' && window.IniEditor && typeof window.IniEditor.selectAdded === 'function') {
       window.IniEditor.selectAdded({ idx: touchedIdx.skinIni });
     }
-    Toast.success(i18n.t('preset.actionsPasted', { count: added }));
+    if (added === 0) {
+      Toast.warning(i18n.t('preset.noActionsPasted'));
+    } else {
+      Toast.success(i18n.t('preset.actionsPasted', { count: added }));
+    }
   }
 
   // Reset the form to a fresh "new preset" state (used when the user re-clicks New Preset).
