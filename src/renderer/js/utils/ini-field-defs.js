@@ -1,4 +1,5 @@
-// Generated from osu-settings.json — field definitions for skin.ini editor
+// Authoritative skin.ini field definitions (hand-maintained). Display labels
+// live in the locale dictionaries — see below.
 // Each entry: { section, key, type, default?, perColumn?, options? }
 // Display labels live in the locale dictionaries under `iniFields.<key>` and
 // `iniOptions.<fieldKey>.<optValue>`; fieldLabel() / optionLabel() below read
