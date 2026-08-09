@@ -502,8 +502,12 @@ fn app_get_version(app: AppHandle) -> Value {
 // ── locales (embedded at compile time) ──
 //
 // Locale JSON files are embedded into the binary via include_str!, so the exe
-// is fully self-contained — no external files needed. To add a language, add
-// its const below + its entry in EMBEDDED_LOCALES.
+// is fully self-contained. The canonical TAG SET and order come from the
+// generated i18n::LOCALE_TAGS (src-tauri/shared/locales.json via build.rs).
+// include_str! needs a literal path so these consts + the vec below can't be
+// fully codegen'd — but the locale_consistency test asserts they track
+// LOCALE_TAGS exactly, so adding a language means: add it to shared/locales.json,
+// then add its const + vec entry here. The test catches a forgotten entry.
 
 const LOC_ZH_CN: &str = include_str!("../../src/renderer/js/locales/zh-CN.json");
 const LOC_EN: &str = include_str!("../../src/renderer/js/locales/en.json");
@@ -518,9 +522,28 @@ fn embedded_locales() -> Vec<(&'static str, &'static str)> {
         ("ja", LOC_JA),
         ("ko-KR", LOC_KO_KR),
         ("ru-RU", LOC_RU_RU),
-        ("zh-CN", LOC_ZH_CN),
         ("zh-TW", LOC_ZH_TW),
+        ("zh-CN", LOC_ZH_CN),
     ]
+}
+
+#[cfg(test)]
+mod locale_consistency {
+    use crate::i18n::LOCALE_TAGS;
+    use crate::embedded_locales;
+
+    // include_str! can't take a dynamic path, so embedded_locales() stays
+    // hand-written. This pins it to the generated LOCALE_TAGS so a tag added to
+    // shared/locales.json but forgotten here fails the build.
+    #[test]
+    fn embedded_locales_match_locale_tags() {
+        let embedded: Vec<&str> = embedded_locales().iter().map(|(t, _)| *t).collect();
+        assert_eq!(
+            embedded.as_slice(),
+            LOCALE_TAGS,
+            "embedded_locales tags drifted from shared/locales.json (LOCALE_TAGS)"
+        );
+    }
 }
 
 #[tauri::command]

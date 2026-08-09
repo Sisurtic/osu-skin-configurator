@@ -400,11 +400,12 @@
   // form a single ascending index column (0,1,2…). A second 0-N run after the
   // first is a SEPARATE group, not a continuation.
   // The only names that use the no-hyphen "N" style — fixed allowlist, no
-  // wildcards. Used both for DETECTING no-hyphen frames (so "menu0" is never
-  // misread as one) and for OUTPUT hyphen style when re-attaching an index.
-  const SEQ_NOHYPHEN = new Set([
-    'sliderb', 'pippidonclear', 'pippidonfail', 'pippidonidle', 'pippidonkiai',
-  ]);
+  // wildcards. Sourced from the single file src-tauri/shared/seq-nohyphen.json,
+  // emitted to js/generated/seq-nohyphen.js by build.rs (loaded before this
+  // script in index.html) so Rust and JS cannot drift. Used both for DETECTING
+  // no-hyphen frames (so "menu0" is never misread as one) and for OUTPUT hyphen
+  // style when re-attaching an index.
+  const SEQ_NOHYPHEN = new Set(window.__SEQ_NOHYPHEN__);
 
   // Filename stem classification. Given a filename's bare stem (extension and
   // @2x already stripped, or this strips them), return:

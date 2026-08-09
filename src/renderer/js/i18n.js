@@ -13,7 +13,12 @@
 // first render. To add a language: drop a new <tag>.json into the locales
 // folder — the backend discovers it, no code/index.html changes needed.
 (function () {
-  const FALLBACK = 'zh-CN';
+  // Locale registry from the single source src-tauri/shared/locales.json, loaded
+  // by generated/locales.js before this script (see index.html). Carries the
+  // supported tag set, the fallback tag, and the OS-language detect rules —
+  // identical to the Rust backend's LOCALE_TAGS/LOCALE_FALLBACK/LOCALE_DETECT.
+  const META = window.__LOCALES_META__ || { tags: [], fallback: 'zh-CN', detect: [] };
+  const FALLBACK = META.fallback;
 
   // Display labels for the switcher dropdown. Each locale carries its own name
   // in a `_name` key inside its JSON; we read that. LOCALE_LABELS is just a
@@ -57,16 +62,15 @@
 
   function detect() {
     // No stored preference (app.js injects one via prime() if config has it) —
-    // guess from the OS language.
+    // guess from the OS language. Rules come from META.detect (single source),
+    // mirroring the Rust i18n::detect: first entry whose any prefix matches
+    // starts_with wins (source order puts the specific zh-TW prefixes before
+    // the bare "zh" → zh-CN rule), else FALLBACK.
     const raw = (navigator.language || navigator.userLanguage || FALLBACK).toLowerCase();
-    if (raw.startsWith('zh-tw') || raw.startsWith('zh-hk') ||
-        raw.startsWith('zh-hant') || raw.startsWith('zh-mo')) return 'zh-TW';
-    if (raw.startsWith('zh')) return 'zh-CN';
-    if (raw.startsWith('ja')) return 'ja';
-    if (raw.startsWith('ko')) return 'ko-KR';
-    if (raw.startsWith('ru')) return 'ru-RU';
-    if (raw.startsWith('en')) return 'en';
-    return 'en';
+    for (const rule of META.detect) {
+      if (rule.prefixes.some(p => raw.startsWith(p))) return rule.tag;
+    }
+    return FALLBACK;
   }
 
   let active = null; // resolved on first applyLocale()/t()

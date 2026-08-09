@@ -260,7 +260,7 @@
       }
       // Easter eggs: each egg independently checked against its own chance;
       // only the FIRST hit is shown (at most one per click).
-      const locale = (window.i18n && window.i18n.locale()) || 'zh-CN';
+      const locale = (window.i18n && window.i18n.locale()) || (window.i18n && window.i18n.FALLBACK) || 'zh-CN';
       const eggs = (window.__LOCALES__ && window.__LOCALES__[locale] && window.__LOCALES__[locale].easterEggs) || [];
       for (const egg of eggs) {
         if (typeof egg.chance === 'number' && Math.random() < egg.chance) {

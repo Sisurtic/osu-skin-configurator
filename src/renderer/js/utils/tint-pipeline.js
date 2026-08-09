@@ -83,10 +83,19 @@
     return `rgb(${Math.round(r)},${Math.round(g)},${Math.round(b)})`;
   }
 
+  // Parse a "r,g,b[,a]" color string into GL uniforms: color=[r,g,b] (0..1) and
+  // t = alpha (0..1). Mirrors the backend parse_color (preset_applier.rs):
+  // missing r/g/b default to 0, missing alpha to 255 (opaque), out-of-range
+  // values clamp to 0..255, fractional rounds. Backend is canonical.
   function parseColorUniforms(c) {
-    const p = (c || '255,255,255,255').split(',').map(n => parseInt(n.trim(), 10));
-    const r = (p[0] || 0) / 255, g = (p[1] || 0) / 255, b = (p[2] || 0) / 255;
-    const t = (p[3] !== undefined ? p[3] : 255) / 255;
+    const p = (c || '').split(',').map(n => parseFloat(n.trim()));
+    const chan = (i, dflt) => {
+      const v = p[i];
+      if (isNaN(v)) return dflt;
+      return Math.min(255, Math.max(0, Math.round(v)));
+    };
+    const r = chan(0, 0) / 255, g = chan(1, 0) / 255, b = chan(2, 0) / 255;
+    const t = chan(3, 255) / 255;
     return { color: [r, g, b], t };
   }
 
@@ -94,6 +103,11 @@
   // hue-shift self-adjustment to every non-transparent pixel of `src` (a canvas
   // or anything drawImage accepts), returns a NEW canvas. `op` carries the
   // hueShift/satShift/lightShift offsets (only read by the 'hue-shift' mode).
+  //
+  // This math MIRRORS Rust apply_tint_stage1 (preset_applier.rs) — they must
+  // stay algebraically identical. The Rust side is pinned to a golden fixture
+  // (src-tauri/tests/fixtures/tint-blend-golden.json, see blend_drift_tests); if
+  // you change a formula here, re-verify it still matches that golden by hand.
   function tintCanvas(src, color, mode, op) {
     const out = document.createElement('canvas');
     out.width = src.width; out.height = src.height;

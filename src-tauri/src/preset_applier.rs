@@ -11,6 +11,11 @@ use std::path::{Path, PathBuf};
 use rayon::prelude::*;
 use crate::preset_manager::{Group, path_matches_case};
 
+// No-hyphen sequence-frame allowlist, generated from the single source
+// src-tauri/shared/seq-nohyphen.json (mirrors the renderer's window.__SEQ_NOHYPHEN__).
+// See build.rs. The frontend's OpTable.SEQ_NOHYPHEN must stay byte-identical to this.
+include!(concat!(env!("OUT_DIR"), "/seq_nohyphen.rs"));
+
 fn normalize_lexical(p: &str) -> String {
     // emulate Node path.normalize for our containment check: collapse separators,
     // resolve ".." and "." segments. Good enough for starts_with comparison.
@@ -172,7 +177,7 @@ fn parse_seq_index(source_name: &str) -> Option<(&'static str, i64)> {
     if digits_start > 0 && digits_start < b.len() {
         let prefix = &b[..digits_start];
         let digits = &b[digits_start..];
-        const NOHYPHEN: [&str; 5] = ["sliderb", "pippidonclear", "pippidonfail", "pippidonidle", "pippidonkiai"];
+        const NOHYPHEN: &[&str] = SEQ_NOHYPHEN.as_slice();
         if NOHYPHEN.contains(&prefix) {
             if let Ok(n) = digits.parse::<i64>() { return Some(("", n)); }
         }
@@ -205,14 +210,17 @@ fn apply_seq_index(dest_rel: &str, source_name: &str) -> String {
 }
 
 
-// Parse a "r,g,b[,a]" color string into (r,g,b,a) u8. Defaults to opaque white.
+// Parse a "r,g,b[,a]" color string into (r,g,b,a) u8. Missing r/g/b default
+// to 0, missing alpha to 255 (opaque); out-of-range values clamp to 0..255
+// (NOT the `as u8` wraparound, e.g. 300→255 not 44). This rule MIRRORS the
+// renderer's TintPipeline.parseColorUniforms so live preview and applied PNG
+// agree on every input. Backend is the canonical source — see [[tint-action-field-whitelist]].
 fn parse_color(s: &str) -> (u8, u8, u8, u8) {
     let parts: Vec<f64> = s.split(',').filter_map(|t| t.trim().parse::<f64>().ok()).collect();
-    let r = parts.first().map(|v| *v as u8).unwrap_or(255);
-    let g = parts.get(1).map(|v| *v as u8).unwrap_or(255);
-    let b = parts.get(2).map(|v| *v as u8).unwrap_or(255);
-    let a = parts.get(3).map(|v| *v as u8).unwrap_or(255);
-    (r, g, b, a)
+    let chan = |i: usize, default: u8| -> u8 {
+        parts.get(i).map(|v| v.round().clamp(0.0, 255.0) as u8).unwrap_or(default)
+    };
+    (chan(0, 0), chan(1, 0), chan(2, 0), chan(3, 255))
 }
 
 // sRGB <-> HSL helper (0..1 floats) for the lightness-preserving mode.
@@ -428,6 +436,11 @@ fn apply_tint(src: &str, dest: &str, op: &TintOp) -> Result<(), String> {
 // self-adjustment, applied in place. Shared by apply_tint (standalone tint op)
 // and apply_layers (per-layer tint pre-pass). No-op when op.tint_enabled is
 // false. Alpha is preserved (the picker alpha is blend STRENGTH, not opacity).
+//
+// This math MIRRORS the JS tintCanvas (tint-pipeline.js) — they must stay
+// algebraically identical. Pinned to tests/fixtures/tint-blend-golden.json by
+// blend_drift_tests below; regenerate via that test's `regenerate_golden` case
+// after an intentional change, then re-verify JS matches.
 fn apply_tint_stage1(rgba: &mut image::RgbaImage, op: &TintOp) {
     if !op.tint_enabled { return; }
     let (cr, cg, cb, ca) = parse_color(&op.color);
@@ -1479,5 +1492,206 @@ mod seq_tests {
         assert_eq!(apply_seq_index("", "sliderb-3.png"), "");
         // Source not a frame → leave dest as typed.
         assert_eq!(apply_seq_index("mania/cursor", "cursor.png"), "mania/cursor");
+    }
+}
+
+#[cfg(test)]
+mod color_tests {
+    use super::parse_color;
+
+    #[test]
+    fn full_tuple_passes_through() {
+        // The only path real data takes (ColorPicker always emits r,g,b,a).
+        assert_eq!(parse_color("200,100,50,128"), (200, 100, 50, 128));
+        assert_eq!(parse_color("0,0,0,0"), (0, 0, 0, 0));
+        assert_eq!(parse_color("255,255,255,255"), (255, 255, 255, 255));
+    }
+
+    #[test]
+    fn missing_alpha_defaults_opaque() {
+        assert_eq!(parse_color("200,100,50"), (200, 100, 50, 255));
+    }
+
+    #[test]
+    fn missing_rgb_defaults_zero() {
+        // Mirrors the renderer (p[0] || 0). Drift here = preview/apply mismatch
+        // on partial input, even though real data never produces it.
+        assert_eq!(parse_color("200,100"), (200, 100, 0, 255));
+        assert_eq!(parse_color("200"), (200, 0, 0, 255));
+        assert_eq!(parse_color(""), (0, 0, 0, 255));
+    }
+
+    #[test]
+    fn out_of_range_clamps_not_wraps() {
+        // `as u8` would wrap 300→44; clamp to 255 to match the renderer.
+        assert_eq!(parse_color("300,0,0,255"), (255, 0, 0, 255));
+        assert_eq!(parse_color("-50,0,0,255"), (0, 0, 0, 255));
+        // Fractional rounds before clamp.
+        assert_eq!(parse_color("200.7,0,0,255"), (201, 0, 0, 255));
+    }
+}
+
+// Golden fixture test for the tint blend math. The 16 PS blend modes are
+// ALGORITHM duplicated across the JS preview (tintCanvas in tint-pipeline.js)
+// and the Rust apply (apply_tint_stage1 above); they can't share code (canvas
+// vs disk). Rather than keep a browser-based paired test (Playwright was
+// rejected as too heavy for this project's zero-frontend-deps style), we pin
+// apply_tint_stage1 to a committed golden of representative inputs → outputs.
+//
+// The golden was generated from a state where Rust and JS were PROVEN
+// algebraically equivalent (both mix 0..255 pixel × color with identical
+// branch conditions — verified by reading both function bodies). So:
+//   - This test catches Rust blend regressions directly (red on change).
+//   - It indirectly guards JS: the golden's `expected` values are the agreed
+//     output; if you change tintCanvas you must re-confirm it still produces
+//     these exact values (a manual cross-check, documented here).
+// Regenerate the golden after an INTENTIONAL Rust blend change:
+//   cargo test --manifest-path src-tauri/Cargo.toml blend_drift_tests::regenerate_golden -- --ignored
+// then re-verify tint-pipeline.js tintCanvas still matches by hand.
+// Tolerance is ±1/channel for the rare f64↔JS-Number rounding at HSL boundaries.
+#[cfg(test)]
+mod blend_drift_tests {
+    use super::{apply_tint_stage1, TintOp};
+
+    // Embed the golden at compile time so the check test is hermetic.
+    const GOLDEN: &str = include_str!("../tests/fixtures/tint-blend-golden.json");
+
+    fn default_op() -> TintOp {
+        TintOp {
+            tint_enabled: true,
+            color: String::new(),
+            mode: String::new(),
+            crop_enabled: false,
+            crop_a: 0.0, crop_b: 0.0, crop_c: 32768.0, crop_d: 0.0,
+            crop_tile: false, crop_tile_dir: String::new(),
+            darken_enabled: false, darken_d: 0.0, darken_opacity: 0.0,
+            hue_shift: 0.0, sat_shift: 0.0, light_shift: 0.0,
+        }
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Case {
+        mode: String,
+        pixel: [u8; 4],
+        color: String,
+        hue_shift: f64,
+        sat_shift: f64,
+        light_shift: f64,
+        expected: [u8; 3],
+    }
+
+    // The canonical case matrix. Defined once here; the golden is its output.
+    // Pixels deliberately hit branch boundaries: 0/127/128/255 (overlay split),
+    // near-0.5 color (soft/hard-light split), white/black/mid-gray, saturated
+    // primaries, low alpha. Colors span opaque/half/zero strength.
+    fn build_cases() -> Vec<Case> {
+        const MODES: &[&str] = &[
+            "replace", "multiply", "screen", "overlay", "darken", "lighten",
+            "soft-light", "hard-light", "difference", "exclusion",
+            "hue", "saturation", "color", "luminosity",
+        ];
+        const PIXELS: &[[u8; 4]] = &[
+            [255, 255, 255, 255], [0, 0, 0, 255], [128, 128, 128, 255], [127, 127, 127, 255],
+            [200, 100, 50, 255], [50, 200, 100, 255], [255, 0, 0, 255], [10, 20, 30, 255],
+            [200, 100, 50, 128], [240, 240, 240, 1],
+        ];
+        const COLORS: &[&str] = &[
+            "255,0,0,255", "0,0,255,255", "127,127,127,255", "128,128,128,255",
+            "255,0,0,128", "255,0,0,0",
+        ];
+        const HUE_SHIFTS: &[(f64, f64, f64)] = &[
+            (180.0, 0.0, 0.0), (-90.0, 0.0, 0.0), (0.0, 50.0, 0.0),
+            (0.0, 0.0, 30.0), (120.0, -30.0, 20.0),
+        ];
+        let mut out = Vec::new();
+        for &mode in MODES {
+            for &pixel in PIXELS {
+                for &color in COLORS {
+                    out.push(Case {
+                        mode: mode.to_string(), pixel, color: color.to_string(),
+                        hue_shift: 0.0, sat_shift: 0.0, light_shift: 0.0, expected: [0, 0, 0],
+                    });
+                }
+            }
+        }
+        // hue-shift is parameterized by offsets; color is unused by the math.
+        for &(h, s, l) in HUE_SHIFTS {
+            for &pixel in PIXELS {
+                out.push(Case {
+                    mode: "hue-shift".to_string(), pixel, color: "255,0,0,255".to_string(),
+                    hue_shift: h, sat_shift: s, light_shift: l, expected: [0, 0, 0],
+                });
+            }
+        }
+        out
+    }
+
+    // Run each case through apply_tint_stage1 and stamp the output pixel.
+    fn compute_expected(cases: &mut [Case]) {
+        for c in cases.iter_mut() {
+            let mut img = image::RgbaImage::new(1, 1);
+            img.put_pixel(0, 0, image::Rgba(c.pixel));
+            let mut op = default_op();
+            op.color = c.color.clone();
+            op.mode = c.mode.clone();
+            op.hue_shift = c.hue_shift;
+            op.sat_shift = c.sat_shift;
+            op.light_shift = c.light_shift;
+            apply_tint_stage1(&mut img, &op);
+            let px = img.get_pixel(0, 0);
+            c.expected = [px[0], px[1], px[2]];
+        }
+    }
+
+    #[test]
+    fn matches_golden() {
+        let mut cases: Vec<Case> = serde_json::from_str(GOLDEN)
+            .expect("golden fixture must be valid JSON");
+        assert!(!cases.is_empty(), "golden fixture is empty — regenerate it");
+        // Recompute and compare every case against the committed expected.
+        let committed: Vec<[u8; 3]> = cases.iter().map(|c| c.expected).collect();
+        compute_expected(&mut cases);
+        let mut mismatches = 0;
+        for (i, (c, exp)) in cases.iter().zip(&committed).enumerate() {
+            let diff = [
+                (c.expected[0] as i32 - exp[0] as i32).abs(),
+                (c.expected[1] as i32 - exp[1] as i32).abs(),
+                (c.expected[2] as i32 - exp[2] as i32).abs(),
+            ];
+            if diff.iter().any(|&d| d > 1) {
+                mismatches += 1;
+                if mismatches <= 10 {
+                    eprintln!(
+                        "mismatch case {i} {} pixel={:?} color={}: committed={:?} now={:?}",
+                        c.mode, c.pixel, c.color, exp, c.expected
+                    );
+                }
+            }
+        }
+        assert_eq!(mismatches, 0, "{} blend cases drifted from golden", mismatches);
+    }
+
+    // Regenerate the golden. Ignored by default so `cargo test` doesn't rewrite
+    // files. Run explicitly after an intentional blend-math change:
+    //   cargo test --manifest-path src-tauri/Cargo.toml blend_drift_tests::regenerate_golden -- --ignored
+    #[test]
+    #[ignore]
+    fn regenerate_golden() {
+        let mut cases = build_cases();
+        compute_expected(&mut cases);
+        // One case per line (compact JSON via serde) — diff-friendly.
+        let mut out = String::from("[\n");
+        for (i, c) in cases.iter().enumerate() {
+            out.push_str("  ");
+            out.push_str(&serde_json::to_string(c).unwrap());
+            out.push_str(if i + 1 < cases.len() { ",\n" } else { "\n" });
+        }
+        out.push_str("]\n");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/tint-blend-golden.json");
+        std::fs::write(&path, out)
+            .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+        eprintln!("regenerated {} cases → {}", cases.len(), path.display());
     }
 }

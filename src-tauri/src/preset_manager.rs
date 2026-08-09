@@ -13,6 +13,14 @@ use rusqlite::Connection;
 
 const CONFIG_FILENAME: &str = "config.osp";
 
+// Canonical "no actions" value: all five arrays empty. Used to detect empty
+// actions (stored as NULL) and as the default when an actions field is absent.
+// Centralized so the 5-key shape can't drift across call sites. (json! is a
+// macro, so this must be a fn, not a const.) Returns a fresh Value each call.
+pub(crate) fn empty_actions() -> Value {
+    json!({"skinIni":[],"fileCopies":[],"fileDeletes":[],"fileTints":[],"fileLayers":[]})
+}
+
 // ── Data model ──
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -341,7 +349,7 @@ fn save_sqlite_config(p: &Path, cfg: &Config) -> Result<(), String> {
         for g in &cfg.groups {
             let actions_txt = match &g.actions {
                 Some(a) => {
-                    let empty = json!({"skinIni":[],"fileCopies":[],"fileDeletes":[],"fileTints":[],"fileLayers":[]});
+                    let empty = empty_actions();
                     if a == &empty { None } else { Some(serde_json::to_string(a).map_err(|e| format!("actions serialize: {}", e))?) }
                 }
                 None => None,
@@ -440,7 +448,7 @@ fn parse_legacy_json_config(raw: &str) -> Config {
         .map(|arr| arr.iter().map(|p| {
             let id = p.get("id").cloned().unwrap_or(json!(0));
             let meta = p.get("meta").cloned().unwrap_or_else(|| json!({"name": crate::i18n::t("preset.fallback_name", &[("id", &id.as_i64().unwrap_or(0).to_string())]), "description": "", "previewPath": ""}));
-            let actions = p.get("actions").cloned().unwrap_or_else(|| json!({"skinIni": [], "fileCopies": [], "fileDeletes": [], "fileTints": [], "fileLayers": []}));
+            let actions = p.get("actions").cloned().unwrap_or_else(empty_actions);
             json!({"id": id, "meta": meta, "actions": actions})
         }).collect::<Vec<_>>())
         .unwrap_or_default();
@@ -1071,7 +1079,7 @@ fn build_preset_entry(id: i64, data: &Value) -> Value {
         meta.insert("previewPath".into(), json!(""));
     }
     entry.insert("meta".into(), Value::Object(meta));
-    entry.insert("actions".into(), data.get("actions").cloned().unwrap_or_else(|| json!({"skinIni": [], "fileCopies": [], "fileDeletes": [], "fileTints": [], "fileLayers": []})));
+    entry.insert("actions".into(), data.get("actions").cloned().unwrap_or_else(empty_actions));
     Value::Object(entry)
 }
 
@@ -1285,7 +1293,7 @@ pub fn set_group_actions(skin_path: &str, group_id: i64, actions: &Value) -> Res
     // Phase B: single-column UPDATE on the groups row (actions as a JSON blob,
     // NULL when the actions set is empty).
     if let Some(conn) = try_open_for_update(skin_path) {
-        let empty = json!({"skinIni":[],"fileCopies":[],"fileDeletes":[],"fileTints":[],"fileLayers":[]});
+        let empty = empty_actions();
         let val: Option<String> = if actions == &empty {
             None
         } else {
@@ -1296,7 +1304,7 @@ pub fn set_group_actions(skin_path: &str, group_id: i64, actions: &Value) -> Res
     let mut cfg = load_config(skin_path);
     let g = cfg.groups.iter_mut().find(|g| g.id == group_id)
         .ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]))?;
-    let empty = json!({"skinIni":[],"fileCopies":[],"fileDeletes":[],"fileTints":[],"fileLayers":[]});
+    let empty = empty_actions();
     g.actions = if actions == &empty { None } else { Some(actions.clone()) };
     save_config(skin_path, &cfg)
 }
@@ -2350,7 +2358,7 @@ mod phase_b_tests {
         set_group_actions(&sp, 2, &acts).unwrap();
         assert_eq!(load_config(&sp).groups[0].actions, Some(acts));
         // Empty actions → None (the compact-storage convention).
-        let empty = json!({"skinIni":[],"fileCopies":[],"fileDeletes":[],"fileTints":[],"fileLayers":[]});
+        let empty = empty_actions();
         set_group_actions(&sp, 2, &empty).unwrap();
         assert_eq!(load_config(&sp).groups[0].actions, None);
     }

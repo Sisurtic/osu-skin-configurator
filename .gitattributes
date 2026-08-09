@@ -19,3 +19,8 @@
 *.ttf binary
 *.otf binary
 *.zip binary
+
+# Build-generated mirrors of src-tauri/shared/*.json (emitted by build.rs).
+# Committed so the renderer works without a prior Rust build, but hidden from
+# diffs/language stats since they're regenerated artifacts.
+src/renderer/js/generated/* linguist-generated

@@ -24,7 +24,7 @@
     if (document.querySelector('.modal-overlay')) return;
     const data = window.PresetEditor?.getCurrentEditData?.() || {};
     const meta = data.meta || {};
-    const actions = data.actions || { skinIni: [], fileCopies: [], fileDeletes: [], fileTints: [], fileLayers: [] };
+    const actions = data.actions || window.PresetEditor.emptyActions();
     const iniModifyCount = (actions.skinIni || []).filter(e => !e._delete).length;
     const iniDeleteCount = (actions.skinIni || []).filter(e => e._delete).length;
     const copyCount = actions.fileCopies?.length || 0;
@@ -158,7 +158,7 @@
         presetDataList.push({
           id,
           meta: result.data.meta || {},
-          actions: result.data.actions || { skinIni: [], fileCopies: [], fileDeletes: [], fileTints: [], fileLayers: [] },
+          actions: result.data.actions || window.PresetEditor.emptyActions(),
         });
       }
     }
@@ -181,7 +181,7 @@
         : (collectApplyUnits ? collectApplyUnits(gid) : { presetIds: new Set(), groupIds: new Set([gid]) });
       const applyCount = u.presetIds.size + u.groupIds.size;
       // Merge own actions of every group in the unit set (root + selected subs).
-      const merged = { skinIni: [], fileCopies: [], fileDeletes: [], fileTints: [], fileLayers: [] };
+      const merged = window.PresetEditor.emptyActions();
       for (const sgid of u.groupIds) {
         const sg = groups.find(x => x.id === sgid);
         const sa = sg?.actions;

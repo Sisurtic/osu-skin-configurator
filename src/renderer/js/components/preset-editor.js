@@ -2,6 +2,11 @@
 (function () {
   const viewEl = document.getElementById('view-editor');
 
+  // Fresh empty actions object (5 arrays). Callers mutate the result (push into
+  // arrays, deep-clone), so each call returns a new literal — never a shared one.
+  // Exposed on window.PresetEditor at the bottom; also used here as the seed.
+  function emptyActions() { return { skinIni: [], fileCopies: [], fileDeletes: [], fileTints: [], fileLayers: [] }; }
+
   // Mark presetDirty on the FIRST actual edit (input/change) of any field —
   // not on focus. Event delegation covers all current + future sub-editor
   // inputs. Checkboxes/toggles are excluded (their own change handlers mark
@@ -20,7 +25,7 @@
   let editData = {
     kind: 'preset',
     meta: { name: '', description: '' },
-    actions: { skinIni: [], fileCopies: [], fileDeletes: [], fileTints: [], fileLayers: [] },
+    actions: emptyActions(),
     _previewPath: null,
     _previewKind: 'image',
     _previewFrames: null,
@@ -1367,7 +1372,7 @@
     if (editData.kind === 'group' && !editData._isTableGroup) return false;
     // Tab-scoped: copy only the selected rows of the ACTIVE tab's editor.
     const activeTab = viewEl.querySelector('.tab--active')?.dataset.tab;
-    const cb = { skinIni: [], fileCopies: [], fileDeletes: [], fileTints: [], fileLayers: [] };
+    const cb = emptyActions();
     if (activeTab === 'ini' && window.IniEditor && window.IniEditor.getSelectedActions) {
       cb.skinIni = window.IniEditor.getSelectedActions();
     } else if (activeTab === 'files' && window.FileCopyEditor && window.FileCopyEditor.getSelectedActions) {
@@ -1437,7 +1442,7 @@
     // Passed to the editor's selectAdded so it selects EXACTLY the pasted rows
     // by position, not by key (key-matching would also hit the source rows when
     // an appended row shares a key with an existing one).
-    const touchedIdx = { skinIni: [], fileCopies: [], fileDeletes: [], fileTints: [], fileLayers: [] };
+    const touchedIdx = emptyActions();
 
     for (const cat of categories) {
       const target = result[cat.name];
@@ -1514,7 +1519,7 @@
     editData = {
       kind: 'preset',
       meta: { name: '', description: '' },
-      actions: { skinIni: [], fileCopies: [], fileDeletes: [], fileTints: [], fileLayers: [] },
+      actions: emptyActions(),
       _previewPath: null,
       _previewKind: 'image',
       _previewFrames: null,
@@ -1557,5 +1562,5 @@
     });
   }
 
-  window.PresetEditor = { render, getCurrentEditData, doSave, doSaveGroup, doDelete, resetNew, reloadCurrent, moveTabIndicator, copyActions, pasteActions, set newPresetTargetParent(v) { _newPresetTargetParent = v; } };
+  window.PresetEditor = { render, getCurrentEditData, doSave, doSaveGroup, doDelete, resetNew, reloadCurrent, moveTabIndicator, copyActions, pasteActions, emptyActions, set newPresetTargetParent(v) { _newPresetTargetParent = v; } };
 })();

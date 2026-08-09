@@ -46,8 +46,8 @@
       const h = parseFloat(mHsl[1]) / 360;
       const s = parseFloat(mHsl[2]) / 100;
       const l = parseFloat(mHsl[3]) / 100;
-      const rgb = hslToRgb(h, s, l);
-      return { ...rgb, a: mHsl[4] !== undefined ? Math.round(parseFloat(mHsl[4]) * 255) : 255 };
+      const [r, g, b] = window.TintPipeline.hsl2rgb(h, s, l); // raw 0..255 floats
+      return { r: Math.round(r), g: Math.round(g), b: Math.round(b), a: mHsl[4] !== undefined ? Math.round(parseFloat(mHsl[4]) * 255) : 255 };
     }
     // raw R,G,B or R,G,B,A
     const parts = str.split(',').map(Number);
@@ -96,29 +96,6 @@
       h *= 60;
     }
     return { h: Math.round(h), s: Math.round(s * 100), v: Math.round(v * 100) };
-  }
-
-  // Used only by parseColor() to interpret the hsl(...) literal
-  function hslToRgb(h, s, l) {
-    let r, g, b;
-    if (s === 0) {
-      r = g = b = l;
-    } else {
-      const hue2rgb = (p, q, t) => {
-        if (t < 0) t += 1;
-        if (t > 1) t -= 1;
-        if (t < 1/6) return p + (q - p) * 6 * t;
-        if (t < 1/2) return q;
-        if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
-        return p;
-      };
-      const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-      const p = 2 * l - q;
-      r = hue2rgb(p, q, h + 1/3);
-      g = hue2rgb(p, q, h);
-      b = hue2rgb(p, q, h - 1/3);
-    }
-    return { r: Math.round(r * 255), g: Math.round(g * 255), b: Math.round(b * 255) };
   }
 
   // ── sRGB ↔ CIELab (D50) ──
@@ -271,32 +248,15 @@
       const stripAfter = popover.querySelector('.cp-adjust-strip[data-strip="after"]');
 
       // Apply hue/sat/light shifts to an [r,g,b] (0..255) → [r,g,b] (0..255).
-      // Local HSL helpers (the module's are HSV, not HSL).
-      function rgb2hsl01(r, g, b) {
-        r /= 255; g /= 255; b /= 255;
-        const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-        const l = (mx + mn) / 2;
-        if (Math.abs(mx - mn) < 1e-9) return [0, 0, l];
-        const d = mx - mn;
-        const s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
-        let h = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
-        return [h / 6, s, l];
-      }
-      function hsl2rgb255(h, s, l) {
-        if (s < 1e-9) { const v = Math.round(l * 255); return [v, v, v]; }
-        const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-        const p = 2 * l - q;
-        const hue2 = (t) => { let tt = t < 0 ? t + 1 : t > 1 ? t - 1 : t;
-          if (tt < 1 / 6) return p + (q - p) * 6 * tt; if (tt < 0.5) return q;
-          if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6; return p; };
-        return [hue2(h + 1 / 3) * 255, hue2(h) * 255, hue2(h - 1 / 3) * 255];
-      }
+      // HSL math lives in TintPipeline (window.TintPipeline.rgb2hsl/hsl2rgb);
+      // cached locally since shiftRgb runs per swatch.
       function shiftRgb(rgb) {
-        const hsl = rgb2hsl01(rgb[0], rgb[1], rgb[2]);
+        const TP = window.TintPipeline;
+        const hsl = TP.rgb2hsl(rgb[0], rgb[1], rgb[2]);
         const H = ((hsl[0] + st.hue / 360) % 1 + 1) % 1;
         const S = Math.min(1, Math.max(0, hsl[1] + st.sat / 100));
         const L = Math.min(1, Math.max(0, hsl[2] + st.light / 100));
-        const o = hsl2rgb255(H, S, L);
+        const o = TP.hsl2rgb(H, S, L);
         return [Math.round(o[0]), Math.round(o[1]), Math.round(o[2])];
       }
       // A full-saturation mid-lightness hue spectrum sample list for the strips.

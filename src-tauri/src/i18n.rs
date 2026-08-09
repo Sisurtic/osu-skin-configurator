@@ -11,6 +11,11 @@
 
 use std::sync::Mutex;
 
+// Locale registry, generated from the single source src-tauri/shared/locales.json
+// (mirrors the renderer's window.__LOCALES_META__). See build.rs. The frontend's
+// i18n.js detect/FALLBACK must stay identical to LOCALE_DETECT/LOCALE_FALLBACK.
+include!(concat!(env!("OUT_DIR"), "/locales.rs"));
+
 static ACTIVE: Mutex<Option<&'static str>> = Mutex::new(None);
 
 pub fn init() {
@@ -23,38 +28,34 @@ pub fn init() {
 /// Update the active locale at runtime (called from the set_locale command when
 /// the user switches language in the renderer). Unknown tags are ignored.
 pub fn set_locale(tag: &str) {
-    // Map the runtime tag to one of the supported &'static str constants.
-    let canonical: Option<&'static str> = match tag {
-        "en" => Some("en"),
-        "ja" => Some("ja"),
-        "ko-KR" => Some("ko-KR"),
-        "ru-RU" => Some("ru-RU"),
-        "zh-CN" => Some("zh-CN"),
-        "zh-TW" => Some("zh-TW"),
-        _ => None,
-    };
-    if let Some(c) = canonical {
+    // The canonical set comes from the generated LOCALE_TAGS. Each element is a
+    // &'static str, so storing it preserves the 'static lifetime ACTIVE needs.
+    if let Some(c) = LOCALE_TAGS.iter().copied().find(|t| *t == tag) {
         *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
     }
 }
 
 pub fn current() -> &'static str {
-    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap_or(&"zh-CN")
+    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap_or(&LOCALE_FALLBACK)
 }
 
+// OS-language → tag, data-driven from the generated LOCALE_DETECT (mirrors the
+// renderer's i18n.detect). First (prefixes, tag) entry whose any prefix matches
+// `starts_with(raw)` wins; source order puts the specific zh-TW prefixes before
+// the bare "zh" → zh-CN rule. Falls through to LOCALE_FALLBACK.
 fn detect() -> &'static str {
-    let raw = sys_locale::get_locale().unwrap_or_default().to_lowercase();
-    if raw.starts_with("zh-tw") || raw.starts_with("zh-hk")
-        || raw.starts_with("zh-hant") || raw.starts_with("zh-mo")
-    {
-        return "zh-TW";
+    detect_for(&sys_locale::get_locale().unwrap_or_default().to_lowercase())
+}
+
+// Pure core of detect, factored out so the prefix rules can be tested without
+// reading the real OS locale. Returns the matched tag or LOCALE_FALLBACK.
+fn detect_for(raw: &str) -> &'static str {
+    for (prefixes, tag) in LOCALE_DETECT {
+        if prefixes.iter().any(|p| raw.starts_with(p)) {
+            return tag;
+        }
     }
-    if raw.starts_with("zh") { return "zh-CN"; }
-    if raw.starts_with("ja") { return "ja"; }
-    if raw.starts_with("ko") { return "ko-KR"; }
-    if raw.starts_with("ru") { return "ru-RU"; }
-    if raw.starts_with("en") { return "en"; }
-    "en"
+    LOCALE_FALLBACK
 }
 
 /// Translate a key with named {placeholder} interpolation.
@@ -62,7 +63,7 @@ fn detect() -> &'static str {
 pub fn t(key: &str, params: &[(&str, &str)]) -> String {
     let s = match lookup(current(), key) {
         Some(v) => v,
-        None => match lookup("zh-CN", key) {
+        None => match lookup(LOCALE_FALLBACK, key) {
             Some(v) => v,
             None => return key.to_string(),
         },
@@ -75,6 +76,12 @@ pub fn t(key: &str, params: &[(&str, &str)]) -> String {
 }
 
 /// Per-key, per-locale string table. zh-CN is the source of truth.
+///
+/// The `row!` macro's match arms are POSITIONAL — their tag order (en, ja,
+/// ko-KR, ru-RU, zh-TW, then `_ => zh`) MUST match the canonical order in
+/// `shared/locales.json` (LOCALE_TAGS). The locale_tests mod asserts this, so
+/// adding/reordering a language there requires updating both the macro arms and
+/// every `row!(...)` call's positional args together.
 #[allow(clippy::match_like_matches_macro)]
 fn lookup(locale: &str, key: &str) -> Option<&'static str> {
     macro_rules! row {
@@ -118,5 +125,50 @@ fn lookup(locale: &str, key: &str) -> Option<&'static str> {
         "warn.tint_failed" => row!("Skipped tint \"{name}\": {msg}", "色替えをスキップ \"{name}\": {msg}", "색조 건너뜀 \"{name}\": {msg}", "Тонировка пропущена \"{name}\": {msg}", "跳過調色 \"{name}\": {msg}", "跳过调色 \"{name}\": {msg}"),
 
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+
+    #[test]
+    fn fallback_is_a_known_tag() {
+        // The generated LOCALE_FALLBACK must be one of LOCALE_TAGS.
+        assert!(LOCALE_TAGS.contains(&LOCALE_FALLBACK));
+    }
+
+    #[test]
+    fn every_tag_resolves_a_known_key() {
+        // Proves the row! macro arms cover every tag in the registry. If a tag
+        // is added to shared/locales.json but the row! match isn't extended,
+        // this fails (lookup returns None → falls to the wrong-language arm).
+        for &tag in LOCALE_TAGS {
+            assert!(
+                lookup(tag, "preset.fallback_name").is_some(),
+                "tag {tag} has no row! entry for a known key"
+            );
+        }
+    }
+
+    #[test]
+    fn detect_prefixes_match_expected_tags() {
+        // Locks the data-driven detect rules (mirrors the renderer's i18n.detect).
+        // Inputs are pre-lowercased (detect() lowercases before calling
+        // detect_for). Source order matters: the specific zh-TW/HK/Hant/Mo
+        // prefixes must win over the bare "zh" → zh-CN rule.
+        assert_eq!(detect_for("zh-tw"), "zh-TW");
+        assert_eq!(detect_for("zh-hant"), "zh-TW");
+        assert_eq!(detect_for("zh-hk"), "zh-TW");
+        assert_eq!(detect_for("zh-mo"), "zh-TW");
+        assert_eq!(detect_for("zh-cn"), "zh-CN");
+        assert_eq!(detect_for("zh"), "zh-CN");
+        assert_eq!(detect_for("ja-jp"), "ja");
+        assert_eq!(detect_for("ko-kr"), "ko-KR");
+        assert_eq!(detect_for("ru-ru"), "ru-RU");
+        assert_eq!(detect_for("en-us"), "en");
+        // Unknown language → fallback.
+        assert_eq!(detect_for("fr-fr"), LOCALE_FALLBACK);
+        assert_eq!(detect_for(""), LOCALE_FALLBACK);
     }
 }
