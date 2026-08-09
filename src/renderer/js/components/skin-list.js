@@ -54,10 +54,22 @@
     `).join('');
 
     // Lock DOM rebuilds while the staggered animation plays, then release.
+    // Once it finishes, strip the --enter class + inline animation-delay from
+    // every item. The --enter rule uses `both` fill (pins opacity:1) so it's
+    // invisible while present, but a display:none→'' toggle — which happens to
+    // .sidebar__section--skins on every edit↔use mode switch — RESETS all CSS
+    // animations on that subtree. Residual --enter would replay the whole
+    // staggered fade-in each time the user returns to use mode.
     if (animate) {
       enterLocked = true;
       const totalMs = filtered.length * 20 + 700;
-      setTimeout(() => { enterLocked = false; }, totalMs);
+      setTimeout(() => {
+        enterLocked = false;
+        listEl.querySelectorAll('.skin-item--enter').forEach(item => {
+          item.classList.remove('skin-item--enter');
+          item.style.animationDelay = '';
+        });
+      }, totalMs);
     }
 
     // Click handlers
