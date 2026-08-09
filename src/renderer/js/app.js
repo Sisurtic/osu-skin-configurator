@@ -166,16 +166,46 @@
     disableAutofill(document);
     // Remove ALL non-editor elements from the Tab sequence — only the editor
     // (#view-editor), modal dialogs, and shortcut recorder retain Tab cycling.
-    document.querySelectorAll('button, a, input, select, textarea, [tabindex="0"]').forEach(el => {
-      if (el.closest('#view-editor') || el.closest('.modal-overlay') || el.closest('#shortcut-recorder')) return;
-      el.setAttribute('tabindex', '-1');
-    });
+    const isTabExcluded = (el) =>
+      el.closest('#view-editor') || el.closest('.modal-overlay') || el.closest('#shortcut-recorder');
+    // Window-control buttons injected by tauri-plugin-decorum (.decorum-tb-btn)
+    // must not retain focus after click — same convention as the toolbar buttons
+    // (tabindex=-1 alone doesn't stop mouse-click focus in WebView2).
+    const bindNoFocus = (el) => {
+      if (!isTabExcluded(el)) el.setAttribute('tabindex', '-1');
+      if (el.classList.contains('decorum-tb-btn') && !el._noFocusBound) {
+        el._noFocusBound = true;
+        el.addEventListener('click', () => el.blur());
+      }
+    };
+    const TABBLE = 'button, a, input, select, textarea, [tabindex="0"], .decorum-tb-btn';
+    const processAdded = (n) => {
+      if (n.matches && n.matches(TABBLE)) bindNoFocus(n);
+      if (n.querySelectorAll) n.querySelectorAll(TABBLE).forEach(bindNoFocus);
+    };
+    // tauri-plugin-decorum's controls.js appends its window-control buttons on
+    // every "decorum-page-load" event with no idempotency check, so a repeated
+    // page-load (webview reload/reconnect) duplicates them. Drop any
+    // #decorum-tb-* button beyond the first of each id.
+    const seenDecorumIds = new Set();
+    const dedupeDecorumBtns = (root) => {
+      const btns = (root.matches && root.matches('button.decorum-tb-btn[id]') ? [root] : [])
+        .concat(root.querySelectorAll ? [...root.querySelectorAll('button.decorum-tb-btn[id]')] : []);
+      for (const btn of btns) {
+        if (seenDecorumIds.has(btn.id)) btn.remove();
+        else seenDecorumIds.add(btn.id);
+      }
+    };
+    document.querySelectorAll(TABBLE).forEach(bindNoFocus);
+    dedupeDecorumBtns(document.querySelector('[data-tauri-decorum-tb]') || document.body);
     if (typeof MutationObserver !== 'undefined') {
       new MutationObserver(muts => {
         for (const m of muts) m.addedNodes.forEach(n => {
           if (n.nodeType !== 1) return;
           if (n.matches && n.matches('input,textarea')) disableAutofill(n.parentElement || document);
           else if (n.querySelectorAll) disableAutofill(n);
+          processAdded(n);
+          dedupeDecorumBtns(n);
         });
       }).observe(document.body, { childList: true, subtree: true });
     }
@@ -994,7 +1024,7 @@
     const mode = state.get('appMode');
     // The button shows the mode you'll switch TO (not the current one).
     const toEdit = mode === 'use';
-    btnToggleMode.innerHTML = Icons.use(toEdit ? 'edit' : 'pointer') + i18n.t(toEdit ? 'mode.edit' : 'mode.use');
+    btnToggleMode.innerHTML = Icons.use(toEdit ? 'edit' : 'use') + i18n.t(toEdit ? 'mode.edit' : 'mode.use');
     btnToggleMode.title = toEdit ? i18n.t('mode.switchToEdit') : i18n.t('mode.switchToUse');
   }
 

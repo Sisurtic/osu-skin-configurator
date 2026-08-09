@@ -113,17 +113,25 @@ button#decorum-tb-close:hover {
   display: block;
 }
 /* Sprite icons (<use href="#icon-*">). Inline so they sit beside text;
-   size tracks the context font-size (1em) with baseline optical alignment.
-   The sprite container itself never renders (symbols only). */
+   size tracks the context font-size, rendered slightly larger than the text
+   x-height so glyphs read clearly (may exceed the line box a touch). The
+   sprite container itself never renders (symbols only). */
 .icon-sprite { display: none; }
 .icon {
-  width: 1em;
-  height: 1em;
-  vertical-align: -0.16em;
+  width: 1.15em;
+  height: 1.15em;
+  vertical-align: -0.22em;
   display: inline-block;
   flex: none;
+  /* SVG <svg> defaults to overflow:hidden, which clips any stroke that crosses
+     the viewBox edge (lucide-style icons draw paths right at 0/24, and AI
+     exports use heavy stroke-widths). overflow:visible lets those strokes
+     paint past the box so glyphs read complete without resizing the layout
+     box — the box stays the flex/inline sizing anchor. */
+  overflow: visible;
 }
 .icon--lg { width: 48px; height: 48px; }
+.icon--md { width: 32px; height: 32px; }
 .icon--sm { width: 14px; height: 14px; }
 .toolbar__path {
   font-size: 12px;
