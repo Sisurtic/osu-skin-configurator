@@ -19,7 +19,7 @@
   // If preload hasn't finished (or failed) at click time, we fall back to a
   // one-shot <audio> element so the click is never silent.
   const HEARTBEAT_EXTS = ['.wav', '.mp3', '.ogg'];
-  const FALLBACK_HEARTBEAT = 'assets/osu-logo-heartbeat.wav';
+  const FALLBACK_HEARTBEAT = 'assets/audio/osu-logo-heartbeat.wav';
   let hbCtx = null;          // lazy AudioContext (decode + playback)
   let hbBuffer = null;       // decoded AudioBuffer, re-sourced per click
   let hbPreloading = false;  // a preload pass is in flight (dedup)

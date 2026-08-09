@@ -339,7 +339,7 @@
     isImage: (raw) => isImagePath(raw),
     skinPath: () => skinPath(),
     imgHtml: (dataUrl) => `<img src="${dataUrl}" title="${i18n.t('file.clickToChange')}" style="width:28px;height:28px;object-fit:cover;border-radius:3px;border:1px solid var(--border);background:var(--bg-primary);flex-shrink:0">`,
-    placeholderHtml: () => `<span class="file-thumb__icon" title="${i18n.t('file.clickToChange')}">📄</span>`,
+    placeholderHtml: () => `<span class="file-thumb__icon" title="${i18n.t('file.clickToChange')}">${Icons.use('file')}</span>`,
   });
 
   function thumbHtmlFor(src, label) {
@@ -375,7 +375,7 @@
       modes.map(m => `<option value="${m}" ${m === curMode ? 'selected' : ''}>${i18n.t('tint.mode_' + m)}</option>`).join('')
     ).join('');
     const tileDown = t.cropTileDir !== 'up'; // default: tile downward
-    const tileDirIcon = tileDown ? '▼' : '▲';
+    const tileDirIcon = tileDown ? Icons.use('caret-down') : Icons.use('caret-up');
     const tileDirTitle = tileDown ? i18n.t('edit.tileDownHint') : i18n.t('edit.tileUpHint');
     const tileDirCls = t.cropTile ? ' crop-tile-dir--on' : '';
     return `
@@ -721,7 +721,7 @@
   // current transform state in syncGuide() (called after every apply); the row
   // is stored on data-row so syncGuide can reposition without rebuilding.
   function guideLine(row, label, color, above) {
-    const arrow = above ? '▼' : '▲';
+    const arrow = above ? Icons.use('caret-down') : Icons.use('caret-up');
     const aboveCls = above ? ' tint-guide__label--above' : '';
     // Line (full-width dashed) and label are SIBLINGS so the label's stacking
     // (z-index 3) clearly sits above the line (z-index 1) — the dashed line
@@ -801,10 +801,10 @@
     };
     lines.forEach(setY);
     // Position each label wrap, then flip its badge to the INSIDE of the pane:
-    // a line in the upper half anchors its label BELOW the line (▼, pointing up
-    // at it), a line in the lower half anchors it ABOVE (▲, pointing down). This
-    // keeps the badges off the pane edges (the bottom guide's label would else
-    // render past the pane bottom and be clipped).
+    // a line in the upper half anchors its label BELOW the line (caret-up icon,
+    // pointing up at it), a line in the lower half anchors it ABOVE (caret-down
+    // icon, pointing down). This keeps the badges off the pane edges (the bottom
+    // guide's label would else render past the pane bottom and be clipped).
     wraps.forEach((wrap) => {
       const row = parseFloat(wrap.dataset.row);
       const y = groupScreenTop + row * scale;
@@ -816,7 +816,7 @@
       if (label && arrow) {
         const above = y >= paneH / 2;
         label.classList.toggle('tint-guide__label--above', above);
-        arrow.textContent = above ? '▼' : '▲';
+        arrow.innerHTML = above ? Icons.use('caret-down') : Icons.use('caret-up');
       }
     });
     relayoutGuideIndent(previewEl);
@@ -2254,14 +2254,15 @@
       if (tileDir) tileDir.classList.toggle('crop-tile-dir--on', tileCb.checked);
       schedulePreview();
     });
-    // Tile direction toggle (▼ down / ▲ up) — only effective while tiling is on.
+    // Tile direction toggle (caret-down = tile down / caret-up = tile up) — only
+    // effective while tiling is on.
     if (tileDir) tileDir.addEventListener('click', () => {
       const anchor = stageParams();
       if (!anchor || !anchor.cropTile) return; // no effect when tiling is off
       const next = anchor.cropTileDir === 'up' ? 'down' : 'up';
       applyToTargets({ cropTileDir: next });
       // Update icon + title in place (no full re-render).
-      tileDir.textContent = next === 'up' ? '▲' : '▼';
+      tileDir.innerHTML = next === 'up' ? Icons.use('caret-up') : Icons.use('caret-down');
       tileDir.title = next === 'up' ? i18n.t('edit.tileUpHint') : i18n.t('edit.tileDownHint');
       schedulePreview();
     });

@@ -84,7 +84,7 @@
     if (presets.length === 0 && groups.length === 0) {
       viewEl.innerHTML = `
         <div class="empty-state">
-          <div class="empty-state__icon">📄</div>
+          <div class="empty-state__icon">${Icons.use('file')}</div>
           <div class="empty-state__title">${i18n.t('selector.none')}</div>
           <div class="empty-state__desc">${i18n.t('selector.noneHint')}</div>
         </div>
@@ -1316,7 +1316,7 @@
     let html = `<div class="preset-group" style="--depth:${depth}">`;
     html += `<div class="preset-group__header ${isCollapsed ? 'preset-group__header--collapsed' : ''} ${depth > 0 ? 'preset-group__header--nested' : ''}" data-group-id="${group.id}" data-row-key="g:${group.id}">
       ${(!isCollapsed) ? `<div class="preset-group__header-underline${isAnim ? ' preset-group__header-underline--anim' : ''}" style="${isAnim ? `animation-delay:${(depth - _animDepthBase) * 40}ms;` : ''}background:linear-gradient(90deg, hsl(${_accentHue + depth * 25}deg,60%,65%), hsl(${_accentHue + 20 + depth * 25}deg,60%,45%))"></div>` : ''}
-      <span class="preset-tree__collapse-icon">${isCollapsed ? '▶' : '▼'}</span>
+      <span class="preset-tree__collapse-icon">${isCollapsed ? Icons.use('caret-right') : Icons.use('caret-down')}</span>
       <span class="preset-group__label">${escapeHtml(group.name)}</span>
       ${count > 0 ? `<span class="preset-group__count">[${count}]</span>` : ''}
     </div>`;

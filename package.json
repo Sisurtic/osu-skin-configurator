@@ -9,6 +9,8 @@
     "dev": "cargo tauri dev",
     "build": "cargo tauri build",
     "sync-version": "node scripts/sync-version.js",
-    "version:check": "node scripts/sync-version.js --check"
+    "version:check": "node scripts/sync-version.js --check",
+    "build:sprite": "node scripts/build-sprite.js",
+    "sprite:check": "node scripts/build-sprite.js --check"
   }
 }

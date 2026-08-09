@@ -15,9 +15,9 @@
     "close": "关闭"
   },
   "sidebar": {
-    "skins": "📁 皮肤列表",
-    "currentSkin": "🎨 当前皮肤",
-    "presets": "📄 预设",
+    "skins": "皮肤列表",
+    "currentSkin": "当前皮肤",
+    "presets": "预设",
     "searchSkin": "搜索皮肤..."
   },
   "welcome": {
@@ -34,8 +34,8 @@
     "selectPresetFirst": "请先在左侧选择要应用的预设"
   },
   "toolbar": {
-    "apply": "▶ 应用",
-    "applyCount": "▶ 应用 ({count})",
+    "apply": "应用",
+    "applyCount": "应用 ({count})",
     "applyTitle": "应用此预设到皮肤",
     "toggleModeTitle": "切换使用/编辑模式",
     "settingsTitle": "快捷键",
@@ -43,8 +43,8 @@
     "langTitle": "语言"
   },
   "mode": {
-    "use": "👁️ 使用模式",
-    "edit": "✏️ 编辑模式",
+    "use": "使用模式",
+    "edit": "编辑模式",
     "switchToEdit": "切换到编辑模式",
     "switchToUse": "切换到使用模式",
     "labelBoth": "使用 / 编辑",
@@ -130,7 +130,7 @@
     "deleteCount": "删除 {n} 个文件",
     "tintColorCount": "调色 {n} 个图片",
     "tintCropCount": "裁切 {n} 个图片",
-    "noActions": "⚠ 此预设没有任何操作",
+    "noActions": "此预设没有任何操作",
     "confirmApply": "确认应用",
     "saveAndApply": "保存并应用",
     "applyUnsaved": "不保存应用",
@@ -157,12 +157,12 @@
     "totalDelete": "合计删除 {n} 个文件",
     "totalColor": "合计调色 {n} 个图片",
     "totalCrop": "合计裁切 {n} 个图片",
-    "noActionsMulti": "⚠ 所选预设没有任何操作",
-    "dedupHint": "⚠ 相同 INI 字段的修改以后应用的预设为准",
+    "noActionsMulti": "所选预设没有任何操作",
+    "dedupHint": "相同 INI 字段的修改以后应用的预设为准",
     "saveFirst": "当前编辑尚未保存——应用前先保存"
   },
   "editor": {
-    "emptyHint": "未选中任何项 — 在左侧选择预设或分组编辑，或新建一个。\n\n▸ 新建预设：「+ 新建预设」（Ctrl+N）→ 基本信息填名称 → 加 INI / 文件 / 图像操作 → 💾 保存（Ctrl+S）。\n▸ 分组与嵌套：Ctrl+G 新建分组；拖拽预设入组、拖组嵌套进另一分组。Ctrl+Shift+G 新建复选组表格。\n▸ 复选组表格：每行左侧的行名是普通子分组的名称；每行的选项是该行可选的预设（或嵌套复选组），每行选一个。\n▸ 编辑器快捷键：Ctrl+N 新建、Ctrl+S 保存、Ctrl+C / Ctrl+V 复制粘贴选中操作、Ctrl+Shift+C 复制选中项、1-4 切换标签、Esc 取消选中。\n\n编辑模式用于构建预设；使用模式（✏️ / Ctrl+E）选择并应用预设。",
+    "emptyHint": "未选中任何项 — 在左侧选择预设或分组编辑，或新建一个。\n\n▸ 新建预设：「+ 新建预设」（Ctrl+N）→ 基本信息填名称 → 加 INI / 文件 / 图像操作 → 保存（Ctrl+S）。\n▸ 分组与嵌套：Ctrl+G 新建分组；拖拽预设入组、拖组嵌套进另一分组。Ctrl+Shift+G 新建复选组表格。\n▸ 复选组表格：每行左侧的行名是普通子分组的名称；每行的选项是该行可选的预设（或嵌套复选组），每行选一个。\n▸ 编辑器快捷键：Ctrl+N 新建、Ctrl+S 保存、Ctrl+C / Ctrl+V 复制粘贴选中操作、Ctrl+Shift+C 复制选中项、1-4 切换标签、Esc 取消选中。\n\n编辑模式用于构建预设；使用模式（Ctrl+E）选择并应用预设。",
     "synced": "已同步 {n} 个操作"
   },
   "preset": {
@@ -173,6 +173,7 @@
     "actionsCopied": "已复制 {count} 个操作",
     "actionsPasted": "已粘贴 {count} 个操作",
     "noActionsClipboard": "剪贴板为空（编辑模式下按 Ctrl+C 复制操作）",
+    "noActionsPasted": "没有操作被粘贴",
     "noActionsToCopy": "无可复制的操作",
     "cannotPasteHere": "普通分组无法粘贴操作",
     "deleteConfirm": "确定要删除 {count} 个预设吗？此操作不可恢复。",
@@ -216,7 +217,7 @@
     "renameFailed": "重命名失败: {msg}",
     "newPreset": "+ 新建预设",
     "newGroup": "+ 新建分组",
-    "savePreset": "💾 保存",
+    "savePreset": "保存",
     "deleteZone": "拖拽分组或预设到此处删除",
     "created": "已创建分组 \"{name}\"",
     "createFailed": "创建分组失败: {msg}",
@@ -317,8 +318,8 @@
   "preview": {
     "heading": "预览图片",
     "alt": "预览图",
-    "change": "🖼 更换图片",
-    "remove": "✕ 移除",
+    "change": "更换图片",
+    "remove": "移除",
     "pick": "点击选择图片",
     "selectSkinFirst": "请先选择皮肤",
     "fpsLabel": "帧率",
@@ -399,14 +400,14 @@
     "presetCount": "{count} 预设"
   },
   "selector": {
-    "hoverHint": "👆 将鼠标悬停在预设上",
+    "hoverHint": "将鼠标悬停在预设上",
     "hoverHint2": "查看详情和预览图",
-    "clickSelect": "🖱️左键单击选择预设",
+    "clickSelect": "左键单击选择预设",
     "rightClickShortcut": "右键单击创建全局快捷键",
     "ctrlMulti": "ctrl单击以多选",
     "none": "暂无预设",
-    "noneHint": "点击顶部「✏️ 编辑模式」按钮来创建预设",
-    "heading": "📄 预设选择",
+    "noneHint": "点击顶部「编辑模式」按钮来创建预设",
+    "heading": "预设选择",
     "headingHint": "选择要应用的预设组合",
     "selectedCount": "已选 {count} 个预设",
     "recordHint": "按下快捷键组合（Ctrl/Alt+键）· Esc 或点击外部取消 · Tab 聚焦按钮 · Ctrl+右键继续多选",

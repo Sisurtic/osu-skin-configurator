@@ -29,7 +29,7 @@
     if (filtered.length === 0) {
       listEl.innerHTML = `
         <div class="empty-state" style="padding:20px">
-          <div class="empty-state__icon">📁</div>
+          <div class="empty-state__icon">${Icons.use('folder')}</div>
           <div class="empty-state__desc" style="font-size:12px">${query ? i18n.t('skinlist.noMatch') : i18n.t('skinlist.notFound')}</div>
         </div>
       `;
@@ -47,7 +47,7 @@
 
     listEl.innerHTML = filtered.map((s, i) => `
       <div class="skin-item ${s.name === selectedSkin ? 'skin-item--active' : ''} ${animate ? 'skin-item--enter' : ''}" ${animate ? `style="animation-delay:${i * 20}ms"` : ''} data-skin="${escapeHtml(s.name)}" title="${escapeHtml(s.name)}">
-        <span class="skin-item__icon">📁</span>
+        <span class="skin-item__icon">${Icons.use('folder')}</span>
         <span class="skin-item__name">${escapeHtml(s.name)}</span>
         ${s.presetCount > 0 ? `<span class="skin-item__badge">${i18n.t('skinlist.presetCount', { count: s.presetCount })}</span>` : ''}
       </div>

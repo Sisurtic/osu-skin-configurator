@@ -96,7 +96,7 @@
 
     return `
       <div class="upload-zone" id="upload-zone" tabindex="0" style="padding:12px">
-        <div style="font-size:24px;margin-bottom:4px">🖼</div>
+        <div style="margin-bottom:4px">${Icons.use('image', 'icon icon--lg')}</div>
         <div style="font-size:12px;color:var(--text-secondary)">${i18n.t('preview.pick')}</div>
       </div>
     `;

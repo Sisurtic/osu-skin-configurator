@@ -15,9 +15,9 @@
     "close": "閉じる"
   },
   "sidebar": {
-    "skins": "📁 スキン一覧",
-    "currentSkin": "🎨 現在のスキン",
-    "presets": "📄 プリセット",
+    "skins": "スキン一覧",
+    "currentSkin": "現在のスキン",
+    "presets": "プリセット",
     "searchSkin": "スキンを検索..."
   },
   "welcome": {
@@ -34,8 +34,8 @@
     "selectPresetFirst": "左で適用するプリセットを選択してください"
   },
   "toolbar": {
-    "apply": "▶ 適用",
-    "applyCount": "▶ 適用 ({count})",
+    "apply": "適用",
+    "applyCount": "適用 ({count})",
     "applyTitle": "このプリセットをスキンに適用",
     "toggleModeTitle": "使用 / 編集モードを切替",
     "settingsTitle": "ショートカット",
@@ -43,8 +43,8 @@
     "langTitle": "言語"
   },
   "mode": {
-    "use": "👁️ 使用モード",
-    "edit": "✏️ 編集モード",
+    "use": "使用モード",
+    "edit": "編集モード",
     "switchToEdit": "編集モードへ切替",
     "switchToUse": "使用モードへ切替",
     "labelBoth": "使用 / 編集",
@@ -130,7 +130,7 @@
     "deleteCount": "{n} 個のファイルを削除",
     "tintColorCount": "{n} 個の画像を調色",
     "tintCropCount": "{n} 個の画像を切り抜き",
-    "noActions": "⚠ このプリセットには操作がありません",
+    "noActions": "このプリセットには操作がありません",
     "confirmApply": "適用",
     "saveAndApply": "保存して適用",
     "applyUnsaved": "保存せず適用",
@@ -157,12 +157,12 @@
     "totalDelete": "合計 {n} 個のファイルを削除",
     "totalColor": "合計 {n} 個の画像を調色",
     "totalCrop": "合計 {n} 個の画像を切り抜き",
-    "noActionsMulti": "⚠ 選択したプリセットには操作がありません",
-    "dedupHint": "⚠ 同一 INI 項目の変更は、後に適用したプリセットが優先されます",
+    "noActionsMulti": "選択したプリセットには操作がありません",
+    "dedupHint": "同一 INI 項目の変更は、後に適用したプリセットが優先されます",
     "saveFirst": "現在の編集は未保存です — 適用前に保存する"
   },
   "editor": {
-    "emptyHint": "何も選択されていません — 左のプリセットまたはグループを選んで編集するか、新規作成してください。\n\n▸ 新規プリセット：「+ 新規プリセット」（Ctrl+N）→ 基本タブで名前 → INI / ファイル / 画像編集を追加 → 💾 保存（Ctrl+S）。\n▸ グループとネスト：Ctrl+G でグループ作成。プリセットをドラッグでグループへ、グループを別のグループへドラッグしてネスト。Ctrl+Shift+G で複数選択グループ表を作成。\n▸ 複数選択グループ表：各行の左側の行名は普通サブグループの名前。各行の選択肢はその行から1つ選ぶプリセット（またはネストした複数選択グループ）。\n▸ エディターショートカット：Ctrl+N 新規、Ctrl+S 保存、Ctrl+C / Ctrl+V 選択操作のコピー/貼り付け、Ctrl+Shift+C 選択項目の複製、1-4 タブ切替、Esc 選択解除。\n\n編集モードでプリセットを構築し、使用モード（✏️ / Ctrl+E）で選択・適用します。",
+    "emptyHint": "何も選択されていません — 左のプリセットまたはグループを選んで編集するか、新規作成してください。\n\n▸ 新規プリセット：「+ 新規プリセット」（Ctrl+N）→ 基本タブで名前 → INI / ファイル / 画像編集を追加 → 保存（Ctrl+S）。\n▸ グループとネスト：Ctrl+G でグループ作成。プリセットをドラッグでグループへ、グループを別のグループへドラッグしてネスト。Ctrl+Shift+G で複数選択グループ表を作成。\n▸ 複数選択グループ表：各行の左側の行名は普通サブグループの名前。各行の選択肢はその行から1つ選ぶプリセット（またはネストした複数選択グループ）。\n▸ エディターショートカット：Ctrl+N 新規、Ctrl+S 保存、Ctrl+C / Ctrl+V 選択操作のコピー/貼り付け、Ctrl+Shift+C 選択項目の複製、1-4 タブ切替、Esc 選択解除。\n\n編集モードでプリセットを構築し、使用モード（Ctrl+E）で選択・適用します。",
     "synced": "{n} 個の操作を同期しました"
   },
   "preset": {
@@ -173,6 +173,7 @@
     "actionsCopied": "{count} 個のアクションをコピーしました",
     "actionsPasted": "{count} 個のアクションを貼り付けました",
     "noActionsClipboard": "クリップボードが空です（編集モードで Ctrl+C でアクションをコピー）",
+    "noActionsPasted": "アクションは貼り付けられませんでした",
     "noActionsToCopy": "コピーするアクションがありません",
     "cannotPasteHere": "通常グループにはアクションを貼り付けできません",
     "deleteConfirm": "{count} 個のプリセットを削除しますか?この操作は元に戻せません。",
@@ -216,7 +217,7 @@
     "renameFailed": "名前変更に失敗しました: {msg}",
     "newPreset": "+ 新規プリセット",
     "newGroup": "+ 新規グループ",
-    "savePreset": "💾 保存",
+    "savePreset": "保存",
     "deleteZone": "グループまたはプリセットをここにドラッグして削除",
     "created": "グループ \"{name}\" を作成しました",
     "createFailed": "グループの作成に失敗しました: {msg}",
@@ -317,8 +318,8 @@
   "preview": {
     "heading": "プレビュー画像",
     "alt": "プレビュー",
-    "change": "🖼 変更",
-    "remove": "✕ 削除",
+    "change": "変更",
+    "remove": "削除",
     "pick": "クリックして画像を選択",
     "selectSkinFirst": "スキンを先に選択してください",
     "fpsLabel": "FPS",
@@ -361,14 +362,14 @@
     "presetCount": "{count} プリセット"
   },
   "selector": {
-    "hoverHint": "👆 プリセットにマウスを合わせる",
+    "hoverHint": "プリセットにマウスを合わせる",
     "hoverHint2": "詳細とプレビューを表示",
-    "clickSelect": "🖱️ 左クリックでプリセットを選択",
+    "clickSelect": "左クリックでプリセットを選択",
     "rightClickShortcut": "右クリックでグローバルショートカットを設定",
     "ctrlMulti": "Ctrl+クリックで複数選択",
     "none": "プリセットがありません",
-    "noneHint": "上部の「✏️ 編集モード」ボタンで作成できます",
-    "heading": "📄 プリセット選択",
+    "noneHint": "上部の「編集モード」ボタンで作成できます",
+    "heading": "プリセット選択",
     "headingHint": "適用するプリセットの組み合わせを選択",
     "selectedCount": "{count} 件選択中",
     "recordHint": "キー組み合わせを押す(Ctrl/Alt+キー)· Esc または外側クリックで取消 · Tab でボタンにフォーカス · Ctrl+右クリックで追加選択",

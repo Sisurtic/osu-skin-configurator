@@ -859,7 +859,7 @@
       ? 1 + countAllPresetsRecursive(group, allGroups)
       : countAllPresetsRecursive(group, allGroups);
     html += `<div class="preset-tree__group-header" data-group-id="${group.id}" style="margin-left:${indent}px">
-      <span class="preset-tree__collapse-icon">${isCollapsed ? '▶' : '▼'}</span>
+      <span class="preset-tree__collapse-icon">${isCollapsed ? Icons.use('caret-right') : Icons.use('caret-down')}</span>
       ${isTable ? '<span class="preset-tree__table-badge" title="' + escapeHtml(i18n.t('group.tableGroup')) + '">' + escapeHtml(i18n.t('group.tableGroup')) + '</span>' : ''}
       <span class="preset-tree__group-name">${escapeHtml(group.name)}</span>
       ${totalPresetCount > 0 ? `<span class="preset-tree__group-count">${totalPresetCount}</span>` : ''}
@@ -894,7 +894,7 @@
     return `
       <div class="preset-tree__item ${isEditing ? 'preset-tree__item--editing' : ''}"
            data-id="${preset.id}" style="margin-left:${indent}px">
-        <span class="preset-tree__item-icon">📄</span>
+        <span class="preset-tree__item-icon">${Icons.use('file')}</span>
         <span class="preset-tree__item-name">${escapeHtml(name)}</span>
       </div>
     `;

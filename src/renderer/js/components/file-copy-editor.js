@@ -18,7 +18,7 @@
 
   // ── Audio preview (waveform + mutually-exclusive playback) ──
   // Audio source files (osu! hitsounds .mp3/.wav/.ogg) render as
-  // [🎵 icon] [waveform canvas] [filename] [duration]. The waveform is decoded
+  // [music icon] [waveform canvas] [filename] [duration]. The waveform is decoded
   // once per raw path (fetch → AudioContext.decodeAudioData → 80 peaks) and
   // cached; it is also the click target — click plays, click again pauses, and
   // the played portion is overdrawn in the accent color by a single shared
@@ -339,12 +339,13 @@
     // Right-click restarts from the beginning; prevent the native context menu.
     wrapper.addEventListener('contextmenu', (e) => { e.preventDefault(); onActivate(e, true); });
   }
-  // Async: stat each audio cell, downgrade 🎵→📄 if missing, else decode the
-  // waveform and mount the canvas + duration. Idempotent (skips wrappers
-  // already marked data-wave-ready). Called after loadThumbnails() each render.
+  // Async: stat each audio cell, downgrade music→file icon if missing, else
+  // decode the waveform and mount the canvas + duration. Idempotent (skips
+  // wrappers already marked data-wave-ready). Called after loadThumbnails()
+  // each render.
   async function enhanceAudioRows() {
     const convert = (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.convertFileSrc) || null;
-    if (!convert) return;   // graceful: leave the optimistic 🎵 icon, no canvas
+    if (!convert) return;   // graceful: leave the optimistic music icon, no canvas
     const skPath = await skinPath() || '';
     const spans = document.querySelectorAll('.file-thumb[data-path]');
     const toBind = [];
@@ -364,9 +365,9 @@
         audioExistsCache.set(raw, exists);
       }
       if (!exists) {
-        // Missing audio → restore the default 📄 placeholder icon.
+        // Missing audio → restore the default file placeholder icon.
         const ic = span.querySelector('.file-thumb__icon--audio');
-        if (ic) { ic.classList.remove('file-thumb__icon--audio'); ic.textContent = '📄'; }
+        if (ic) { ic.classList.remove('file-thumb__icon--audio'); ic.innerHTML = Icons.use('file'); }
         if (wrapper) wrapper.remove();   // no canvas for a missing file
         continue;
       }
@@ -1376,23 +1377,23 @@
     isImage: (raw) => isImagePath(raw),
     skinPath: () => skinPath(),
     imgHtml: (dataUrl) => `<img src="${dataUrl}" title="${i18n.t('file.clickToChange')}" style="width:28px;height:28px;object-fit:cover;border-radius:3px;border:1px solid var(--border);background:var(--bg-primary);flex-shrink:0">`,
-    placeholderHtml: () => `<span class="file-thumb__icon" title="${i18n.t('file.clickToChange')}">📄</span>`,
+    placeholderHtml: () => `<span class="file-thumb__icon" title="${i18n.t('file.clickToChange')}">${Icons.use('file')}</span>`,
   });
 
   // Build the inner markup for a file cell: cached <img> if available, else a
-  // 📄 icon placeholder (loadThumbnails fills it in async on first load).
+  // file-icon placeholder (loadThumbnails fills it in async on first load).
   // Delete rows (no source / not an image) render a bare label with no icon.
-  // Audio rows (copy OR delete) render [🎵] + a waveform wrapper + the
+  // Audio rows (copy OR delete) render [music icon] + a waveform wrapper + the
   // filename. The wrapper is an empty skeleton here (reserves the fixed-width
   // slot so layout is stable); the async enhanceAudioRows pass downgrades the
-  // row to 📄 if the file is missing, otherwise decodes the waveform and mounts
-  // a <canvas> + duration inside/after it.
+  // row to the file icon if the file is missing, otherwise decodes the waveform
+  // and mounts a <canvas> + duration inside/after it.
   function thumbHtmlFor(rawPath, label, isDelete) {
     if (isAudioPath(rawPath)) {
-      return `<span class="file-thumb__icon file-thumb__icon--audio" title="${i18n.t('file.clickToChange')}">🎵</span><span class="file-audio-wave"></span><span class="file-thumb__name" title="${escapeHtml(rawPath)}">${escapeHtml(label || '')}</span>`;
+      return `<span class="file-thumb__icon file-thumb__icon--audio" title="${i18n.t('file.clickToChange')}">${Icons.use('music')}</span><span class="file-audio-wave"></span><span class="file-thumb__name" title="${escapeHtml(rawPath)}">${escapeHtml(label || '')}</span>`;
     }
     if (isDelete) {
-      return `<span class="file-thumb__icon" title="${i18n.t('file.clickToChange')}">📄</span><span class="file-thumb__name" title="${escapeHtml(rawPath)}">${escapeHtml(label || '')}</span>`;
+      return `<span class="file-thumb__icon" title="${i18n.t('file.clickToChange')}">${Icons.use('file')}</span><span class="file-thumb__name" title="${escapeHtml(rawPath)}">${escapeHtml(label || '')}</span>`;
     }
     return thumbLoader.htmlFor(rawPath, label);
   }

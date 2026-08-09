@@ -1395,7 +1395,7 @@
       case 'path':
         return `<div class="path-input-row" style="display:flex;gap:8px;align-items:center">
           <input type="text" class="form-input ini-value-input" data-idx="${i}"${x} value="${escapeHtml(edit.value)}" autocomplete="off" spellcheck="false" style="flex:1;min-width:0">
-          <button type="button" class="btn btn--secondary btn--sm ini-path-btn" data-idx="${i}"${x} title="${i18n.t('ini.pickFileTitle')}" style="flex:0 0 auto">📂</button>
+          <button type="button" class="btn btn--secondary btn--sm ini-path-btn" data-idx="${i}"${x} title="${i18n.t('ini.pickFileTitle')}" style="flex:0 0 auto">${Icons.use('folder')}</button>
         </div>`;
       case 'integer':
       case 'number': {

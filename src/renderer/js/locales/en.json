@@ -15,9 +15,9 @@
     "close": "Close"
   },
   "sidebar": {
-    "skins": "📁 Skins",
-    "currentSkin": "🎨 Current skin",
-    "presets": "📄 Presets",
+    "skins": "Skins",
+    "currentSkin": "Current skin",
+    "presets": "Presets",
     "searchSkin": "Search skins..."
   },
   "welcome": {
@@ -34,8 +34,8 @@
     "selectPresetFirst": "Select a preset to apply on the left first"
   },
   "toolbar": {
-    "apply": "▶ Apply",
-    "applyCount": "▶ Apply ({count})",
+    "apply": "Apply",
+    "applyCount": "Apply ({count})",
     "applyTitle": "Apply this preset to the skin",
     "toggleModeTitle": "Toggle use / edit mode",
     "settingsTitle": "Shortcuts",
@@ -43,8 +43,8 @@
     "langTitle": "Language"
   },
   "mode": {
-    "use": "👁️ Use",
-    "edit": "✏️ Edit",
+    "use": "Use",
+    "edit": "Edit",
     "switchToEdit": "Switch to edit mode",
     "switchToUse": "Switch to use mode",
     "labelBoth": "Use / Edit",
@@ -130,7 +130,7 @@
     "deleteCount": "Delete {n} file(s)",
     "tintColorCount": "Tint {n} image(s)",
     "tintCropCount": "Crop {n} image(s)",
-    "noActions": "⚠ This preset has no actions",
+    "noActions": "This preset has no actions",
     "confirmApply": "Apply",
     "saveAndApply": "Save & apply",
     "applyUnsaved": "Apply without saving",
@@ -157,12 +157,12 @@
     "totalDelete": "Total: {n} file(s) deleted",
     "totalColor": "Total: {n} image(s) tinted",
     "totalCrop": "Total: {n} image(s) cropped",
-    "noActionsMulti": "⚠ The selected presets have no actions",
-    "dedupHint": "⚠ For identical INI fields, the preset applied last wins",
+    "noActionsMulti": "The selected presets have no actions",
+    "dedupHint": "For identical INI fields, the preset applied last wins",
     "saveFirst": "Current edits are unsaved — save before applying"
   },
   "editor": {
-    "emptyHint": "Nothing selected — pick a preset or group on the left to edit, or create a new one.\n\n▸ New preset: \"+ New preset\" (Ctrl+N) → name on Basic → add INI / file / image edits → 💾 Save (Ctrl+S).\n▸ Groups & nesting: Ctrl+G creates a group; drag a preset into a group, drag a group into another to nest. Ctrl+Shift+G creates a checkbox-group table.\n▸ Checkbox-group table: each row's label is a plain sub-group's name; a row's options are the presets (or nested checkbox-groups) you pick one from per row.\n▸ Editor shortcuts: Ctrl+N new, Ctrl+S save, Ctrl+C / Ctrl+V copy/paste selected actions, Ctrl+Shift+C duplicate item, 1-4 switch tabs, Esc deselect.\n\nEdit mode builds presets; Use mode (✏️ / Ctrl+E) selects and applies them.",
+    "emptyHint": "Nothing selected — pick a preset or group on the left to edit, or create a new one.\n\n▸ New preset: \"+ New preset\" (Ctrl+N) → name on Basic → add INI / file / image edits → Save (Ctrl+S).\n▸ Groups & nesting: Ctrl+G creates a group; drag a preset into a group, drag a group into another to nest. Ctrl+Shift+G creates a checkbox-group table.\n▸ Checkbox-group table: each row's label is a plain sub-group's name; a row's options are the presets (or nested checkbox-groups) you pick one from per row.\n▸ Editor shortcuts: Ctrl+N new, Ctrl+S save, Ctrl+C / Ctrl+V copy/paste selected actions, Ctrl+Shift+C duplicate item, 1-4 switch tabs, Esc deselect.\n\nEdit mode builds presets; Use mode (Ctrl+E) selects and applies them.",
     "synced": "Synced {n} operation(s)"
   },
   "preset": {
@@ -173,6 +173,7 @@
     "actionsCopied": "Copied {count} action(s)",
     "actionsPasted": "Pasted {count} action(s)",
     "noActionsClipboard": "No actions copied yet (Ctrl+C in edit mode to copy)",
+    "noActionsPasted": "No actions were pasted",
     "noActionsToCopy": "Nothing to copy — this item has no actions",
     "cannotPasteHere": "Can't paste actions into a plain group",
     "deleteConfirm": "Delete {count} preset(s)? This cannot be undone.",
@@ -216,7 +217,7 @@
     "renameFailed": "Rename failed: {msg}",
     "newPreset": "+ New preset",
     "newGroup": "+ New group",
-    "savePreset": "💾 Save",
+    "savePreset": "Save",
     "deleteZone": "Drag a group or preset here to delete",
     "created": "Created group \"{name}\"",
     "createFailed": "Create group failed: {msg}",
@@ -355,8 +356,8 @@
   "preview": {
     "heading": "Preview image",
     "alt": "Preview",
-    "change": "🖼 Change",
-    "remove": "✕ Remove",
+    "change": "Change",
+    "remove": "Remove",
     "pick": "Click to pick an image",
     "selectSkinFirst": "Select a skin first",
     "fpsLabel": "FPS",
@@ -399,14 +400,14 @@
     "presetCount": "{count} preset(s)"
   },
   "selector": {
-    "hoverHint": "👆 Hover over a preset",
+    "hoverHint": "Hover over a preset",
     "hoverHint2": "to see details and a preview",
-    "clickSelect": "🖱️ Left-click to select a preset",
+    "clickSelect": "Left-click to select a preset",
     "rightClickShortcut": "Right-click to bind a global shortcut",
     "ctrlMulti": "Ctrl+click to multi-select",
     "none": "No presets yet",
-    "noneHint": "Click the ✏️ edit-mode button at the top to create one",
-    "heading": "📄 Presets",
+    "noneHint": "Click the edit-mode button at the top to create one",
+    "heading": "Presets",
     "headingHint": "Choose the preset combination to apply",
     "selectedCount": "{count} selected",
     "recordHint": "Press a key combo (Ctrl/Alt+key) · Esc or click outside to cancel · Tab to focus buttons · Ctrl+right-click to add more",

@@ -14,6 +14,31 @@
   <link rel="stylesheet" href="css/components.css">
 </head>
 <body>
+  <!-- ICON_SPRITE_START - auto-generated from src/renderer/assets/icons/*.svg
+     (do not edit between sentinels — run `npm run build:sprite`). -->
+  <svg xmlns="http://www.w3.org/2000/svg" class="icon-sprite" aria-hidden="true">
+<symbol id="icon-caret-down" viewBox="0 0 24 24">
+<g>
+	<path fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" d="M5,7.5l5.8,7.4c0.7,0.9,1.8,0.9,2.5,0L19,7.5"/>
+</g></symbol>
+<symbol id="icon-caret-right" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5l9 7-9 7z"/></symbol>
+<symbol id="icon-caret-up" viewBox="0 0 24 24" fill="currentColor"><path d="M5 16l7-9 7 9z"/></symbol>
+<symbol id="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></symbol>
+<symbol id="icon-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+<symbol id="icon-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
+<symbol id="icon-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+<symbol id="icon-image" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol>
+<symbol id="icon-keyboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h0M10 10h0M14 10h0M18 10h0M6 14h12"/></symbol>
+<symbol id="icon-lang" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
+<symbol id="icon-menu" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 3h10M2 7h10M2 11h10"/></symbol>
+<symbol id="icon-music" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
+<symbol id="icon-play" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4l14 8-14 8z"/></symbol>
+<symbol id="icon-pointer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51z"/></symbol>
+<symbol id="icon-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></symbol>
+<symbol id="icon-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
+<symbol id="icon-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  </svg>
+<!-- ICON_SPRITE_END -->
   <div class="app-shell">
 
     <!-- Title Bar. data-tauri-drag-region makes the bar draggable + double-click
@@ -36,21 +61,21 @@
       <div class="toolbar__left">
         <div class="lang-switch" id="lang-switch">
           <button class="btn btn--ghost btn--sm lang-switch__btn toolbar__icon-btn" id="btn-lang" title="语言 / Language" data-i18n-title="toolbar.langTitle">
-            <svg class="toolbar__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+            <svg class="toolbar__icon" aria-hidden="true"><use href="#icon-lang"/></svg>
           </button>
           <div class="lang-switch__menu" id="lang-menu"></div>
         </div>
         <button class="btn btn--ghost btn--sm toolbar__icon-btn" id="btn-settings" title="快捷键" data-i18n-title="toolbar.settingsTitle">
-          <svg class="toolbar__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h0M10 10h0M14 10h0M18 10h0M6 14h12"/></svg>
+          <svg class="toolbar__icon" aria-hidden="true"><use href="#icon-keyboard"/></svg>
         </button>
         <button class="btn btn--ghost btn--sm toolbar__icon-btn" id="btn-rescan" title="刷新" data-i18n-title="toolbar.rescanTitle">
-          <svg class="toolbar__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          <svg class="toolbar__icon" aria-hidden="true"><use href="#icon-refresh"/></svg>
         </button>
         <span class="toolbar__path" id="toolbar-path" data-i18n="app.pathUnset">未设置 osu! 路径</span>
       </div>
       <div class="toolbar__right" id="toolbar-actions">
-        <button class="btn btn--secondary btn--sm" id="btn-apply-preset" disabled title="应用此预设到皮肤" data-i18n="toolbar.apply" data-i18n-title="toolbar.applyTitle">▶ 应用</button>
-        <button class="btn btn--secondary btn--sm" id="btn-toggle-mode" title="切换使用/编辑模式" data-i18n-title="toolbar.toggleModeTitle">✏️</button>
+        <button class="btn btn--secondary btn--sm" id="btn-apply-preset" disabled title="应用此预设到皮肤" data-i18n-title="toolbar.applyTitle"><svg class="icon"><use href="#icon-play"/></svg> <span data-i18n="toolbar.apply">应用</span></button>
+        <button class="btn btn--secondary btn--sm" id="btn-toggle-mode" title="切换使用/编辑模式" data-i18n-title="toolbar.toggleModeTitle"><svg class="icon"><use href="#icon-edit"/></svg></button>
       </div>
     </nav>
 
@@ -64,7 +89,7 @@
         <div class="sidebar__layer sidebar__layer--use" id="sidebar-layer-use">
           <div class="sidebar__section sidebar__section--skins">
             <div class="sidebar__header">
-              <span data-i18n="sidebar.skins">📁 皮肤列表</span>
+              <span class="sidebar__header-label"><svg class="icon"><use href="#icon-folder"/></svg><span data-i18n="sidebar.skins">皮肤列表</span></span>
               <span id="skin-count"></span>
             </div>
             <div class="search-input">
@@ -78,13 +103,13 @@
         <div class="sidebar__layer sidebar__layer--edit" id="sidebar-layer-edit">
           <div class="sidebar__section sidebar__section--skin-header" id="skin-header-section">
             <div class="sidebar__header sidebar__header--skin">
-              <span data-i18n="sidebar.currentSkin">🎨 当前皮肤</span>
+              <span class="sidebar__header-label"><svg class="icon"><use href="#icon-folder"/></svg><span data-i18n="sidebar.currentSkin">当前皮肤</span></span>
               <span class="sidebar__skin-name" id="skin-header-name"></span>
             </div>
           </div>
           <div class="sidebar__section sidebar__section--presets" id="preset-section">
             <div class="sidebar__header">
-              <span data-i18n="sidebar.presets">📄 预设</span>
+              <span class="sidebar__header-label"><svg class="icon"><use href="#icon-file"/></svg><span data-i18n="sidebar.presets">预设</span></span>
               <span id="preset-count"></span>
             </div>
             <div class="sidebar__list" id="preset-list">
@@ -101,7 +126,7 @@
         <!-- View: Welcome / No skin selected -->
         <div class="view centered-view" id="view-welcome">
           <div class="card">
-            <div class="card__icon">🎨</div>
+            <div class="card__icon"><svg class="icon icon--lg"><use href="#icon-folder"/></svg></div>
             <h2 class="card__title" data-i18n="welcome.title">欢迎使用 osu! Skin Configurator</h2>
             <p class="card__desc" data-i18n="welcome.descSelect">从左侧选择一个皮肤以查看和管理预设</p>
           </div>
@@ -127,12 +152,12 @@
   <!-- Info dialog (about) -->
   <div class="info-overlay" id="info-overlay" hidden>
     <div class="info-dialog">
-      <button class="info-dialog__close" id="info-close" title="关闭" data-i18n-title="dialog.close">✕</button>
+      <button class="info-dialog__close" id="info-close"><svg class="icon"><use href="#icon-x"/></svg></button>
       <div class="info-dialog__particles" id="info-particles"></div>
       <div class="info-dialog__body">
         <div class="info-dialog__logo-wrap" id="info-logo-wrap">
           <span class="info-dialog__ripple" aria-hidden="true"></span>
-          <div class="info-dialog__logo"><img src="assets/logo.svg" alt=""></div>
+          <div class="info-dialog__logo"><img src="assets/icons/logo.svg" alt=""></div>
         </div>
         <div class="info-dialog__content">
           <h2 class="info-dialog__name">osu! Skin Configurator</h2>
@@ -167,6 +192,7 @@
   <script src="js/utils/edge-fade.js"></script>
   <script src="js/utils/image-viewer.js"></script>
   <script src="js/utils/modal-utils.js"></script>
+  <script src="js/utils/icons.js"></script>
   <script src="js/utils/tooltip.js"></script>
   <script src="js/components/toast.js"></script>
   <script src="js/components/cursor-particles.js"></script>

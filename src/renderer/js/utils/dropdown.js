@@ -267,8 +267,8 @@
       trigger.appendChild(document.createTextNode(''));
       const caret = document.createElement('span');
       caret.className = 'dd-trigger__caret';
-      caret.style.cssText = 'font-size:10px;opacity:.6;margin-left:auto';
-      caret.textContent = '▼';
+      caret.style.cssText = 'opacity:.6;margin-left:auto';
+      caret.innerHTML = Icons.use('caret-down');
       trigger.appendChild(caret);
       // Copy data-* that callers may read off the select (e.g. data-idx, data-group-header).
       for (const a of selectEl.attributes) {

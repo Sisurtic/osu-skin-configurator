@@ -234,7 +234,7 @@
     return `<div class="op-row layer-row${l.tintEnabled ? ' layer-row--tinton' : ''}" data-idx="${k}">
       <div class="op-cell" data-col="file"><span class="file-thumb layer-thumb" data-path="${escapeHtml(l.source || '')}" title="${escapeHtml(i18n.t('file.clickToChange'))}" style="display:inline-flex;align-items:center;gap:6px">${thumbHtmlFor(l.source || '', pathBasename(l.source))}</span></div>
       <div class="op-cell" data-col="mode" style="display:flex;align-items:center;gap:6px;min-width:0">
-        <button type="button" class="form-input layer-flyout-btn" data-idx="${k}" title="${escapeHtml(i18n.t('layer.propsTitle'))}" style="flex:0 0 auto;width:28px;padding:0;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg class="layer-flyout-icon" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><path d="M2 3h10M2 7h10M2 11h10"/></svg></button>
+        <button type="button" class="form-input layer-flyout-btn" data-idx="${k}" title="${escapeHtml(i18n.t('layer.propsTitle'))}" style="flex:0 0 auto;width:28px;padding:0;display:flex;align-items:center;justify-content:center;cursor:pointer">${Icons.use('menu', 'layer-flyout-icon icon--sm')}</button>
         <select class="form-input layer-blend" data-idx="${k}" style="flex:1;min-width:0;margin-left:0">${blendOpts(l.blendMode || 'normal')}</select>
       </div>
       <div class="op-cell" data-col="exact"><label class="toggle${is2x ? '' : ' is-disabled'}" style="flex:0 0 auto">
@@ -289,7 +289,7 @@
     isImage: (raw) => isImagePath(raw),
     skinPath: () => skinPath(),
     imgHtml: (dataUrl) => `<img src="${dataUrl}" style="width:28px;height:28px;object-fit:cover;border-radius:3px;border:1px solid var(--border);background:var(--bg-primary);flex-shrink:0">`,
-    placeholderHtml: () => `<span class="file-thumb__icon">📄</span>`,
+    placeholderHtml: () => `<span class="file-thumb__icon">${Icons.use('file')}</span>`,
   });
   function thumbHtmlFor(src, label) {
     return thumbLoader.htmlFor(src, label != null ? label : pathBasename(src));

@@ -619,7 +619,7 @@
   //   resolveDiskPath(raw, skPath) -> string        (optional) raw → on-disk path; default: prepend skPath if relative
   //   getPreview(diskPath)  -> Promise<{success,data}> (optional) default api.getPreviewDataUrl
   //   imgHtml(dataUrl)      -> string               (optional) <img> markup (shared default style)
-  //   placeholderHtml(raw)  -> string               (optional) non-image / not-yet-cached markup (default '📄')
+  //   placeholderHtml(raw)  -> string               (optional) non-image / not-yet-cached markup (default file icon)
   // Returns { htmlFor(raw, label), load(root) }:
   //   htmlFor — synchronous inner HTML (cached <img> + label, or placeholder + label)
   //   load    — async fill over `.file-thumb[data-path]` under `root` (container or document)
@@ -636,7 +636,7 @@
     const getPreview = A.getPreview || ((p) => api.getPreviewDataUrl(p));
     const esc = escapeHtml;
     const imgHtml = A.imgHtml || ((dataUrl) => `<img src="${dataUrl}" title="change" style="width:28px;height:28px;object-fit:cover;border-radius:3px;border:1px solid var(--border);flex-shrink:0">`);
-    const placeholderHtml = A.placeholderHtml || (() => '📄');
+    const placeholderHtml = A.placeholderHtml || (() => Icons.use('file'));
 
     // Synchronous inner HTML for a thumbnail cell. `label` is the visible name
     // (basename) the caller chose. Cached → <img>; not-an-image → placeholder;

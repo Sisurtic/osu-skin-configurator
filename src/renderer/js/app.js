@@ -15,9 +15,9 @@
   // plays instantly instead of cutting the start while the browser fetches the
   // file. Reused for every play; replay from the top. Played on EVERY apply —
   // not just the global-shortcut path — so in-window applies give feedback too.
-  const applySuccessAudio = new Audio('assets/notification-done.wav');
+  const applySuccessAudio = new Audio('assets/audio/notification-done.wav');
   applySuccessAudio.preload = 'auto';
-  const applyErrorAudio = new Audio('assets/notification-error.wav');
+  const applyErrorAudio = new Audio('assets/audio/notification-error.wav');
   applyErrorAudio.preload = 'auto';
 
   // Play the apply success/fail chime. `ok` = success. Success and error are
@@ -813,7 +813,7 @@
     const tags = i18n.available();
     langMenu.innerHTML = tags.map(tag => {
       const isCur = tag === current;
-      return `<div class="lang-switch__item ${isCur ? 'lang-switch__item--current' : ''}" data-locale="${tag}">${i18n.labelFor(tag)}${isCur ? ' ✓' : ''}</div>`;
+      return `<div class="lang-switch__item ${isCur ? 'lang-switch__item--current' : ''}" data-locale="${tag}">${i18n.labelFor(tag)}</div>`;
     }).join('');
     langMenu.querySelectorAll('.lang-switch__item').forEach(item => {
       item.addEventListener('click', () => {
@@ -993,8 +993,9 @@
   function updateModeButton() {
     const mode = state.get('appMode');
     // The button shows the mode you'll switch TO (not the current one).
-    btnToggleMode.textContent = mode === 'use' ? i18n.t('mode.edit') : i18n.t('mode.use');
-    btnToggleMode.title = mode === 'use' ? i18n.t('mode.switchToEdit') : i18n.t('mode.switchToUse');
+    const toEdit = mode === 'use';
+    btnToggleMode.innerHTML = Icons.use(toEdit ? 'edit' : 'pointer') + ' ' + i18n.t(toEdit ? 'mode.edit' : 'mode.use');
+    btnToggleMode.title = toEdit ? i18n.t('mode.switchToEdit') : i18n.t('mode.switchToUse');
   }
 
   function updateToolbarButtons() {
@@ -1008,7 +1009,7 @@
       const groups = state.get('groups') || [];
       const selGroupIsTable = selGroup != null && (groups.find(g => g.id === selGroup) || {}).type === 'table';
       btnApplyPreset.disabled = (!preset || isNew) && !selGroupIsTable;
-      btnApplyPreset.textContent = i18n.t('toolbar.apply');
+      btnApplyPreset.innerHTML = Icons.use('play') + ' ' + i18n.t('toolbar.apply');
     } else {
       const active = state.get('activePresets') || {};
       const atg = state.get('activeTableGroups') || {};
@@ -1029,7 +1030,7 @@
         }
       }
       btnApplyPreset.disabled = !skin || total === 0;
-      btnApplyPreset.textContent = total > 0 ? i18n.t('toolbar.applyCount', { count: total }) : i18n.t('toolbar.apply');
+      btnApplyPreset.innerHTML = total > 0 ? Icons.use('play') + ' ' + i18n.t('toolbar.applyCount', { count: total }) : Icons.use('play') + ' ' + i18n.t('toolbar.apply');
     }
     btnToggleMode.disabled = !skin;
     // Rescan is use-mode only (editing assumes a stable skin on disk).

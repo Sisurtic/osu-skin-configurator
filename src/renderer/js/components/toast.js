@@ -11,10 +11,11 @@
   const lastByType = {};
   window.Toast = {
     show(message, type = 'info', duration = 3500, onClick) {
-      const icon = { success: '✓', error: '✕', warning: '⚠' }[type] || '';
+      const icon = { success: 'check', error: 'x', warning: 'warn' }[type];
+      const iconHtml = icon ? Icons.use(icon) : '';
 
       const renderBody = (rec) => {
-        rec.el.querySelector('.toast__msg').innerHTML = `${icon} ${message}`;
+        rec.el.querySelector('.toast__msg').innerHTML = `${iconHtml} ${message}`;
         let badge = rec.el.querySelector('.toast__count');
         if (rec.count > 1) {
           if (!badge) {
