@@ -1852,7 +1852,9 @@
     // dialog → syncReSource). Ordinary rows skip sub-rows (resrc disabled).
     const bindResrc = (thumb, getRow) => {
       thumb.addEventListener('click', (e) => {
-        if (!e.target.matches('img, .file-thumb__icon')) return;
+        // closest (not matches): the click target is the innermost node (<use>
+        // inside the icon's <svg>), so matches() would miss it. See file-copy-editor.
+        if (!e.target.closest('img, .file-thumb__icon')) return;
         pickAndReSource(getRow());
       });
     };

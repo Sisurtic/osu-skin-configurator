@@ -1125,17 +1125,25 @@
 
     // Bind ordinary-row AND group-header thumbnails to pickAndReSource (one
     // dialog → syncReSource). Ordinary rows skip sub-rows (group members: resrc
-    // disabled). The img/icon gate matches the trigger rule (only a click on the
-    // thumbnail image/icon starts a re-source, not the label/whitespace).
+    // disabled). The gate uses closest (not matches) because the click target is
+    // the INNERmost node — for an icon span that's <svg><use>, for an <img> it's
+    // the img itself. matches('img, .file-thumb__icon') would miss the <use>/<svg>
+    // inside the icon span and the click would silently no-op.
     const bindResrc = (thumb, getRow) => {
       thumb.addEventListener('click', (e) => {
-        if (!e.target.matches('img, .file-thumb__icon')) return;
+        if (!e.target.closest('img, .file-thumb__icon')) return;
         pickAndReSource(getRow());
       });
     };
     container.querySelectorAll('.file-thumb[data-path]:not(.file-seq-resrc)').forEach(thumb => {
       const row = thumb.closest('[data-idx]');
-      if (row && row.dataset.groupParent) return;   // sub-row: resrc disabled
+      if (row && row.dataset.groupParent) {
+        // Sub-row (group member): re-source is disabled — strip the misleading
+        // "click to change" title from its thumbnail so it doesn't read as a
+        // re-source target (the group header re-sources the whole sequence).
+        thumb.querySelectorAll('img, .file-thumb__icon').forEach(el => el.removeAttribute('title'));
+        return;
+      }
       bindResrc(thumb, () => row);
     });
     container.querySelectorAll('.file-seq-resrc[data-group-resrc]').forEach(thumb => {

@@ -479,7 +479,9 @@
     // are in layerSel's interactiveSelector so the row click is suppressed here.
     stages.querySelectorAll('.layer-thumb').forEach(thumb => {
       thumb.addEventListener('click', async (e) => {
-        if (!e.target.matches('img, .file-thumb__icon')) return;
+        // closest (not matches): the click target is the innermost node (<use>
+        // inside the icon's <svg>), so matches() would miss it. See file-copy-editor.
+        if (!e.target.closest('img, .file-thumb__icon')) return;
         if (!skinName()) { Toast.warning(i18n.t('file.selectSkinFirst')); return; }
         if (fileDialogOpen) return;
         const row = thumb.closest('.layer-row');

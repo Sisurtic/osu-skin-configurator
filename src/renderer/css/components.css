@@ -392,16 +392,27 @@ button.form-input.dd-trigger:disabled {
   opacity: 1;
   box-shadow: none;
 }
-/* Group-member sub-rows (tr[data-group-parent]) can't be re-sourced
+/* Group-member sub-rows (.file-op-row[data-group-parent]) can't be re-sourced
    individually — swapping one frame orphans it from its sequence (use the
    group header instead). pointer-events:none on their thumbnail img/icon
-   does two things at once: (1) the click passes THROUGH to the <tr>, so
+   does two things at once: (1) the click passes THROUGH to the row, so
    row selection still works (otherwise img is in OpTable's interactiveSelector
-   and would block selection), and (2) no hover highlight, so it doesn't read
-   as a click-to-resrc target. Standalone rows and group headers are untouched. */
-tr[data-group-parent] .file-thumb img,
-tr[data-group-parent] .file-thumb__icon {
+   and would block selection), and (2) it stops the element matching :hover.
+   We also explicitly drop the cursor + hover highlight (mirroring the layer
+   outer-table rule) so the thumbnail never reads as a click-to-resrc target —
+   the misleading title attribute is stripped in JS too. Standalone rows and
+   group headers are untouched. NOTE the selector is .file-op-row (a div), not
+   tr — these rows are divs, not table rows, so an earlier tr[...] rule never
+   matched. */
+.file-op-row[data-group-parent] .file-thumb img,
+.file-op-row[data-group-parent] .file-thumb__icon {
   pointer-events: none;
+  cursor: default;
+}
+.file-op-row[data-group-parent] .file-thumb img:hover,
+.file-op-row[data-group-parent] .file-thumb__icon:hover {
+  opacity: 1;
+  box-shadow: none;
 }
 /* Group-header thumbnail name: truncate (ellipsis) inside its flex parent so
    the cut point sits just left of the (N) counter, not under it. */
