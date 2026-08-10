@@ -302,9 +302,11 @@ fn apply_tint(src: &str, dest: &str, op: &TintOp) -> Result<(), String> {
         // TOP 1:1 at the top, BOTTOM 1:1 anchored to the output bottom, and
         // STRETCHES the middle to fill the gap between them. cropD is the SOURCE
         // height of the stretched middle (NOT the output gap); the gap is implicit.
-        // When cropD==0 the middle is empty and the whole LN body is 1:1 anchored to
-        // the bottom.
-        let b = (op.crop_d.round().max(0.0) as u64).min(body_src_h as u64) as usize; // middle src h
+        // cropD==0 means "no explicit stretch range" → stretch the WHOLE body
+        // (mirrors the pre-cropD behaviour: one linear stretch of the entire body,
+        // no 1:1 bottom). So b=0 only when the body itself is empty.
+        let crop_d = op.crop_d.round().max(0.0) as u64;
+        let b = (if crop_d > 0 { crop_d.min(body_src_h as u64) } else { body_src_h as u64 }) as usize;
         let mid_bot = tail_h + b;                       // middle source bottom
         let bot_src = (h as usize).saturating_sub(mid_bot); // bottom source span (1:1)
         let pin_out_top = out_h.saturating_sub(bot_src);    // bottom output start
@@ -340,7 +342,8 @@ fn apply_tint(src: &str, dest: &str, op: &TintOp) -> Result<(), String> {
                         // Stretched middle: map output row into the middle source [tail_h, mid_bot).
                         tail_h + into * b / stretch_out
                     } else {
-                        // b=0 gap fill: copy the tail's last source row across the gap.
+                        // Degenerate gap (empty body, no stretch source): copy the
+                        // tail's last source row so the gap isn't zeroed/black.
                         tail_h.saturating_sub(1)
                     }
                 };

@@ -2196,10 +2196,15 @@ button.form-input.dd-trigger:disabled {
 }
 /* Tint group-transform box (scoped to #tab-tint so layer's ImageViewer canvas,
    which also carries .tint-preview__canvas, is untouched). The engine sets
-   position/left/top/width/height/transform inline. */
+   position/left/top/width/height/transform inline. will-change lives on the
+   GROUP (it carries the pan/zoom scale() transform that changes often), NOT the
+   canvas: promoting the canvas to its own compositing layer made WebView2 cache
+   the canvas2D backing as a GPU texture that failed to refresh on re-draw (the
+   crop preview showed blank until a window resize forced a layer rebuild). */
 #tab-tint .tint-preview__group {
   position: absolute;
   box-sizing: content-box;
+  will-change: transform;
 }
 #tab-tint .tint-preview__group > .tint-preview__canvas {
   display: block;
@@ -2210,7 +2215,6 @@ button.form-input.dd-trigger:disabled {
   border-radius: 0;   /* square corners, matching the layer canvas */
   box-sizing: content-box;
   box-shadow: var(--shadow-pop);
-  will-change: transform;
 }
 #tab-tint .tint-guide {
   position: absolute;

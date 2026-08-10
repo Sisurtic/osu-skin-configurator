@@ -3,6 +3,27 @@
   const container = document.getElementById('toast-container');
   let toastId = 0;
 
+  // Notification-sound dedup: when two toasts fire back-to-back (e.g. apply
+  // partial-success emits success THEN warning synchronously), only the most
+  // severe should sound. Each play is deferred ~30ms; if a same-or-higher
+  // priority sound is queued AFTER it within the window, the earlier one is
+  // cancelled (the later, more-severe one wins). error > warning > success/info.
+  const SND_PRIORITY = { 'notify-error': 3, 'notify-default': 2, 'notify-success': 1 };
+  let pendingSounds = []; // { snd, prio, seq, timer }
+  let soundSeq = 0;
+  function playToastSound(snd) {
+    if (!snd || !window.Sfx) return;
+    const prio = SND_PRIORITY[snd] || 0;
+    const entry = { snd, prio, seq: ++soundSeq };
+    entry.timer = setTimeout(() => {
+      // Cancel self if a same-or-higher priority sound queued after us.
+      const superseded = pendingSounds.some(o => o.seq > entry.seq && o.prio >= entry.prio);
+      pendingSounds = pendingSounds.filter(o => o !== entry);
+      if (!superseded) Sfx.play(snd);
+    }, 30);
+    pendingSounds.push(entry);
+  }
+
   // Coalesce rapid repeats per type. The last live toast of each type is
   // tracked; a follow-up `show` of the same type reuses it instead of stacking:
   //   - SAME message → bump an "xN" counter badge (don't rewrite the text).
@@ -13,7 +34,13 @@
     show(message, type = 'info', duration = 3500, onClick) {
       const icon = { success: 'check', error: 'x', warning: 'warn' }[type];
       const iconHtml = icon ? Icons.use(icon) : '';
-
+      // Notification sound per type. warning/info use the neutral
+      // notify-default; success/error keep their own.
+      const snd = { success: 'notify-success', error: 'notify-error', warning: 'notify-default', info: 'notify-default' }[type];
+      // playToastSound dedups back-to-back toasts (see helper above) and is
+      // called only on branches that actually pop a toast (identical-bump and
+      // new-toast) — NOT the "fade old, show new in 200ms" branch, which
+      // recurses into show and would replay.
       const renderBody = (rec) => {
         rec.el.querySelector('.toast__msg').innerHTML = `${iconHtml}${message}`;
         let badge = rec.el.querySelector('.toast__count');
@@ -34,6 +61,7 @@
         if (rec.message === message) {
           // Identical repeat: increment the counter, keep the original text.
           rec.count++;
+          playToastSound(snd);
           renderBody(rec);
           clearTimeout(rec.timer);
           if (duration > 0) rec.timer = setTimeout(() => Toast.dismiss(rec.el, false), duration);
@@ -59,6 +87,7 @@
         else Toast.dismiss(el, true);
       });
       container.appendChild(el);
+      playToastSound(snd);
 
       let timer = null;
       if (duration > 0) {
@@ -69,10 +98,10 @@
       return id;
     },
 
-    success(msg, onClick) { return this.show(msg, 'success', 3500, onClick); },
+    success(msg, onClick) { return this.show(msg, 'success', 3000, onClick); },
     error(msg, onClick) { return this.show(msg, 'error', 6000, onClick); },
     warning(msg, onClick) { return this.show(msg, 'warning', 4500, onClick); },
-    info(msg, onClick) { return this.show(msg, 'info', 3500, onClick); },
+    info(msg, onClick) { return this.show(msg, 'info', 3000, onClick); },
 
     // Auto-dismiss (manual=false): simple fade-out to the right.
     // Manual dismiss (manual=true): a smooth parabolic toss computed per-frame

@@ -37,6 +37,7 @@
     'tab':            { file: 'tabselect-select.wav',       throttle: 0 },
     'notify-success': { file: 'notification-done.wav',      throttle: 0 },
     'notify-error':   { file: 'notification-error.wav',     throttle: 0 },
+    'notify-default': { file: 'notification-default.wav',   throttle: 0 },
     // ── skin-preferred (skin source first, else bundled fallback) ──
     'heartbeat':     { file: 'osu-logo-heartbeat.wav',      throttle: 0,    skin: 'heartbeat' },
     'tick':          { file: 'notch-tick.wav',              throttle: 30,   skin: 'sliderbar' },

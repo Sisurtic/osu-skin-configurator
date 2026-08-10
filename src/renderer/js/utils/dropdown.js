@@ -219,8 +219,10 @@
       if (value === selectEl.value) { closeAll({ silent: true }); return; }
       selectEl.value = value;
       selectEl.dispatchEvent(new Event('change', { bubbles: true }));
-      // The 'dropdown' select sound fires off the change listener above; this
-      // close is part of that selection, not a standalone close, so stay silent.
+      // Selection-confirm sound for click + keyboard Enter (not wheel — that
+      // plays its own 'tick' inline). Close is part of the selection, not a
+      // standalone close, so it stays silent.
+      if (window.Sfx) Sfx.play('dropdown-select');
       closeAll({ silent: true });
     }
     pop.addEventListener('mouseover', e => {
@@ -319,9 +321,6 @@
       // Keep the trigger label in sync whenever the select's value changes
       // (including programmatic `select.value = x; dispatchEvent('change')`).
       selectEl.addEventListener('change', () => syncTrigger(selectEl, trigger));
-      // One SFX for every selection path: click-confirm, wheel (inline + open
-      // menu), and keyboard all dispatch `change` on this hidden select.
-      selectEl.addEventListener('change', () => { if (window.Sfx) Sfx.play('dropdown-select'); });
 
       trigger.addEventListener('click', e => {
         e.preventDefault();

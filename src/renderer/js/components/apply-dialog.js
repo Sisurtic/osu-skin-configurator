@@ -106,14 +106,12 @@
         if (!allBlockedByWarnings) {
           const sum = summaryText(d.skinIniChanges || 0, (d.filesCopied || 0) + (d.filesDeleted || 0), d.filesTinted || 0, d.filesLayered || 0);
           Toast.success(`${i18n.t('apply.appliedPrefix')}<span style="font-size:11px;color:var(--text-muted)">[${sum || i18n.t('apply.fragmentNone')}]</span>`);
-          if (typeof window.playApplySound === 'function') window.playApplySound(true);
         }
         if (warns.length > 0) {
           Toast.warning(i18n.t('apply.appliedWithWarnings', { n: warns.length }), () => ApplyDialog.showWarningsDialog(warns));
         }
       } else {
         Toast.error(i18n.t('apply.applyFailed', { msg: result.error || i18n.t('app.unknownError') }));
-        if (typeof window.playApplySound === 'function') window.playApplySound(false);
       }
     });
   }
@@ -362,7 +360,6 @@
 
       if (failed) {
         Toast.error(i18n.t('apply.applyFailed', { msg: failed.error || i18n.t('app.unknownError') }));
-        if (typeof window.playApplySound === 'function') window.playApplySound(false);
       } else {
         const d = combined || {};
         // Clear BOTH selection states atomically. setMultiple fires the
@@ -383,7 +380,6 @@
         if (!allBlockedByWarnings) {
           const sum = summaryText(d.skinIniChanges || 0, (d.filesCopied || 0) + (d.filesDeleted || 0), d.filesTinted || 0, d.filesLayered || 0);
           Toast.success(`${i18n.t('apply.appliedPrefix')}<span style="font-size:11px;color:var(--text-muted)">[${sum || i18n.t('apply.fragmentNone')}]</span>`);
-          if (typeof window.playApplySound === 'function') window.playApplySound(true);
         }
         if (warns.length > 0) {
           Toast.warning(i18n.t('apply.appliedWithWarnings', { n: warns.length }), () => ApplyDialog.showWarningsDialog(warns));

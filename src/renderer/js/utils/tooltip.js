@@ -242,5 +242,18 @@
     migrateAll,
     // Hide any visible tooltip (e.g. before a heavy re-render). Optional.
     hide,
+    // Immediately show (or refresh) the tooltip for `anchor` with its current
+    // data-tt text — bypassing the SHOW_DELAY. Used after a click mutates the
+    // anchor's tooltip text (e.g. the tile-direction toggle): the pointer hasn't
+    // moved, so no hover event will re-fire; this re-shows the new content at
+    // once instead of leaving the tooltip hidden until the user re-hovers.
+    showFor(anchor) {
+      if (!anchor) return;
+      const text = readText(anchor);
+      if (!text) { hide(); return; }
+      clearShow();
+      clearHide();
+      show(anchor, text);
+    },
   };
 })();

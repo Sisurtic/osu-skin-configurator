@@ -755,16 +755,24 @@
     // pinOutTop = total - botSrc, botSrc = srcH - tailH - b (clamped).
     const sh = srcH != null ? srcH : tailH;
     const bodySrcH = Math.max(0, sh - tailH);
-    const b = Math.min(Math.max(0, Math.round(+t.cropD || 0)), bodySrcH);
+    // cropD=0 → stretch the whole body (no bottom segment), matching cropViewportCanvas.
+    const cropD = Math.max(0, Math.round(+t.cropD || 0));
+    const b = cropD > 0 ? Math.min(cropD, bodySrcH) : bodySrcH;
     const botSrc = Math.max(0, sh - tailH - b);
     const pinOutTop = Math.max(tailBottom, total - botSrc);
     const lines = [
       { row: blank, label: i18n.t('edit.guideBlank') + ' ' + blank, color: GUIDE_COLORS.blank, above: false },
       { row: tailBottom, label: i18n.t('edit.guideTop') + ' ' + tailH, color: GUIDE_COLORS.top, above: false },
-      { row: 0, label: i18n.t('edit.guideExt') + ' ' + total, color: GUIDE_COLORS.ext, above: true },
+      // Ext line marks the output's BOTTOM edge (row=total) and labels the
+      // extended body height (everything below the tail). Mirrors the original
+      // pct-based guide where this line was bottom-anchored — the refactor to
+      // row coordinates mistakenly moved it to the top edge (row 0).
+      { row: total, label: i18n.t('edit.guideExt') + ' ' + (total - tailBottom), color: GUIDE_COLORS.ext, above: true },
     ];
-    if (b > 0) {
-      // stretch line at pinOutTop: above is the stretched middle, below is 1:1 bottom.
+    if (cropD > 0) {
+      // stretch line at pinOutTop: above is the stretched middle, below is 1:1
+      // bottom. Only drawn when an explicit stretch range (cropD>0) is set —
+      // cropD=0 stretches the whole body, so there's no stretch boundary to mark.
       lines.push({ row: pinOutTop, label: i18n.t('edit.guideStretch') + ' ' + b, color: GUIDE_COLORS.stretch, above: false });
     }
     if (darkening) {
@@ -835,37 +843,50 @@
     const labels = guide.querySelectorAll('.tint-guide__label');
     if (!labels.length || labels.length !== wraps.length) return;
     const paneRect = previewEl.getBoundingClientRect();
+    const paneH = previewEl.clientHeight;
     // Reset any prior cascade so we measure natural (line-hugging) positions.
     wraps.forEach(w => { w.style.marginTop = ''; });
     // Force a reflow so the rects reflect the reset positions.
     void guide.offsetWidth;
-    // Build entries: measure the LABEL (it has real height; the wrap is 0-height
-    // since the label is position:absolute), but move the WRAP (which is anchored
-    // to the line) so the label follows. Read each label's above/below state
-    // directly from its class instead of hardcoding the line order — the set of
-    // guide lines varies (cropD / darken are conditional), so a positional guess
-    // would drift out of sync with the actual DOM.
-    const entries = [];
+    // Measure every label's natural rect in pane coords. The wrap is 0-height,
+    // anchored at the line's Y for BOTH label orientations (below hangs down via
+    // top:0, above hangs up via bottom:0), so moving the wrap relocates either
+    // label the same way — a single marginTop shift works for both.
+    const casc = [];
     for (let i = 0; i < wraps.length; i++) {
-      const above = labels[i].classList.contains('tint-guide__label--above');
-      entries.push({ wrap: wraps[i], label: labels[i], above });
+      const r = labels[i].getBoundingClientRect();
+      casc.push({ wrap: wraps[i], top: r.top - paneRect.top, bottom: r.bottom - paneRect.top });
     }
-    // Top-anchored labels, ordered by natural top.
-    const casc = entries.filter(e => !e.above)
-      .sort((a, b) => a.label.getBoundingClientRect().top - b.label.getBoundingClientRect().top);
+    casc.sort((a, b) => a.top - b.top);
+    // Place greedily by natural top. For each label, find the smallest shift that
+    // clears every settled label, considering BOTH directions: push DOWN (positive
+    // marginTop) or push UP (negative). Pick the direction whose required shift is
+    // smaller, but only among directions that keep the label inside the pane
+    // ([0, paneH]). This settles labels in place — they fan out around their
+    // natural positions without leaving the pane, regardless of orientation.
     const placed = []; // {top, bottom} of settled labels (pane coords)
-    for (const e of casc) {
-      const r = e.label.getBoundingClientRect();
-      const top = r.top - paneRect.top;
-      const bottom = r.bottom - paneRect.top;
-      let shift = 0;
+    for (const c of casc) {
+      // shiftDown = smallest non-negative shift so [c.top+s, c.bottom+s] clears
+      // all placed; shiftUp = smallest non-positive (largest negative). -0 means
+      // "no shift needed in that direction".
+      let shiftDown = 0, shiftUp = 0;
       for (const p of placed) {
-        if (top + shift < p.bottom && bottom + shift > p.top) {
-          shift = Math.max(shift, p.bottom - top);
+        // Does the label at +0 overlap p? If not, this p imposes no constraint.
+        if (c.bottom > p.top && c.top < p.bottom) {
+          shiftDown = Math.max(shiftDown, p.bottom - c.top);   // push below p
+          shiftUp = Math.min(shiftUp, p.top - c.bottom);       // push above p
         }
       }
-      if (shift > 0) e.wrap.style.marginTop = Math.round(shift) + 'px';
-      placed.push({ top: top + shift, bottom: bottom + shift });
+      const downFits = c.bottom + shiftDown <= paneH + 0.5;
+      const upFits = c.top + shiftUp >= -0.5;
+      let shift;
+      if (downFits && upFits) shift = shiftDown <= -shiftUp ? shiftDown : shiftUp;
+      else if (downFits) shift = shiftDown;
+      else if (upFits) shift = shiftUp;
+      else shift = shiftDown <= -shiftUp ? shiftDown : shiftUp; // both overflow: pick smaller
+      if (shift !== 0) c.wrap.style.marginTop = Math.round(shift) + 'px';
+      placed.push({ top: c.top + shift, bottom: c.bottom + shift });
+      placed.sort((a, b) => a.top - b.top);
     }
   }
 
@@ -977,13 +998,18 @@
           //   src [midBot, h)         → out [pinOutTop, total)   1:1  (bottom, anchored)
           // b = cropD is the SOURCE height of the stretched middle; the output gap
           // is implicit. Each segment is mapped & clipped against the viewport.
-          const b = Math.min(Math.max(0, stretchH), bodySrcH); // middle source height
+          // cropD=0 means "no explicit stretch range" → stretch the WHOLE body
+          // (mirrors the pre-cropD behaviour where the entire body was one linear
+          // stretch). cropD>0 pins a specific source span as the stretch segment,
+          // leaving the rest as a 1:1 bottom. So b=0 only when the body itself is 0.
+          const b = (stretchH > 0 ? Math.min(stretchH, bodySrcH) : bodySrcH);
           const midBot = tailSrcH + b;                         // middle source bottom
           const botSrc = Math.max(0, h - midBot);              // bottom source span (1:1)
           const pinOutTop = bodyOutBot - botSrc;               // bottom output start
           const stretchOutH = Math.max(0, pinOutTop - bodyOutTop);
-          // (a) stretched middle region. When b=0 the gap is filled by copying the
-          // tail's last source row across the whole gap (no blank region).
+          // (a) stretched middle region. With cropD=0 b = bodySrcH so the whole
+          // body stretches across the gap; the b=0 fallback (tail's last row) only
+          // fires for a degenerate empty-body gap, keeping it non-blank.
           if (stretchOutH > 0) {
             const drawTop = Math.max(visTop, bodyOutTop);
             const drawBot = Math.min(visBot, pinOutTop);
@@ -1382,10 +1408,10 @@
           //   src [midBot, h)                → out [pinOutTop, total) 1:1  (bottom, anchored)
           // where midBot = tailSrcH + b and pinOutTop = total - (h - midBot).
           // b is the SOURCE height of the stretched middle (NOT the output gap);
-          // the gap is implicit (total - srcH + b). When b=0 the middle is empty,
-          // so the gap is filled by copying the tail's LAST source row (tail bottom row)
-          // stretched across the whole gap — no blank region is left.
-          const b = Math.min(Math.max(0, stretchH), bodySrcH); // middle source height
+          // the gap is implicit (total - srcH + b). cropD=0 means "no explicit
+          // stretch range" → b = bodySrcH (stretch the WHOLE body, no 1:1 bottom),
+          // matching the pre-cropD single-stretch behaviour and cropViewportCanvas.
+          const b = (stretchH > 0 ? Math.min(stretchH, bodySrcH) : bodySrcH);
           const midBot = tailSrcH + b;                         // middle source bottom
           const botSrc = Math.max(0, h - midBot);              // bottom source span (1:1)
           const pinOutTop = total - botSrc;                    // bottom output start
@@ -1394,7 +1420,8 @@
             if (b > 0) {
               ctx.drawImage(src, 0, tailSrcH, w, b, 0, y0, w, stretchOutH);
             } else {
-              // b=0: copy the tail's bottom source row across the gap.
+              // Degenerate empty-body gap: copy the tail's bottom source row so it
+              // isn't left blank.
               const tailLastRow = Math.max(0, tailSrcH - 1);
               ctx.drawImage(src, 0, tailLastRow, w, 1, 0, y0, w, stretchOutH);
             }
@@ -2283,14 +2310,16 @@
       const next = anchor.cropTileDir === 'up' ? 'down' : 'up';
       applyToTargets({ cropTileDir: next });
       if (window.Sfx) Sfx.play('group-click');
-      // Update icon + tooltip text in place (no full re-render).
+      // Update icon + tooltip text in place (no full re-render). Write data-tt
+      // directly (not just title) so showFor reads the new text synchronously —
+      // the MutationObserver's title→data-tt migration is async.
       tileDir.innerHTML = next === 'up' ? Icons.use('caret-up') : Icons.use('caret-down');
       const hint = next === 'up' ? i18n.t('edit.tileUpHint') : i18n.t('edit.tileDownHint');
-      tileDir.title = hint;
-      // The tooltip may be showing (hovering the arrow while clicking it). Force
-      // it hidden so the next hover re-reads the updated title/data-tt instead of
-      // keeping the stale text lit.
-      if (window.Tooltip) window.Tooltip.hide();
+      tileDir.removeAttribute('title');
+      tileDir.setAttribute('data-tt', hint);
+      // The pointer hasn't moved off the arrow, so no hover event will re-fire.
+      // Re-show immediately with the new text instead of hiding + waiting.
+      if (window.Tooltip) window.Tooltip.showFor(tileDir);
       schedulePreview(true);
     });
     // Darken inputs.
@@ -2326,9 +2355,11 @@
     el.addEventListener('blur', commit);
     // Enter/Escape→blur is provided globally by InputConfirm (app.js); blur
     // fires `commit` above (enforce constraint + reflect clamped value).
-    // Wheel adjusts value and updates live (some WebViews don't fire input on wheel).
-    // No preventDefault here, so mark passive to avoid the non-passive-listener warning.
-    el.addEventListener('wheel', () => { if (window.Sfx) Sfx.play('tick'); requestAnimationFrame(commit); }, { passive: true });
+    // Wheel adjusts value and updates live (some WebViews don't fire input on
+    // wheel). No preventDefault here (the global number-wheel handler in app.js
+    // owns that + the 'tick' sound), so mark passive to avoid the non-passive
+    // listener warning.
+    el.addEventListener('wheel', () => { requestAnimationFrame(commit); }, { passive: true });
   }
 
   function defaultOp(relPath) {

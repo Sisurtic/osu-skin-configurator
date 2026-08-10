@@ -11,10 +11,10 @@
   const viewEditor = document.getElementById('view-editor');
   const viewSelector = document.getElementById('view-selector');
 
-  // Play the apply success/fail chime via the SFX layer (Web Audio, routed
-  // through AudioMgr so volume/mute apply). `ok` = success. Kept as the
-  // compatibility entry point — call sites use window.playApplySound(ok).
-  // A repeated same-side call mints a fresh source (replays from the top).
+  // Apply success/fail chime. NOTE: Toast.show now plays a notification sound
+  // per type automatically, so the apply path no longer needs to call this —
+  // the success/warning/error toasts already cover it. Retained as a
+  // compatibility entry point in case an external caller still uses it.
   function playApplySound(ok) {
     if (window.Sfx) Sfx.play(ok ? 'notify-success' : 'notify-error');
   }
@@ -251,12 +251,11 @@
     } catch (_) { AudioMgr.init(70, false); }
     syncVolumeUI();
 
-    // Warm the most-used SFX buffers so the FIRST interaction isn't silent
-    // (a first play kicks off an async decode and plays nothing that round).
-    // check-off in particular may first fire on the mute toggle.
+    // Warm ALL SFX buffers so the FIRST interaction isn't silent (a first play
+    // kicks off an async decode and plays nothing that round). check-off in
+    // particular may first fire on the mute toggle.
     if (window.Sfx) {
-      Sfx.preload('check-on');
-      Sfx.preload('check-off');
+      Sfx.preload();
     }
 
     i18n.applyLocale();
@@ -290,10 +289,8 @@
           if (tints > 0) parts.push(`${i18n.t('apply.groupTint')}×${tints}`);
           const sum = parts.join(' ');
           Toast.success(`${i18n.t('apply.appliedPrefix')}<span style="font-size:11px;color:var(--text-muted)">[${sum}]</span>`);
-          playApplySound(true);
         } else if (p.warnings > 0) {
           Toast.warning(i18n.t('apply.applyFailed', { msg: '' }));
-          playApplySound(false);
         }
       });
 
@@ -1930,6 +1927,7 @@
     }
     target.value = newVal;
     target.dispatchEvent(new Event('change', { bubbles: true }));
+    if (window.Sfx) Sfx.play('tick');
   }, { passive: false });
 
   // ── Wheel over a <select> changes its selection (hover-to-scroll, no click needed) ──
