@@ -358,7 +358,7 @@
           e.preventDefault();
         });
         inp.addEventListener('input', () => commit(ch.key, inp.value));
-        inp.addEventListener('wheel', () => { inp.focus(); setTimeout(() => commit(ch.key, inp.value), 0); }, { passive: true });
+        inp.addEventListener('wheel', () => { if (window.Sfx) Sfx.play('tick'); inp.focus(); setTimeout(() => commit(ch.key, inp.value), 0); }, { passive: true });
       }
       channels.forEach(bindAdjustSlider);
 
@@ -722,6 +722,7 @@
       // Treat hover-wheel as selecting this channel (palette axes follow) +
       // focusing the input + syncing the value.
       inp.addEventListener('wheel', () => {
+        if (window.Sfx) Sfx.play('tick');
         const idx = parseInt(row.dataset.idx, 10);
         if (idx < channelsFor(mode).length) selectChannel(idx);
         inp.focus();

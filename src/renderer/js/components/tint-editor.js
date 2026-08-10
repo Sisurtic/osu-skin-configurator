@@ -2175,16 +2175,20 @@
             // stay on the in-memory op (so re-opening restores them), but are NOT
             // persisted: the save path omits tint fields when tintEnabled is false.
             applyToTargets({ tintEnabled: false });
+            if (window.Sfx) Sfx.play('check-off');
           } else {
             applyToTargets({ tintEnabled: true });
+            if (window.Sfx) Sfx.play('check-on');
           }
         } else if (stage === 'percy') {
           if (anchor.cropEnabled) {
             // Turning crop OFF → drop the flag only (same stash-on-close model
             // as tint: in-memory values survive for re-open, but aren't saved).
             applyToTargets({ cropEnabled: false });
+            if (window.Sfx) Sfx.play('check-off');
           } else {
             applyToTargets({ cropEnabled: true });
+            if (window.Sfx) Sfx.play('check-on');
           }
         }
         refreshDetailAndList(true);
@@ -2264,7 +2268,11 @@
       applyToTargets({ cropTile: tileCb.checked });
       // Sync the arrow's green state without re-rendering (keeps the toggle animation smooth).
       if (tileDir) tileDir.classList.toggle('crop-tile-dir--on', tileCb.checked);
-      schedulePreview();
+      // Live path: cropTile/tileDir are cropArgs fields, so a configured viewport
+      // updates via configure+refresh only — no DOM teardown, no texture re-upload,
+      // no tinted-source rebuild. Critical for large images where a full recompute
+      // stalls the main thread. Falls through to a full build if no canvas yet.
+      schedulePreview(true);
     });
     // Tile direction toggle (caret-down = tile down / caret-up = tile up) — only
     // effective while tiling is on.
@@ -2273,10 +2281,16 @@
       if (!anchor || !anchor.cropTile) return; // no effect when tiling is off
       const next = anchor.cropTileDir === 'up' ? 'down' : 'up';
       applyToTargets({ cropTileDir: next });
-      // Update icon + title in place (no full re-render).
+      if (window.Sfx) Sfx.play('group-click');
+      // Update icon + tooltip text in place (no full re-render).
       tileDir.innerHTML = next === 'up' ? Icons.use('caret-up') : Icons.use('caret-down');
-      tileDir.title = next === 'up' ? i18n.t('edit.tileUpHint') : i18n.t('edit.tileDownHint');
-      schedulePreview();
+      const hint = next === 'up' ? i18n.t('edit.tileUpHint') : i18n.t('edit.tileDownHint');
+      tileDir.title = hint;
+      // The tooltip may be showing (hovering the arrow while clicking it). Force
+      // it hidden so the next hover re-reads the updated title/data-tt instead of
+      // keeping the stale text lit.
+      if (window.Tooltip) window.Tooltip.hide();
+      schedulePreview(true);
     });
     // Darken inputs.
     bindNumber(stages, '.darken-d', 'darkenD');
@@ -2313,7 +2327,7 @@
     // fires `commit` above (enforce constraint + reflect clamped value).
     // Wheel adjusts value and updates live (some WebViews don't fire input on wheel).
     // No preventDefault here, so mark passive to avoid the non-passive-listener warning.
-    el.addEventListener('wheel', () => { requestAnimationFrame(commit); }, { passive: true });
+    el.addEventListener('wheel', () => { if (window.Sfx) Sfx.play('tick'); requestAnimationFrame(commit); }, { passive: true });
   }
 
   function defaultOp(relPath) {

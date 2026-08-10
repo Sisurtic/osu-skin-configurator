@@ -313,6 +313,7 @@
       keyInput.value = all[curIdx].key; lastKey = keyInput.value;
       keyActiveIndex = curIdx;
       renderDropdown(filterFields(keyInput.value));
+      if (window.Sfx) Sfx.play('tick');
     }, { passive: false });
 
     container.querySelector('#btn-add-ini').addEventListener('click', () => {

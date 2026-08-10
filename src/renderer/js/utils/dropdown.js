@@ -162,6 +162,7 @@
         selectEl.value = v;
         selectEl.dispatchEvent(new Event('change', { bubbles: true }));
         refreshSelected();
+        if (window.Sfx) Sfx.play('tick');
       }
     }, { passive: false });
 
@@ -353,6 +354,7 @@
           selectEl.dispatchEvent(new Event('change', { bubbles: true }));
           const menu = document.querySelector('.dd-menu');
           if (menu && typeof menu._refreshSelected === 'function') menu._refreshSelected();
+          if (window.Sfx) Sfx.play('tick');
         }
       };
       trigger.addEventListener('wheel', onWheel, { passive: false });

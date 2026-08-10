@@ -553,6 +553,7 @@
         const layer = selLayer(k);
         if (!layer) return;
         patchLayer(k, { tintEnabled: !layer.tintEnabled });
+        if (window.Sfx) Sfx.play(layer.tintEnabled ? 'check-off' : 'check-on');
         refreshDetailAndList(true);
       });
     });
@@ -718,6 +719,7 @@
         if (clampHi != null) v = Math.min(clampHi, v);
         el.value = v;
         numCommit(el, key, clampLo, clampHi);
+        if (window.Sfx) Sfx.play('tick');
       }, true);
     };
     wheelAdjust(opacityIn, 'opacity', 1, 0, 100);
