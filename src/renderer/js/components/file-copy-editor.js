@@ -1086,25 +1086,41 @@
     // currentSource = the clicked row's own source (dialog opens in its folder).
     async function pickAndReSource(clickedRow) {
       if (!skinName() || !clickedRow) return;
-      const ops = currentFileOps ? [...currentFileOps] : buildFileOps();
-      const idx = parseInt(clickedRow.dataset.idx, 10);
-      let currentSource = '';
-      if (clickedRow.classList.contains('file-seq-group')) {
-        const idxs = groupMemberIdx(clickedRow);
-        const op = idxs && idxs.length ? ops[idxs[0]] : null;
-        currentSource = op ? (op.source || '') : '';
-      } else if (!Number.isNaN(idx)) {
-        const op = ops[idx];
-        currentSource = op ? (op._type === 'copy' ? op.source : op.path) : '';
+      // Guard against re-entrancy: a double-click (or any second click before
+      // the first native dialog resolves) races into a second dlg.open. On
+      // Windows the second call returns empty/null (Win32 IFileOpenDialog
+      // re-entrancy), so syncReSource([]) silently does nothing — the click
+      // "doesn't respond". The add-file/add-delete buttons guard the same way
+      // (fileDialogOpen flag + blockUI overlay); the re-source thumbnail must
+      // too. blockUI's overlay also swallows the trailing click of a
+      // double-click while the dialog is opening.
+      if (fileDialogOpen) return;
+      try {
+        fileDialogOpen = true;
+        blockUI();
+        const ops = currentFileOps ? [...currentFileOps] : buildFileOps();
+        const idx = parseInt(clickedRow.dataset.idx, 10);
+        let currentSource = '';
+        if (clickedRow.classList.contains('file-seq-group')) {
+          const idxs = groupMemberIdx(clickedRow);
+          const op = idxs && idxs.length ? ops[idxs[0]] : null;
+          currentSource = op ? (op.source || '') : '';
+        } else if (!Number.isNaN(idx)) {
+          const op = ops[idx];
+          currentSource = op ? (op._type === 'copy' ? op.source : op.path) : '';
+        }
+        // File ops can be any type (images, audio, ini, …), so re-source with an
+        // all-files filter — not the SourcePicker's image default, which would hide
+        // audio/other files from the picker.
+        const allFilter = () => [
+          { name: 'All files', extensions: ['*'] },
+        ];
+        const chosen = await window.SourcePicker.pickMulti({ getSkinPath: () => skinPath(), currentSource, filters: allFilter() });
+        syncReSource(chosen, clickedRow);
+      } finally {
+        fileDialogOpen = false;
+        unblockUI();
       }
-      // File ops can be any type (images, audio, ini, …), so re-source with an
-      // all-files filter — not the SourcePicker's image default, which would hide
-      // audio/other files from the picker.
-      const allFilter = () => [
-        { name: 'All files', extensions: ['*'] },
-      ];
-      const chosen = await window.SourcePicker.pickMulti({ getSkinPath: () => skinPath(), currentSource, filters: allFilter() });
-      syncReSource(chosen, clickedRow);
     }
 
     // Bind ordinary-row AND group-header thumbnails to pickAndReSource (one
