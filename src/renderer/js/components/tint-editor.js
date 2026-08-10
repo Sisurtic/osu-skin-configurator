@@ -1081,15 +1081,16 @@
     const visTop = Math.max(0, Math.min(total, (0 - groupScreenTop) / scale));
     const visBot = Math.max(0, Math.min(total, (paneH - groupScreenTop) / scale));
     const visH = Math.max(1, Math.ceil(visBot - visTop));
-    // Backing resolution. When (nearly) the WHOLE output is visible — fit, or
-    // any zoom where the image fits the pane — rasterise the full canvas once at
-    // natural resolution (ds=1), so a tall cropC output displays complete and
-    // crisp (the CSS transform does the final shrink). Only when zoomed IN past
-    // the pane (a true partial viewport) do we downsample the slice (ds=scale) to
-    // keep the backing small. The whole-image test uses a 99% threshold so a few
-    // rows of float/rounding slack at the containment edge still count as whole.
-    const whole = visH >= total * 0.99;
-    const ds = whole ? 1 : Math.min(1, scale);
+    // Backing resolution: downsample by the current scale (capped at 1 = native).
+    // The on-screen CSS transform does the final shrink, so a fit view (tiny
+    // scale) never needs a native-resolution backing — capping at scale keeps the
+    // backing around viewport size. ds=1 only at 1:1 zoom, where native is right.
+    // Previously a "whole output visible" branch forced ds=1 to render a tall
+    // cropC output complete + crisp, but that built an outW×total canvas (tens of
+    // megapixels for large images) and synchronously rasterising it stalled the
+    // main thread whenever cropTile flipped. Uniform downsampling fixes the stall
+    // with no visible difference (fit view is shrunk by CSS anyway).
+    const ds = Math.min(1, scale);
     const bw = Math.max(1, Math.round(outW * ds));
     const bh = Math.max(1, Math.round(visH * ds));
 
