@@ -231,6 +231,7 @@
           e.preventDefault();
           return;
         }
+        if (window.Sfx) Sfx.play('check-on');
         const members = A.rowMembers(row);
         const fullySelected = members.length > 0 && members.every(m => selectedIndices.has(m));
         if (!fullySelected) {
@@ -309,6 +310,7 @@
           const toIndex = before ? anchor : anchor + A.rowMembers(row).length;
           // No-op if dropping onto itself (anchor inside the dragged set).
           if (from.includes(anchor)) return;
+          if (window.Sfx) Sfx.play('check-off');
           A.reorder(from, toIndex);
         });
       }
@@ -336,6 +338,7 @@
         try {
           indices = JSON.parse(raw).sort((x, y) => y - x);
         } catch (_) { return; /* malformed payload */ }
+        if (window.Sfx) Sfx.play('check-off');
         selectedIndices.clear();
         anchorIndex = -1;
         lastClickedRow = null;

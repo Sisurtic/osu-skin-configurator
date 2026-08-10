@@ -377,6 +377,11 @@
         if (header.dataset.tableToggle) return;
         const groupId = header.dataset.groupId;
         if (!groupId) return;
+        // Sound direction: collapsed→expand = group-open, expanded→collapse =
+        // group-close. Read the current state before toggleCollapse flips it.
+        const groups0 = state.get('groups') || [];
+        const g0 = groups0.find(x => x.id === parseInt(groupId, 10));
+        if (window.Sfx) Sfx.play(g0 && g0.collapsed ? 'group-open' : 'group-close');
         if (e.shiftKey) toggleCollapseRecursive(groupId);
         else toggleCollapse(groupId);
       });
@@ -501,6 +506,7 @@
         if (e.ctrlKey || e.metaKey) {
           if (wasActive) deactivate();
           else activate();
+          if (window.Sfx) Sfx.play(wasActive ? 'check-off' : 'check-on');
         } else {
           const activeGids = new Set([...Object.keys(current), ...Object.keys(atg)].map(Number));
           const soleActive = wasActive && activeGids.size === 1 && activeGids.has(gid);
@@ -511,6 +517,7 @@
             for (const k of Object.keys(atg)) delete atg[k];
             activate();
           }
+          if (window.Sfx) Sfx.play(soleActive ? 'check-off' : 'check-on');
         }
         state.setMultiple({
           tableExpandedChildren: expanded,
@@ -537,6 +544,7 @@
           else arr.push(presetId);
           if (arr.length > 0) current[groupId] = arr;
           else delete current[groupId];
+          if (window.Sfx) Sfx.play(idx >= 0 ? 'check-off' : 'check-on');
         } else {
           // Plain click: global single-select (clears other presets AND table
           // groups), or deselect if clicking the sole selection.
@@ -555,6 +563,7 @@
             for (const k of Object.keys(atg)) delete atg[k];
             current[groupId] = [presetId];
           }
+          if (window.Sfx) Sfx.play(isOnlyThis ? 'check-off' : 'check-on');
         }
         state.set('activePresets', { ...current });
         state.set('activeTableGroups', { ...atg });
@@ -602,14 +611,18 @@
         // don't get selected together.
         const key = (isGroup ? 'group:' : 'preset:') + id;
         if (e.ctrlKey || e.metaKey) {
-          if (shortcutSelected.has(key)) shortcutSelected.delete(key);
+          const wasSel = shortcutSelected.has(key);
+          if (wasSel) shortcutSelected.delete(key);
           else shortcutSelected.add(key);
+          if (window.Sfx) Sfx.play(wasSel ? 'check-off' : 'check-on');
         } else {
-          if (shortcutSelected.size === 1 && shortcutSelected.has(key)) {
+          const soleSel = shortcutSelected.size === 1 && shortcutSelected.has(key);
+          if (soleSel) {
             shortcutSelected = new Set();
           } else {
             shortcutSelected = new Set([key]);
           }
+          if (window.Sfx) Sfx.play(soleSel ? 'check-off' : 'check-on');
         }
         // Helper: compute an element's selection key from its dataset.
         const elKey = (el) => {
@@ -711,6 +724,7 @@
           sel[rowKey] = groupKey;
           if (!expanded[ownerGid].has(childGid)) expanded[ownerGid].add(childGid);
         }
+        if (window.Sfx) Sfx.play('check-on');
 
         // Seed + expand + activation, iterated to a fixed point. Activation =
         // "when source is selected, also select target" — a locked target is

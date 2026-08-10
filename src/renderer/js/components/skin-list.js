@@ -88,8 +88,18 @@
     listEl.querySelectorAll('.skin-item').forEach(item => {
       item.addEventListener('click', () => {
         const name = item.dataset.skin;
+        // Set the skin BEFORE playing check-on: the SFX invalidate listener fires
+        // on selectedSkin change, dropping the old skin's buffer. If we played
+        // first, check-on would sound with the PREVIOUS skin's clip (the buffer
+        // is still cached). After the set, preload the new skin's check-on/off
+        // so the play below resolves the right source immediately.
         state.set('selectedSkin', name);
         state.set('selectedPreset', null);
+        if (window.Sfx) {
+          Sfx.preload('check-on');
+          Sfx.preload('check-off');
+          Sfx.play('check-on');
+        }
       });
     });
   }
@@ -104,6 +114,8 @@
   // re-added via a one-frame force-reflow if the item was already --pop (rapid
   // re-selects), so the keyframe restarts. Stripped on animationend — no fill
   // mode lingers, so a later display:none→'' (edit↔use) can't replay it.
+  // VISUAL ONLY — playPop also runs on programmatic selection (load, restore,
+  // state cascades), so it must NOT play a sound; the click handler does that.
   function playPop(item) {
     const name = item.querySelector('.skin-item__name');
     if (!name) return;

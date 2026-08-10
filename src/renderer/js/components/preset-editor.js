@@ -296,6 +296,11 @@
     content.classList.add('main-content--enter');
     content.addEventListener('animationend', () => content.classList.remove('main-content--enter'), { once: true });
   }
+  // Stored by bindTabs() so external callers (e.g. app.js number-key handler)
+  // can switch tabs through the SAME path as a click (sound, indicator, layout)
+  // instead of duplicating the logic.
+  let _activateTabByName = null;
+
   function bindTabs() {
     const tabsEl = viewEl.querySelector('.tabs');
     const tabs = () => Array.from(viewEl.querySelectorAll('.tab'));
@@ -306,6 +311,8 @@
       if (state.get('multiSelectActive')) return;
       // Plain groups can only use the basic tab.
       if (tabsEl.classList.contains('tabs--disabled') && tab.dataset.tab !== 'basic') return;
+      // All three trigger paths (click, wheel, keyboard) funnel through here.
+      if (window.Sfx) Sfx.play('tick');
       // Switching tabs invalidates any open color picker (it belongs to the
       // previous tab's editor).
       if (window.ColorPicker) window.ColorPicker.closeAll();
@@ -378,6 +385,10 @@
         activateTab(list[nextIdx]);
       }, { passive: false });
     }
+
+    // Expose a name-based entry point so external callers (app.js number-key
+    // handler) switch tabs through this shared path instead of duplicating it.
+    _activateTabByName = (name) => activateTab(viewEl.querySelector(`.tab[data-tab="${name}"]`));
   }
 
   function renderBasicTab() {
@@ -1576,5 +1587,5 @@
     });
   }
 
-  window.PresetEditor = { render, getCurrentEditData, doSave, doSaveGroup, doDelete, resetNew, reloadCurrent, moveTabIndicator, copyActions, pasteActions, emptyActions, set newPresetTargetParent(v) { _newPresetTargetParent = v; } };
+  window.PresetEditor = { render, getCurrentEditData, doSave, doSaveGroup, doDelete, resetNew, reloadCurrent, moveTabIndicator, activateTabByName: (name) => _activateTabByName && _activateTabByName(name), copyActions, pasteActions, emptyActions, set newPresetTargetParent(v) { _newPresetTargetParent = v; } };
 })();

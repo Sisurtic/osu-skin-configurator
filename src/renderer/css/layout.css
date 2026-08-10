@@ -112,6 +112,19 @@ button#decorum-tb-close:hover {
   height: 16px;
   display: block;
 }
+/* When a toolbar popover (language / volume) is open, color its trigger icon
+   with the accent so the open state reads at a glance. Icons inherit currentColor. */
+#lang-switch:has(.lang-switch__menu--open) .toolbar__icon,
+#vol-switch:has(.vol-switch__menu--open) .toolbar__icon {
+  color: var(--accent);
+}
+/* While any modal/dialog overlay is open, color the toolbar buttons whose
+   action spawned a modal (settings, apply). body:has keeps it CSS-only — no
+   per-dialog open/close wiring needed. */
+body:has(.modal-overlay) #btn-settings .toolbar__icon,
+body:has(.modal-overlay) #btn-apply-preset .icon {
+  color: var(--accent);
+}
 /* Sprite icons (<use href="#icon-*">). Inline so they sit beside text;
    size tracks the context font-size, rendered slightly larger than the text
    x-height so glyphs read clearly (may exceed the line box a touch). The
@@ -228,6 +241,10 @@ button#decorum-tb-close:hover {
 }
 .vol-switch__seg.is-active {
   background: var(--accent);
+}
+/* Muted: the stored level is still shown, but softened to signal silence. */
+.vol-switch__seg.is-active.is-muted {
+  background: var(--accent-bg-strong);
 }
 
 /* ── Body (sidebar + main) ── */

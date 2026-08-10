@@ -280,7 +280,7 @@
     return new Promise(async resolve => {
       if (document.querySelector('.modal-overlay')) { resolve(12); return; }
       const overlay = document.createElement('div');
-      overlay.className = 'modal-overlay';
+      ModalUtils.showOverlay(overlay);
       overlay.innerHTML = `
         <div class="modal" style="max-width:280px">
           <div class="modal__title">${i18n.t('preview.fpsTitle')}</div>

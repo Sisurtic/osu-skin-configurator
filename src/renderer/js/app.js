@@ -11,25 +11,12 @@
   const viewEditor = document.getElementById('view-editor');
   const viewSelector = document.getElementById('view-selector');
 
-  // Pre-warmed apply chimes. Created at startup + preloaded so the first apply
-  // plays instantly instead of cutting the start while the browser fetches the
-  // file. Reused for every play; replay from the top. Played on EVERY apply —
-  // not just the global-shortcut path — so in-window applies give feedback too.
-  const applySuccessAudio = new Audio('assets/audio/notification-done.wav');
-  applySuccessAudio.preload = 'auto';
-  const applyErrorAudio = new Audio('assets/audio/notification-error.wav');
-  applyErrorAudio.preload = 'auto';
-  // Route the chimes through AudioMgr so they respect the global volume/mute.
-  AudioMgr.registerHtmlAudio(applySuccessAudio);
-  AudioMgr.registerHtmlAudio(applyErrorAudio);
-
-  // Play the apply success/fail chime. `ok` = success. Success and error are
-  // separate elements, so they may overlap (allowed — a fail can interrupt a
-  // prior success without cutting it). A repeated same-side call rewinds and
-  // restarts that clip.
+  // Play the apply success/fail chime via the SFX layer (Web Audio, routed
+  // through AudioMgr so volume/mute apply). `ok` = success. Kept as the
+  // compatibility entry point — call sites use window.playApplySound(ok).
+  // A repeated same-side call mints a fresh source (replays from the top).
   function playApplySound(ok) {
-    const a = ok ? applySuccessAudio : applyErrorAudio;
-    try { a.currentTime = 0; a.play(); } catch (e) { /* ignore playback errors */ }
+    if (window.Sfx) Sfx.play(ok ? 'notify-success' : 'notify-error');
   }
   window.playApplySound = playApplySound;
 
@@ -263,6 +250,14 @@
       AudioMgr.init(v, m);
     } catch (_) { AudioMgr.init(70, false); }
     syncVolumeUI();
+
+    // Warm the most-used SFX buffers so the FIRST interaction isn't silent
+    // (a first play kicks off an async decode and plays nothing that round).
+    // check-off in particular may first fire on the mute toggle.
+    if (window.Sfx) {
+      Sfx.preload('check-on');
+      Sfx.preload('check-off');
+    }
 
     i18n.applyLocale();
 
@@ -851,6 +846,31 @@
   // locale) and switches via i18n.setLocale (persists + reloads).
   const langBtn = document.getElementById('btn-lang');
   const langMenu = document.getElementById('lang-menu');
+  const volBtn = document.getElementById('btn-volume');
+  const volMenu = document.getElementById('vol-menu');
+
+  // The language + volume popovers are a single "toolbar dropdown" group: only
+  // one may be open at a time (opening one closes the other), and they share the
+  // same three dropdown sounds (open / close / select). opts.silent suppresses
+  // the close sound (used when a selection's own sound already covers the action).
+  function closeToolbarPopovers(opts) {
+    opts = opts || {};
+    let closed = false;
+    if (langMenu && langMenu.classList.contains('lang-switch__menu--open')) {
+      langMenu.classList.remove('lang-switch__menu--open');
+      closed = true;
+    }
+    if (volMenu && volMenu.classList.contains('vol-switch__menu--open')) {
+      volMenu.classList.remove('vol-switch__menu--open');
+      closed = true;
+    }
+    if (closed && !opts.silent && window.Sfx) Sfx.play('dropdown-close');
+  }
+  // Register with the global dropdown coordinator: opening a dd-menu or
+  // cp-popover will silently close an open toolbar popover, and vice versa.
+  if (typeof window.registerDropdownCloser === 'function') {
+    window.registerDropdownCloser((opts) => closeToolbarPopovers(opts));
+  }
   function buildLangMenu() {
     if (!langMenu) return;
     const current = i18n.locale();
@@ -861,7 +881,9 @@
     }).join('');
     langMenu.querySelectorAll('.lang-switch__item').forEach(item => {
       item.addEventListener('click', () => {
-        langMenu.classList.remove('lang-switch__menu--open');
+        // The dropdown-select sound covers this; stay silent on close.
+        closeToolbarPopovers({ silent: true });
+        if (window.Sfx) Sfx.play('dropdown-select');
         i18n.setLocale(item.dataset.locale);
       });
     });
@@ -869,14 +891,23 @@
   if (langBtn && langMenu) {
     langBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      buildLangMenu();
-      langMenu.classList.toggle('lang-switch__menu--open');
+      const willOpen = !langMenu.classList.contains('lang-switch__menu--open');
+      // Opening closes any other open dropdown (toolbar popover, dd-menu, or
+      // cp-popover) silently; closing plays its own close sound.
+      if (willOpen) {
+        window.closeAllDropdowns({ silent: true }); // silence: the open sound covers it
+        buildLangMenu();
+        langMenu.classList.add('lang-switch__menu--open');
+        if (window.Sfx) Sfx.play('dropdown-open');
+      } else {
+        closeToolbarPopovers();
+      }
       langBtn.blur();
     });
     // Close when clicking elsewhere
     document.addEventListener('click', (e) => {
       if (!e.target.closest('#lang-switch')) {
-        langMenu.classList.remove('lang-switch__menu--open');
+        if (langMenu.classList.contains('lang-switch__menu--open')) closeToolbarPopovers();
       }
     });
   }
@@ -888,8 +919,6 @@
   // (preserving the stored volume).
   const VOL_SEGS = 20;            // segment count (each = 5 volume units)
   const VOL_STEP = 100 / VOL_SEGS;
-  const volBtn = document.getElementById('btn-volume');
-  const volMenu = document.getElementById('vol-menu');
   const volGrid = document.getElementById('vol-grid');
   const volSwitchEl = document.getElementById('vol-switch');
   const volIconUse = volBtn && volBtn.querySelector('use');
@@ -911,15 +940,21 @@
   function syncVolumeIcon() {
     if (volIconUse) volIconUse.setAttribute('href', '#icon-volume-' + AudioMgr.stage());
   }
-  // Light every segment whose center volume is at or below the current level.
+  // Light every segment whose center volume is at or below the stored level.
   // Segment i (i=0 = top) spans volume [100-i*STEP, 100-(i-1)*STEP]; light it
-  // when the segment's midpoint <= effective volume. The bottom segment's
-  // midpoint is > 0 so volume 0 lights nothing.
+  // when the segment's midpoint <= stored volume. The bottom segment's midpoint
+  // is > 0 so volume 0 lights nothing. When muted the lit segments get is-muted
+  // (accent-bg-strong) so the level stays visible without implying sound.
   function syncVolumeGrid() {
-    const v = AudioMgr.getEffectiveVolume();
+    // Show the STORED volume (not effective), so a muted level is still
+    // visible — softened via the is-muted class instead of disappearing.
+    const v = AudioMgr.getVolume();
+    const muted = AudioMgr.getMuted();
     for (let i = 0; i < volSegs.length; i++) {
       const mid = 100 - (i + 0.5) * VOL_STEP;
-      volSegs[i].classList.toggle('is-active', v > 0 && mid <= v + 0.5);
+      const on = v > 0 && mid <= v + 0.5;
+      volSegs[i].classList.toggle('is-active', on);
+      volSegs[i].classList.toggle('is-muted', on && muted);
     }
   }
   function syncVolumeUI() {
@@ -940,7 +975,16 @@
   if (volBtn && volMenu && volGrid && volSwitchEl) {
     volBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      volMenu.classList.toggle('vol-switch__menu--open');
+      const willOpen = !volMenu.classList.contains('vol-switch__menu--open');
+      // Opening closes any other open dropdown (toolbar popover, dd-menu, or
+      // cp-popover) silently; closing plays its own close sound.
+      if (willOpen) {
+        window.closeAllDropdowns({ silent: true }); // silence: the open sound covers it
+        volMenu.classList.add('vol-switch__menu--open');
+        if (window.Sfx) Sfx.play('dropdown-open');
+      } else {
+        closeToolbarPopovers();
+      }
       volBtn.blur();
     });
     // Right-click → toggle mute (preserves the stored volume value). Unmuting
@@ -949,13 +993,30 @@
     volBtn.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       const wasMuted = AudioMgr.getMuted();
-      AudioMgr.toggleMuted();
-      if (wasMuted && AudioMgr.getVolume() === 0) {
-        AudioMgr.setVolume(25);
-        persistVolumeDebounced();
+      // Muting and unmuting are synchronous with their sound. check-off plays
+      // right before the mute via bypassMute — it routes through a one-shot gain
+      // to destination, so the immediately-following gain-to-0 can't cut it off.
+      // check-on (unmute) plays after volume is restored, through the normal
+      // path (gain already > 0 by then).
+      if (wasMuted) {
+        if (AudioMgr.getVolume() === 0) {
+          // setVolume(25) already unmutes (AudioMgr.setVolume clears `muted`
+          // when volume goes > 0), so DON'T toggleMuted on top of it — that
+          // would re-mute and leave the user stuck needing a second click.
+          AudioMgr.setVolume(25);
+          persistVolumeDebounced();
+        } else {
+          AudioMgr.toggleMuted();
+        }
+        syncVolumeUI();
+        api.prefsSetAudioMuted(AudioMgr.getMuted());
+        if (window.Sfx) Sfx.play('check-on');
+      } else {
+        if (window.Sfx) Sfx.play('check-off', { bypassMute: true });
+        AudioMgr.toggleMuted();
+        syncVolumeUI();
+        api.prefsSetAudioMuted(AudioMgr.getMuted());
       }
-      syncVolumeUI();
-      api.prefsSetAudioMuted(AudioMgr.getMuted());
       volBtn.blur();
     });
     // Snap a pointer Y to a quantized volume. Map pointer 0..1 (top..bottom)
@@ -973,8 +1034,11 @@
     // so the pointer-to-volume math stays anchored to the actual track.
     volMenu.addEventListener('mousedown', (e) => {
       volDragging = true;
+      let lastSeg = -1;
       const mv = (ev) => {
-        AudioMgr.setVolume(fromY(ev.clientY));
+        const seg = fromY(ev.clientY);
+        if (seg !== lastSeg) { lastSeg = seg; if (window.Sfx) Sfx.play('tick'); }
+        AudioMgr.setVolume(seg);
         syncVolumeUI();
       };
       const up = (ev) => {
@@ -1004,7 +1068,9 @@
       e.preventDefault();
       const unit = e.shiftKey ? (VOL_STEP * 5) : VOL_STEP;
       const step = e.deltaY < 0 ? unit : -unit;
-      AudioMgr.setVolume(AudioMgr.getVolume() + step);
+      const before = AudioMgr.getVolume();
+      AudioMgr.setVolume(before + step);
+      if (AudioMgr.getVolume() !== before && window.Sfx) Sfx.play('tick');
       // Reaching 0 via the wheel mutes (and persists that state) so the icon
       // flips to the muted glyph and the mute flag survives reload.
       if (AudioMgr.getVolume() === 0) {
@@ -1017,7 +1083,7 @@
     // Close when clicking elsewhere.
     document.addEventListener('click', (e) => {
       if (!e.target.closest('#vol-switch')) {
-        volMenu.classList.remove('vol-switch__menu--open');
+        if (volMenu.classList.contains('vol-switch__menu--open')) closeToolbarPopovers();
       }
     });
   }
@@ -1770,7 +1836,7 @@
     }
 
     const overlay = document.createElement('div');
-    overlay.className = 'modal-overlay';
+    ModalUtils.showOverlay(overlay);
     overlay.id = 'shortcuts-dialog';
     overlay.innerHTML = `
       <div class="modal" style="min-width:480px;max-width:620px">
@@ -2074,24 +2140,11 @@
       }
       const tabs = ['basic', 'ini', 'files', 'tint', 'layer'];
       const idx = parseInt(e.key) - 1;
-      document.querySelectorAll('.tab').forEach(t => t.classList.remove('tab--active'));
-      document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('tab-content--active'));
-      const targetTab = document.querySelector(`.tab[data-tab="${tabs[idx]}"]`);
-      const targetEl = document.getElementById(`tab-${tabs[idx]}`);
-      if (targetTab) targetTab.classList.add('tab--active');
-      if (targetEl) {
-        targetEl.classList.add('tab-content--active');
-        // Scale-fade the newly shown content in + move the sliding underline.
-        targetEl.classList.remove('main-content--enter');
-        void targetEl.offsetWidth;
-        targetEl.classList.add('main-content--enter');
-        targetEl.addEventListener('animationend', () => targetEl.classList.remove('main-content--enter'), { once: true });
-      }
-      if (window.PresetEditor && typeof window.PresetEditor.moveTabIndicator === 'function') {
-        window.PresetEditor.moveTabIndicator(targetTab);
-      }
-      if (tabs[idx] === 'tint' && window.TintEditor && window.TintEditor.layoutColumns) {
-        window.TintEditor.layoutColumns(targetEl);
+      // Route through PresetEditor's shared activateTab (the same path as a
+      // click): plays the sound, moves the indicator, runs layout — so number-
+      // keys never drift out of sync with click/wheel tab switching.
+      if (window.PresetEditor && typeof window.PresetEditor.activateTabByName === 'function') {
+        window.PresetEditor.activateTabByName(tabs[idx]);
       }
     }
 

@@ -165,7 +165,7 @@ button.form-input.dd-trigger:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-.dd-trigger--open { border-color: var(--accent) !important; }
+.dd-trigger--open { border-color: var(--accent) !important; color: var(--accent); }
 /* Disabled dropdown trigger (mirrors its hidden <select>'s disabled): same
    inert treatment as disabled buttons — the input/select/textarea rule above
    doesn't match a <button>, so this covers it. dropdown.js sets

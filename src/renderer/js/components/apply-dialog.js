@@ -36,7 +36,7 @@
     const hasActions = iniModifyCount > 0 || iniDeleteCount > 0 || copyCount > 0 || deleteCount > 0 || colorCount > 0 || cropCount > 0 || layerCount > 0;
 
     const overlay = document.createElement('div');
-    overlay.className = 'modal-overlay';
+    ModalUtils.showOverlay(overlay);
     overlay.id = 'apply-modal';
     overlay.innerHTML = `
       <div class="modal">
@@ -255,7 +255,7 @@
     const hasAny = totalIniMod > 0 || totalIniDel > 0 || totalCopy > 0 || totalDelete > 0 || totalColor > 0 || totalCrop > 0 || totalLayer > 0;
 
     const overlay = document.createElement('div');
-    overlay.className = 'modal-overlay';
+    ModalUtils.showOverlay(overlay);
     overlay.id = 'apply-modal';
     overlay.innerHTML = `
       <div class="modal">
@@ -405,7 +405,7 @@
     return new Promise((resolve) => {
       if (document.querySelector('.modal-overlay')) return resolve(null);
       const overlay = document.createElement('div');
-      overlay.className = 'modal-overlay';
+      ModalUtils.showOverlay(overlay);
       overlay.id = 'confirm-dialog';
       overlay.innerHTML = `
         <div class="modal">
@@ -479,7 +479,7 @@
         <div style="white-space:pre-line;line-height:1.7">${msgs.map(m => `• ${escapeHtml(m)}`).join('\n')}</div>
       </div>`).join('');
     const overlay = document.createElement('div');
-    overlay.className = 'modal-overlay';
+    ModalUtils.showOverlay(overlay);
     overlay.id = 'warnings-dialog';
     overlay.innerHTML = `
       <div class="modal">

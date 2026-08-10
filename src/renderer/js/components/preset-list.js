@@ -149,14 +149,17 @@
         if (e.ctrlKey || e.metaKey) {
           if (state.get('selectedGroup') != null) state.set('selectedGroup', null);
           Selection.toggle('preset', id);
+          if (window.Sfx) Sfx.play('group-click');
         } else if (e.shiftKey && Selection.anchorKey() != null) {
           if (state.get('selectedGroup') != null) state.set('selectedGroup', null);
           Selection.setRangeFromAnchor('preset', id, e.ctrlKey || e.metaKey);
+          if (window.Sfx) Sfx.play('group-click');
         } else {
           if (!await confirmSwitchIfDirty()) return;
           // Plain click → single-select this preset (open editor).
           Selection.setSingle('preset', id);
           state.setMultiple({ selectedPreset: id, selectedGroup: null, multiSelectActive: false });
+          if (window.Sfx) Sfx.play('group-click');
           return;
         }
         refreshAllHighlights();
@@ -207,6 +210,7 @@
           // Plain click → single-select this group.
           Selection.setSingle('group', groupId);
         }
+        if (window.Sfx) Sfx.play('group-click');
         refreshAllHighlights();
         // If exactly one item is selected overall, open it in the editor.
         // Else (multi) keep selectedGroup null so the editor disables tabs.
@@ -1005,6 +1009,7 @@
     const group = groups.find(g => g.id === groupId);
     if (!group) return;
     const newCollapsed = !group.collapsed;
+    if (window.Sfx) Sfx.play(newCollapsed ? 'group-close' : 'group-open');
     await api.setGroupCollapsed(skin, groupId, newCollapsed);
     group.collapsed = newCollapsed;
     state.set('groups', [...groups]);
@@ -1019,6 +1024,7 @@
     const root = byId.get(groupId);
     if (!root) return;
     const target = !root.collapsed;
+    if (window.Sfx) Sfx.play(target ? 'group-close' : 'group-open');
     // Collect ids of the root + all descendant groups.
     const ids = [];
     const collect = (g) => {
@@ -1194,7 +1200,7 @@
     return new Promise((resolve) => {
       if (document.querySelector('.modal-overlay')) return resolve(null);
       const overlay = document.createElement('div');
-      overlay.className = 'modal-overlay';
+      ModalUtils.showOverlay(overlay);
       overlay.innerHTML = `
         <div class="modal" style="min-width:320px">
           <div class="modal__title">${title || i18n.t('group.createTitle')}</div>

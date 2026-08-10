@@ -832,6 +832,7 @@
             // group's member rows toggle — never a same-name sibling's.
             const subRows = container.querySelectorAll(`.file-op-row[data-group-parent="${CSS.escape(gid)}"]`);
             const expand = expandedSeqGroups.has(gid);
+            if (window.Sfx) Sfx.play(expand ? 'group-open' : 'group-close');
             for (const sr of subRows) sr.style.display = expand ? '' : 'none';
             tr.classList.toggle('file-seq-group--expanded', expand);
           }

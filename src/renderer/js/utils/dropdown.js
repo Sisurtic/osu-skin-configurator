@@ -22,13 +22,37 @@
 (function () {
   const OPEN_CLS = 'dd-trigger--open';
 
-  function closeAll() {
+  // ── Global dropdown coordinator ──
+  // Three independent popover systems coexist (this module's .dd-menu, the
+  // color picker's .cp-popover, and app.js's toolbar lang/vol popovers). Only
+  // one should be open at a time. Each system registers a closeFn here; when
+  // ANY of them opens, it calls closeAllDropdowns({ silent: true }) first so
+  // the previously-open one closes WITHOUT its dropdown-close sound (only the
+  // new one's dropdown-open plays — matches lang/vol mutual exclusion). Real
+  // close paths (Esc, outside-click, re-trigger) call with no opts → sound.
+  const closerFns = [];
+  window.closeAllDropdowns = function (opts) {
+    for (const fn of closerFns) {
+      try { fn(opts); } catch (_) { /* a registered closer threw — ignore */ }
+    }
+  };
+  window.registerDropdownCloser = function (fn) { closerFns.push(fn); };
+
+  function closeAll(opts = {}) {
+    const hadMenu = !!document.querySelector('.dd-menu');
     document.querySelectorAll('.dd-menu').forEach(m => {
       if (typeof m._cleanup === 'function') m._cleanup();
       m.remove();
     });
     document.querySelectorAll('.' + OPEN_CLS).forEach(t => t.classList.remove(OPEN_CLS));
+    // Play the close sound only for genuine close paths (Esc, outside-click,
+    // re-clicking the trigger) — NOT when a commit() closes as the tail end of
+    // a selection (the 'dropdown' select sound already covered that action),
+    // and NOT when another dropdown is opening (silent switch).
+    if (hadMenu && !opts.silent && window.Sfx) Sfx.play('dropdown-close');
   }
+  // Register dd-menu's own closer so closeAllDropdowns covers this system too.
+  registerDropdownCloser(closeAll);
 
   // Build the popover DOM from either explicit groups or the select's own options.
   // Returns a flat list of {value,label} plus divider separators, as HTML + a
@@ -90,7 +114,11 @@
   }
 
   function open(selectEl, trigger) {
-    closeAll();
+    // Close any open dropdown across ALL systems (another .dd-menu, a
+    // cp-popover, a toolbar popover) silently — the open sound below is the
+    // only one that should play on a switch.
+    window.closeAllDropdowns({ silent: true });
+    if (window.Sfx) Sfx.play('dropdown-open');
     trigger.classList.add(OPEN_CLS);
     const pop = document.createElement('div');
     pop.className = 'dd-menu';
@@ -187,10 +215,12 @@
       arr[n].scrollIntoView({ block: 'nearest' });
     }
     function commit(value) {
-      if (value === selectEl.value) { closeAll(); return; }
+      if (value === selectEl.value) { closeAll({ silent: true }); return; }
       selectEl.value = value;
       selectEl.dispatchEvent(new Event('change', { bubbles: true }));
-      closeAll();
+      // The 'dropdown' select sound fires off the change listener above; this
+      // close is part of that selection, not a standalone close, so stay silent.
+      closeAll({ silent: true });
     }
     pop.addEventListener('mouseover', e => {
       const it = e.target.closest('.dd-menu__item');
@@ -217,7 +247,14 @@
     }
     function onAway(e) {
       if (pop.contains(e.target) || e.target === trigger || trigger.contains(e.target)) return;
-      closeAll();
+      // mousedown fires BEFORE the other element's click opens its popover. If
+      // the target is another dropdown's trigger/menu (a switch to a cp-popover,
+      // toolbar popover, or another dd-trigger), close SILENTLY so the switch
+      // only plays the new popover's dropdown-open — not this one's close too.
+      // A click on real empty space still closes WITH sound (a genuine dismiss).
+      const switching = e.target && e.target.closest
+        && e.target.closest('.cp-trigger, .cp-popover, #lang-switch, #vol-switch, .dd-trigger');
+      closeAll({ silent: !!switching });
     }
     document.addEventListener('keydown', onKey);
     setTimeout(() => document.addEventListener('mousedown', onAway), 0);
@@ -281,6 +318,9 @@
       // Keep the trigger label in sync whenever the select's value changes
       // (including programmatic `select.value = x; dispatchEvent('change')`).
       selectEl.addEventListener('change', () => syncTrigger(selectEl, trigger));
+      // One SFX for every selection path: click-confirm, wheel (inline + open
+      // menu), and keyboard all dispatch `change` on this hidden select.
+      selectEl.addEventListener('change', () => { if (window.Sfx) Sfx.play('dropdown-select'); });
 
       trigger.addEventListener('click', e => {
         e.preventDefault();

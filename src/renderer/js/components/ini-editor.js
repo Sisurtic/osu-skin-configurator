@@ -807,6 +807,7 @@
       if (expandedSeqGroups.has(gid)) expandedSeqGroups.delete(gid);
       else expandedSeqGroups.add(gid);
       const expand = expandedSeqGroups.has(gid);
+      if (window.Sfx) Sfx.play(expand ? 'group-open' : 'group-close');
       for (const sr of subRows) sr.style.display = expand ? '' : 'none';
       row.classList.toggle('ini-collapsed-row--expanded', expand);
     }
@@ -1114,7 +1115,7 @@
         </label>`;
       };
       const overlay = document.createElement('div');
-      overlay.className = 'modal-overlay';
+      ModalUtils.showOverlay(overlay);
       overlay.innerHTML = `
         <div class="modal">
           <div class="modal__title">${i18n.t('ini.centerTitle')}</div>

@@ -13,6 +13,15 @@
 //   resolves exactly when the dialog visually disappears.
 
 (function () {
+  // Centralized open: stamps the overlay class (so every dialog opens the same
+  // way) and plays the modal-open sound, so an open sound is guaranteed for
+  // every dialog without each call site remembering to wire it.
+  function showOverlay(overlay) {
+    if (!overlay) return;
+    overlay.className = 'modal-overlay';
+    if (window.Sfx) Sfx.play('modal-open');
+  }
+
   function bindOverlayDismiss(overlay, onDismiss) {
     if (!overlay || typeof onDismiss !== 'function') return;
     let mouseDownOnOverlay = false;
@@ -29,6 +38,7 @@
 
   function fadeOutOverlay(overlay, done) {
     if (!overlay) { if (done) done(); return; }
+    if (window.Sfx) Sfx.play('modal-close');
     overlay.classList.add('modal-overlay--closing');
     const finish = () => {
       overlay.classList.remove('modal-overlay--closing');
@@ -72,5 +82,5 @@
     }
   }
 
-  window.ModalUtils = { bindOverlayDismiss, fadeOutOverlay, focusForKeyboard };
+  window.ModalUtils = { showOverlay, bindOverlayDismiss, fadeOutOverlay, focusForKeyboard };
 })();

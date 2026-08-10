@@ -1,7 +1,7 @@
 // Central audio manager. Owns the in-memory volume (0-100) + muted state and
-// applies it to every audio playback site in the app:
-//   - HTMLAudioElement singletons (apply chimes) via registerHtmlAudio()
-//   - Web Audio API graphs (heartbeat, hitsound preview) via masterGain(ctx)
+// applies it to every audio playback site in the app via masterGain(ctx):
+//   - the SFX layer (sfx.js: interactions, apply chimes, heartbeat)
+//   - the hitsound/waveform preview in file-copy-editor
 //
 // Web Audio sites connect their source through the GainNode this returns
 // instead of straight to ctx.destination, so a single volume knob scales them
@@ -13,7 +13,7 @@
 // Muting preserves the stored volume (effective output becomes 0 while muted,
 // restored on unmute) — callers persist volume + muted separately.
 (function () {
-  const DEFAULT_VOLUME = 70;
+  const DEFAULT_VOLUME = 25;
 
   let volume = DEFAULT_VOLUME;
   let muted = false;
@@ -24,7 +24,6 @@
   // Parallel strong set so applyAll() can iterate gains. An entry whose context
   // was later closed throws on .value= — applyAll swallows that.
   const gainNodes = new Set();
-  const htmlEls = new Set();
 
   function clamp100(v) {
     v = Number(v);
@@ -38,13 +37,10 @@
     return muted ? 0 : volume;
   }
 
-  // Push the current effective volume to every registered HTMLAudioElement and
-  // GainNode. HTMLAudioElement.volume is 0..1; GainNode.gain.value is 0..1.
+  // Push the current effective volume to every registered GainNode.
+  // GainNode.gain.value is 0..1.
   function applyAll() {
     const lvl = effectiveVolume() / 100;
-    for (const el of htmlEls) {
-      try { el.volume = lvl; el.muted = muted; } catch (_) { /* inert element */ }
-    }
     for (const g of gainNodes) {
       try { g.gain.value = lvl; } catch (_) { /* closed-context gain */ }
     }
@@ -83,16 +79,6 @@
       muted = !muted;
       applyAll();
       return muted;
-    },
-
-    // Register an HTMLAudioElement whose volume should track the knob
-    // (e.g. the pre-warmed apply-chime elements). Idempotent.
-    registerHtmlAudio(el) {
-      if (el) {
-        htmlEls.add(el);
-        const lvl = effectiveVolume() / 100;
-        try { el.volume = lvl; el.muted = muted; } catch (_) { /* ignore */ }
-      }
     },
 
     // Web Audio sites call this instead of ctx.destination:

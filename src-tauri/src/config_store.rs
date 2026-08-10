@@ -39,7 +39,7 @@ pub struct Config {
     pub audio_muted: bool,
 }
 
-fn default_volume() -> u32 { 70 }
+fn default_volume() -> u32 { 25 }
 
 impl Default for Config {
     fn default() -> Self {
@@ -50,7 +50,7 @@ impl Default for Config {
             mute_ini_comment_warn: false,
             locale: None,
             user_colors: vec![],
-            volume: 70,
+            volume: 25,
             audio_muted: false,
         }
     }

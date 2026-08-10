@@ -23,7 +23,7 @@
     const link = meta.skinLink || '';
 
     overlay = document.createElement('div');
-    overlay.className = 'modal-overlay';
+    ModalUtils.showOverlay(overlay);
     overlay.id = 'skin-meta-dialog';
     overlay.innerHTML = `
       <div class="modal" style="min-width:420px;max-width:460px">
@@ -81,6 +81,7 @@
     }
 
     function setSelected(hue) {
+      if (hue !== currentHue && window.Sfx) Sfx.play('tick');
       currentHue = hue;
       segments.forEach(s => {
         s.classList.toggle('is-selected', Number(s.dataset.hue) === hue);

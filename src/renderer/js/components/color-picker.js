@@ -182,21 +182,39 @@
   const T_DEL = () => T('colorPicker.deleteColor', '右键删除该颜色');
 
   function attach(triggerEl, opts) {
+    // Stamp a stable base class on every color-picker trigger (ini swatches,
+    // layer/tint swatches). The --open modifier is layered on this base when the
+    // popover is open, and the global dropdown coordinator's outside-click check
+    // matches it to detect a popover→popover switch (so the switch stays silent).
+    if (triggerEl) triggerEl.classList.add('cp-trigger');
     const type = opts.type || 'rgb';
     const alphaPercent = !!opts.alphaPercent; // tint picker shows alpha as 0..100 (ini stays 0..255)
     const adjust = !!opts.adjust;             // PS-style hue/sat/light offset picker (hue-shift mode)
     let current = parseColor(opts.value);
     if (type === 'rgb') current.a = 255;
 
-    // Toggle: if this same trigger's popover is already open, just close it
-    // (don't reopen). A different trigger closes the old one and opens new.
+    // A cp-popover is already open. Three cases:
+    //  - same trigger again → toggle-close (play the close sound, like lang/vol).
+    //  - a different cp swatch → close WITH sound (one-picker close+open) then
+    //    reopen on the new swatch.
+    //  - (if a different SYSTEM's dropdown is open it's handled by the else
+    //    branch below via the coordinator.)
     if (document.querySelector('.cp-popover')) {
       const sameTrigger = activeTrigger === triggerEl;
-      closeAll();
+      // closeAll(false) → close sound. Re-clicking the same swatch toggles
+      // closed (return); a different swatch falls through to reopen below.
+      closeAll(false);
       if (sameTrigger) return;
+    } else {
+      // Another system's dropdown may be open — close it silently (the open
+      // sound below covers the switch), then open this cp-popover.
+      window.closeAllDropdowns({ silent: true });
     }
+    // Opening the popover (both adjust + normal paths) — a dropdown-style open.
+    if (window.Sfx) Sfx.play('dropdown-open');
 
-    function closePopover() {
+    function closePopover(silent) {
+      if (!silent && window.Sfx) Sfx.play('dropdown-close');
       // Move focus to body BEFORE removing the popover, so the browser doesn't
       // restore focus to the trigger element.
       if (document.body) document.body.focus();
@@ -211,6 +229,7 @@
       _activeClose = null;
       if (onMove) { document.removeEventListener('mousemove', onMove); }
       if (onUp) { document.removeEventListener('mouseup', onUp); }
+      if (paletteRaf) { cancelAnimationFrame(paletteRaf); paletteRaf = null; }
       if (unlistenWin) { try { unlistenWin(); } catch (_) {} unlistenWin = null; }
       window.removeEventListener('resize', reposition);
       document.removeEventListener('keydown', onKeydown, true);
@@ -311,6 +330,9 @@
         if (isNaN(v)) return;
         const ch = channels.find(c => c.key === key);
         v = Math.max(ch.min, Math.min(ch.max, v));
+        // Tick only on an integer change so a held-still drag stays silent; the
+        // Sfx internal throttle (30ms) is the backstop against rapid moves.
+        if (v !== st[key] && window.Sfx) Sfx.play('tick');
         st[key] = v;
         renderAdjust();
         if (opts.onChange) opts.onChange({ hue: st.hue, sat: st.sat, light: st.light, alpha: st.alpha });
@@ -345,7 +367,8 @@
       // Adjust mode has no external text input to forward; no-op.
       activeForward = null;
 
-      function adjustClose() {
+      function adjustClose(silent) {
+        if (!silent && window.Sfx) Sfx.play('dropdown-close');
         if (document.body) document.body.focus();
         popover.remove();
         // Same highlight cleanup as the main closePopover — without it this
@@ -388,7 +411,9 @@
       setTimeout(() => {
         document.addEventListener('mousedown', function onOutside(e) {
           if (!popover.contains(e.target) && e.target !== triggerEl) {
-            adjustClose();
+            // Silent only for a cross-system switch (dd-trigger / toolbar); a
+            // different color swatch is a normal close+open within one picker.
+            adjustClose(targetsAnotherDropdown(e.target, triggerEl));
             document.removeEventListener('mousedown', onOutside);
           }
         });
@@ -447,6 +472,8 @@
     }
 
     let draggingPalette = false;
+    // rAF token for coalescing palette-drag DOM updates (see setFromPalette).
+    let paletteRaf = null;
 
     const hsv = rgbToHsv(current.r, current.g, current.b);
 
@@ -636,6 +663,7 @@
       // Alpha is not a palette channel — never select it.
       if (idx >= channelsFor(mode).length) return;
       if (idx === activeChannel) return;
+      if (window.Sfx) Sfx.play('check-on');
       activeChannel = idx;
       drawPalette();
       updatePaletteCursor();
@@ -656,6 +684,9 @@
         if (isNaN(v)) return;
         const lo = ch.min != null ? ch.min : 0;
         v = Math.max(lo, Math.min(ch.max, v));
+        // Tick only on an integer change so a held-still drag stays silent; the
+        // Sfx internal throttle (30ms) is the backstop against rapid moves.
+        if (typeof ch.get === 'function' && v !== Math.round(ch.get()) && window.Sfx) Sfx.play('tick');
         const next = ch.set(v);
         current.r = next.r; current.g = next.g; current.b = next.b;
         if (type === 'rgba' && next.a !== undefined) current.a = next.a;
@@ -700,6 +731,7 @@
 
     // Mode tags: click one to switch mode (RGB / HSB / Lab / HEX).
     function setActiveMode(m) {
+      if (m !== mode && window.Sfx) Sfx.play('dropdown-select');
       mode = m;
       activeChannel = 0;
       // Re-derive HSV/Lab caches from current so the new mode's sliders reflect
@@ -736,16 +768,37 @@
       const yVal = yCh.max - Math.max(0, Math.min(1, y / h)) * (yCh.max - yCh.min);
       // Compute the resulting RGB directly (active channel keeps current value).
       const c = axes.at(xVal, yVal);
-      current.r = Math.round(c.r); current.g = Math.round(c.g); current.b = Math.round(c.b);
+      const nr = Math.round(c.r), ng = Math.round(c.g), nb = Math.round(c.b);
+      // Tick when the HEX value actually changes — a held-still drag keeps the
+      // same hex and stays silent, but any visible color change plays. This is
+      // more reliable than a per-channel RGB threshold (which could miss a
+      // combined 1+1+1 shift or fire on a sub-hex rounding wobble). The Sfx
+      // internal throttle (30ms) is the backstop against rapid moves.
+      const before = colorToHex(current);
+      const next = { r: nr, g: ng, b: nb, a: current.a };
+      if (colorToHex(next) !== before && window.Sfx) Sfx.play('tick');
+      current.r = nr; current.g = ng; current.b = nb;
       refreshCaches();
-      drawPalette();
-      updatePaletteCursor();
-      renderCompSliders();
-      syncHexInput();
-      triggerEl.style.background = type === 'rgba'
-        ? `rgba(${current.r},${current.g},${current.b},${current.a/255})`
-        : `rgb(${current.r},${current.g},${current.b})`;
-      if (opts.onChange) opts.onChange(formatOutput(current, type));
+      // The palette gradient depends only on the ACTIVE channel's value, which a
+      // drag doesn't change — so skip the expensive drawPalette() re-render here
+      // (it's a full 120×120 ImageData write). Position the cursor at the ACTUAL
+      // pointer (x,y), not re-derived from current — re-deriving jumps/clamps in
+      // out-of-gamut regions (esp. Lab), causing cursor jitter + "dead" zones.
+      paletteCursor.style.left = Math.max(0, Math.min(w, x)) + 'px';
+      paletteCursor.style.top = Math.max(0, Math.min(h, y)) + 'px';
+      // Coalesce slider/hex/trigger updates into one frame so a fast drag (many
+      // mousemove events per frame) doesn't thrash layout with synchronous DOM
+      // writes on every event.
+      if (paletteRaf) cancelAnimationFrame(paletteRaf);
+      paletteRaf = requestAnimationFrame(() => {
+        paletteRaf = null;
+        renderCompSliders();
+        syncHexInput();
+        triggerEl.style.background = type === 'rgba'
+          ? `rgba(${current.r},${current.g},${current.b},${current.a/255})`
+          : `rgb(${current.r},${current.g},${current.b})`;
+        if (opts.onChange) opts.onChange(formatOutput(current, type));
+      });
     }
 
     // Initial draw
@@ -788,6 +841,7 @@
     // Preset swatches
     popover.querySelectorAll('.cp-preset-swatch').forEach(sw => {
       sw.addEventListener('click', () => {
+        if (window.Sfx) Sfx.play('group-click');
         const c = parseColor(sw.dataset.hex);
         current.r = c.r; current.g = c.g; current.b = c.b;
         if (type === 'rgb') current.a = 255;
@@ -799,6 +853,7 @@
     popover.querySelectorAll('.cp-preset-swatch--user').forEach(sw => {
       sw.addEventListener('contextmenu', e => {
         e.preventDefault();
+        if (window.Sfx) Sfx.play('dropdown-select');
         const hex = sw.dataset.hex;
         saveUserColors(getUserColors().filter(c => c !== hex));
         sw.remove();
@@ -807,14 +862,16 @@
     // "+" button: save the current color as a user preset.
     const addBtn = popover.querySelector('.cp-add-color');
     if (addBtn) addBtn.addEventListener('click', () => {
+      if (window.Sfx) Sfx.play('group-click');
       const hex = colorToHex(current);
+      // Skip if the color already exists — in the built-in PRESETS OR the user
+      // set — so duplicates can't accumulate.
+      if (PRESETS.map(h => h.toLowerCase()).includes(hex.toLowerCase()) || getUserColors().map(h => h.toLowerCase()).includes(hex.toLowerCase())) return;
       const arr = getUserColors();
-      if (!arr.includes(hex)) {
-        arr.push(hex);
-        saveUserColors(arr);
-        // Re-render the swatches region (cheap: rebuild innerHTML + rebind).
-        renderPresets();
-      }
+      arr.push(hex);
+      saveUserColors(arr);
+      // Re-render the swatches region (cheap: rebuild innerHTML + rebind).
+      renderPresets();
     });
     function renderPresets() {
       const box = popover.querySelector('.cp-presets');
@@ -826,6 +883,7 @@
       // Rebind click + contextmenu on the fresh nodes.
       box.querySelectorAll('.cp-preset-swatch').forEach(sw => {
         sw.addEventListener('click', () => {
+          if (window.Sfx) Sfx.play('group-click');
           const c = parseColor(sw.dataset.hex);
           current.r = c.r; current.g = c.g; current.b = c.b;
           if (type === 'rgb') current.a = 255;
@@ -836,15 +894,18 @@
       box.querySelectorAll('.cp-preset-swatch--user').forEach(sw => {
         sw.addEventListener('contextmenu', e => {
           e.preventDefault();
+          if (window.Sfx) Sfx.play('dropdown-select');
           saveUserColors(getUserColors().filter(c => c !== sw.dataset.hex));
           sw.remove();
         });
       });
       const nb = box.querySelector('.cp-add-color');
       if (nb) nb.addEventListener('click', () => {
+        if (window.Sfx) Sfx.play('group-click');
         const hex = colorToHex(current);
+        if (PRESETS.map(h => h.toLowerCase()).includes(hex.toLowerCase()) || getUserColors().map(h => h.toLowerCase()).includes(hex.toLowerCase())) return;
         const a = getUserColors();
-        if (!a.includes(hex)) { a.push(hex); saveUserColors(a); renderPresets(); }
+        a.push(hex); saveUserColors(a); renderPresets();
       });
     }
 
@@ -923,11 +984,16 @@
     };
     document.addEventListener('keydown', onKeydown, true);
 
-    // Close on outside click
+    // Close on outside click. mousedown fires BEFORE the other element's click
+    // handler opens its popover: if the target is a DIFFERENT dropdown system's
+    // trigger (dd-trigger / toolbar switch), close SILENTLY so the switch plays
+    // only the new popover's open sound. A click anywhere else — including a
+    // different color swatch (same picker, another row) — is a genuine close and
+    // plays dropdown-close (then that swatch's open plays dropdown-open).
     setTimeout(() => {
       document.addEventListener('mousedown', function onOutside(e) {
         if (!popover.contains(e.target) && e.target !== triggerEl) {
-          closePopover();
+          closePopover(targetsAnotherDropdown(e.target, triggerEl));
           document.removeEventListener('mousedown', onOutside);
         }
       });
@@ -971,6 +1037,22 @@
   let activeForward = null;
   let _activeClose = null; // bound closePopover of the currently-open popover
 
+  // Does a mousedown target land on a DIFFERENT dropdown SYSTEM's trigger/menu
+  // (a dd-trigger, an open dd-menu, or the toolbar lang/vol switches)? Used by
+  // the cp-popover's outside-click handler: mousedown fires BEFORE the other
+  // element's click opens its popover, so a naive closePopover() here would play
+  // dropdown-close AND then the other popover's dropdown-open — a double sound
+  // on a cross-system switch. When the target IS another system's trigger we
+  // close SILENTLY (the upcoming open sound covers the switch).
+  // NOTE: another .cp-trigger (a different color swatch in the same picker) is
+  // deliberately NOT matched here — moving between swatches of the SAME picker
+  // is a normal close+open within one system, so it plays both sounds.
+  function targetsAnotherDropdown(target, ownTrigger) {
+    if (!target || !target.closest) return false;
+    if (target === ownTrigger || ownTrigger.contains(target)) return false;
+    return !!(target.closest('.dd-trigger, .dd-menu, #lang-switch, #vol-switch'));
+  }
+
   function forwardInput(trigger, value) {
     if (trigger && trigger === activeTrigger && typeof activeForward === 'function') {
       activeForward(value);
@@ -978,10 +1060,20 @@
   }
 
   window.ColorPicker = { attach, forwardInput, parseColor, formatOutput, closeAll, setUserColors };
+  // Register this system's closer with the global dropdown coordinator so that
+  // opening a dd-menu / toolbar popover silently closes an open cp-popover (and
+  // vice versa). closeAll(silent) forwards to the bound closePopover/adjustClose.
+  if (typeof window.registerDropdownCloser === 'function') {
+    window.registerDropdownCloser((opts) => closeAll(!!(opts && opts.silent)));
+  }
   // Close any open popover (called by the global ESC/Enter handler).
-  function closeAll() {
+  // `silent` (true) skips the dropdown-close sound — used when closing BECAUSE
+  // another dropdown is opening (mutual exclusion), matching the lang/vol
+  // closeToolbarPopovers({silent:true}) pattern: a switch shouldn't play the
+  // current popover's close sound, only the new one's open sound.
+  function closeAll(silent) {
     // Clear the open-state highlight BEFORE the bound close nulls activeTrigger.
     if (activeTrigger) activeTrigger.classList.remove('cp-trigger--open');
-    if (typeof _activeClose === 'function') _activeClose();
+    if (typeof _activeClose === 'function') _activeClose(silent);
   }
 })();

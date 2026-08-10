@@ -5,103 +5,10 @@
   const titleEl = document.querySelector('.titlebar__title');
   const particlesEl = document.getElementById('info-particles');
 
-  // ── Heartbeat playback ──
-  // Clicking the logo plays the current skin's heartbeat audio (osu! plays
-  // heartbeat.* on the menu when the skin provides it). If several formats of
-  // the same name coexist, the first found in wav > mp3 > ogg order wins.
-  // If the skin ships no heartbeat.* (checked flat, not in subfolders) we fall
-  // back to the bundled osu-logo-heartbeat.wav so the click is never silent.
-  //
-  // Preload model: when the dialog opens we resolve the heartbeat URL, fetch +
-  // decodeAudioData it once into hbBuffer. Every click then mints a fresh
-  // AudioBufferSourceNode from that buffer — one-shot, so rapid clicks overlap
-  // (each source is independent) with zero decode latency after the first open.
-  // If preload hasn't finished (or failed) at click time, we fall back to a
-  // one-shot <audio> element so the click is never silent.
-  const HEARTBEAT_EXTS = ['.wav', '.mp3', '.ogg'];
-  const FALLBACK_HEARTBEAT = 'assets/audio/osu-logo-heartbeat.wav';
-  let hbCtx = null;          // lazy AudioContext (decode + playback)
-  let hbBuffer = null;       // decoded AudioBuffer, re-sourced per click
-  let hbPreloading = false;  // a preload pass is in flight (dedup)
-
-  function hbAudioCtx() {
-    if (!hbCtx) {
-      const Ctor = window.AudioContext || window.webkitAudioContext;
-      if (Ctor) hbCtx = new Ctor();
-    }
-    return hbCtx;
-  }
-
-  // Resolve the heartbeat's web URL: skin heartbeat.* (asset: URL) in priority
-  // order, else the bundled fallback. Returns { url } or null if it can't.
-  async function resolveHeartbeatUrl() {
-    const convert = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.convertFileSrc;
-    try {
-      const skin = state.get('selectedSkin');
-      if (skin && convert) {
-        const sp = await api.getSkinPath(skin);
-        if (sp && sp.success && sp.data) {
-          const dir = sp.data.replace(/\\/g, '/').replace(/\/$/, '');
-          for (const ext of HEARTBEAT_EXTS) {
-            const abs = dir + '/heartbeat' + ext;
-            const r = await tauriAPI.fileExists(abs);
-            if (r && r.success && r.data) return { url: convert(abs) };
-          }
-        }
-      }
-    } catch (_) { /* fall through to bundled */ }
-    return { url: FALLBACK_HEARTBEAT };
-  }
-
-  // Fetch + decode the heartbeat once so later clicks are latency-free. Safe to
-  // call repeatedly; an in-flight pass is deduped and a finished buffer is kept.
-  // No skin-change invalidation: the dialog is modal, so the skin can't change
-  // between opens of the same dialog session.
-  async function preloadHeartbeat() {
-    if (hbBuffer || hbPreloading) return;
-    hbPreloading = true;
-    try {
-      const ctx = hbAudioCtx();
-      if (!ctx) return;
-      const { url } = await resolveHeartbeatUrl();
-      if (!url) return;
-      const raw = await fetch(url).arrayBuffer();
-      hbBuffer = await ctx.decodeAudioData(raw);
-    } catch (_) { hbBuffer = null; }
-    finally { hbPreloading = false; }
-  }
-
-  // Play a one-shot <audio> (fallback when no decoded buffer is ready).
-  function playHeartbeatEl(url) {
-    if (!url) return;
-    const a = new Audio();
-    a.preload = 'auto';
-    a.src = url;
-    a.addEventListener('ended', () => { a.src = ''; });
-    a.addEventListener('error', () => { a.src = ''; });
-    try { const p = a.play(); if (p && p.catch) p.catch(() => { a.src = ''; }); }
-    catch (_) { a.src = ''; }
-  }
-
-  async function playHeartbeat() {
-    // Fast path: decoded buffer ready → mint a fresh source (overlaps freely).
-    const ctx = hbAudioCtx();
-    if (hbBuffer && ctx) {
-      try {
-        if (ctx.state === 'suspended') await ctx.resume();
-        const src = ctx.createBufferSource();
-        src.buffer = hbBuffer;
-        src.connect(AudioMgr.masterGain(ctx) || ctx.destination);
-        src.start();
-        return;
-      } catch (_) { /* fall through to element playback */ }
-    }
-    // Buffer not ready yet → resolve URL + play via <audio> (one-shot).
-    const resolved = await resolveHeartbeatUrl();
-    playHeartbeatEl(resolved && resolved.url);
-    // Kick off preload in the background so subsequent clicks hit the fast path.
-    preloadHeartbeat();
-  }
+  // ── Heartbeat ──
+  // Clicking the logo plays the skin's heartbeat.* (wav > mp3 > ogg), else the
+  // bundled fallback. The 'heartbeat' entry in sfx.js carries both sources
+  // (skin preferred, file fallback), so a plain Sfx.play('heartbeat') is enough.
 
   // ── MenuGlow color (for the logo ripple) ──
   // The ripple border uses the skin's [Colours] MenuGlow (osu! menu glow color)
@@ -160,6 +67,7 @@
 
   function open() {
     if (!overlay || !overlay.hidden) return;
+    if (window.Sfx) Sfx.play('modal-open');
     overlay.hidden = false;
     overlay.classList.remove('info-overlay--closing');
     spawnParticles();
@@ -167,11 +75,14 @@
     reflectUpdateStatus();
     // Warm the MenuGlow cache so the first logo click's ripple is synchronous.
     menuGlowColor();
-    // Preload + decode the heartbeat so the first click plays with no latency.
-    preloadHeartbeat();
+    // Preload + decode the heartbeat (skin source, else bundled fallback) so
+    // the first click plays with no latency. Skin probe failure is a silent
+    // no-op (the entry falls back to its bundled file).
+    if (window.Sfx) Sfx.preload('heartbeat');
   }
   function close() {
     if (!overlay || overlay.hidden) return;
+    if (window.Sfx) Sfx.play('modal-close');
     overlay.classList.add('info-overlay--closing');
     setTimeout(() => {
       overlay.hidden = true;
@@ -232,9 +143,9 @@
       }
     });
     logoWrap.addEventListener('click', () => {
-      // Play the current skin's heartbeat (osu! menu heartbeat.* convention).
-      // Resolves wav > mp3 > ogg; falls back to the bundled heartbeat if absent.
-      playHeartbeat();
+      // Play the skin's heartbeat.* (wav > mp3 > ogg), else the bundled
+      // fallback — the 'heartbeat' entry resolves both.
+      if (window.Sfx) Sfx.play('heartbeat');
       logoEl.style.transform = '';
       logoEl.classList.remove('is-bouncing');
       void logoEl.offsetWidth;
