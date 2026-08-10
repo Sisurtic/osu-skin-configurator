@@ -34,6 +34,7 @@
     'group-close':    { file: 'dropdown-close.wav',         throttle: 0 },
     'modal-open':     { file: 'metadata-wedge-pop-in.wav',  throttle: 0 },
     'modal-close':    { file: 'metadata-wedge-pop-out.wav', throttle: 0 },
+    'tab':            { file: 'tabselect-select.wav',       throttle: 0 },
     'notify-success': { file: 'notification-done.wav',      throttle: 0 },
     'notify-error':   { file: 'notification-error.wav',     throttle: 0 },
     // ── skin-preferred (skin source first, else bundled fallback) ──

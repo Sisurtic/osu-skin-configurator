@@ -40,6 +40,11 @@
     const interactiveSel = A.interactiveSelector || 'input, select, button, label, .toggle';
     const selectedClass = A.selectedClass || 'row--selected';
     const draggingClass = A.draggingClass || 'row--dragging';
+    // tint's model: empty set = "only the anchor is selected" (anchor always
+    // drives the preview), so an empty set must still light the anchor row.
+    // Every other editor: empty set = nothing selected, so Ctrl-clicking the
+    // last selected row to drop it should actually clear the highlight.
+    const emptyAnchors = !!A.emptySetHighlightsAnchor;
 
     let selectedIndices = new Set();
     let anchorIndex = -1;
@@ -88,13 +93,14 @@
         let sel;
         if (members.length === 0) {
           sel = false;
-        } else if (selectedIndices.size === 0) {
-          // Empty-set rule (tint preview): highlight only the anchor row.
-          // Prefer the last-clicked row by identity: a group header and the
-          // group's first member share the same anchor index, so an anchor-only
-          // match would highlight BOTH (Ctrl-clicking either to deselect → the
-          // other wrongly lights up). Falling back to the anchor match keeps the
-          // pre-bind / programmatic-set case working.
+        } else if (selectedIndices.size === 0 && emptyAnchors) {
+          // Empty-set rule (tint preview only): highlight the anchor row so the
+          // previewed row reads as selected. Prefer the last-clicked row by
+          // identity: a group header and the group's first member share the same
+          // anchor index, so an anchor-only match would highlight BOTH
+          // (Ctrl-clicking either to deselect → the other wrongly lights up).
+          // Falling back to the anchor match keeps pre-bind / programmatic-set
+          // working. Other editors skip this — empty set = nothing selected.
           sel = lastClickedRow ? (row === lastClickedRow) : (A.rowAnchor(row) === anchorIndex);
         } else {
           sel = members.every(m => selectedIndices.has(m));
@@ -147,6 +153,11 @@
         const members = A.rowMembers(row);
         if (members.length === 0) return;
         const anchor = A.rowAnchor(row);
+        // Snapshot the selection size BEFORE the op so the sound reflects the
+        // NET change (check-on if it grew, check-off if it shrank), not a guess
+        // about the clicked row's end state — which mis-fires when an editor
+        // forces a selection to survive (e.g. can't drop below one).
+        const sizeBefore = selectedIndices.size;
 
         if (e.shiftKey && anchorIndex !== -1) {
           // Range select between the anchor and this row.
@@ -213,6 +224,15 @@
           members.forEach(m => selectedIndices.add(m));
           anchorIndex = anchor;
           lastClickedRow = row;
+        }
+        // Selection sound: base it on the NET size change so it tracks what
+        // actually happened, not a guess. check-on when selection grew, check-off
+        // when it shrank (Ctrl-click a selected row to drop it), nothing when the
+        // size held (range adjustment, or an editor that kept a minimum selected).
+        if (window.Sfx) {
+          const delta = selectedIndices.size - sizeBefore;
+          if (delta > 0) Sfx.play('check-on');
+          else if (delta < 0) Sfx.play('check-off');
         }
         highlightAll();
         fireChange();

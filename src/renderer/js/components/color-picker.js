@@ -731,7 +731,7 @@
 
     // Mode tags: click one to switch mode (RGB / HSB / Lab / HEX).
     function setActiveMode(m) {
-      if (m !== mode && window.Sfx) Sfx.play('dropdown-select');
+      if (m !== mode && window.Sfx) Sfx.play('tab');
       mode = m;
       activeChannel = 0;
       // Re-derive HSV/Lab caches from current so the new mode's sliders reflect

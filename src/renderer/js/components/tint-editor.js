@@ -145,6 +145,10 @@
       opSel = OpTable.create({
         container,
         rowSelector: '.tint-row',
+        // tint's model: empty set = "only the anchor is selected" (the anchor
+        // always drives the preview), so an empty set must still light the
+        // anchor row. Other editors leave this off (empty = nothing selected).
+        emptySetHighlightsAnchor: true,
         // NOTE: do NOT include `.file-thumb` (the whole container) — only the
         // icon/img are "interactive" (click-to-change-source). Including the
         // container blocks row selection when clicking the filename/whitespace,
@@ -1987,7 +1991,21 @@
     // Expand/collapse: double-click the header row (excluding interactive
     // controls) toggles expansion WITHOUT re-rendering (preserves the header's
     // temporary edited value). Ignores modifier-key clicks so a quick select-then-
-    // shift-select isn't misread as a double-click.
+    // shift-select isn't misread as a double-click. Right-click anywhere on the
+    // header also toggles (one-step, no double-click).
+    const toggleTintGroup = (tr) => {
+      const gid = tr.dataset.gid;
+      if (!gid) return;
+      if (expandedSeqGroups.has(gid)) expandedSeqGroups.delete(gid);
+      else expandedSeqGroups.add(gid);
+      // data-group-parent is the group's gid (instance), so only THIS
+      // group's member rows toggle — never a same-name sibling's.
+      const subRows = container.querySelectorAll(`.tint-row[data-group-parent="${CSS.escape(gid)}"]`);
+      const expand = expandedSeqGroups.has(gid);
+      if (window.Sfx) Sfx.play(expand ? 'group-open' : 'group-close');
+      for (const sr of subRows) sr.style.display = expand ? '' : 'none';
+      tr.classList.toggle('tint-seq-group--expanded', expand);
+    };
     container.querySelectorAll('.tint-seq-group').forEach(tr => {
       let last = 0;
       tr.addEventListener('click', (e) => {
@@ -1995,19 +2013,14 @@
         if (e.target.closest('.tint-dest, .tint-seq-fill-btn, .tint-seq-exact-toggle, .toggle, .toggle__slider')) return;
         const now = Date.now();
         if (now - last < 250) {
-          const gid = tr.dataset.gid;
-          if (gid) {
-            if (expandedSeqGroups.has(gid)) expandedSeqGroups.delete(gid);
-            else expandedSeqGroups.add(gid);
-            // data-group-parent is the group's gid (instance), so only THIS
-            // group's member rows toggle — never a same-name sibling's.
-            const subRows = container.querySelectorAll(`.tint-row[data-group-parent="${CSS.escape(gid)}"]`);
-            const expand = expandedSeqGroups.has(gid);
-            for (const sr of subRows) sr.style.display = expand ? '' : 'none';
-            tr.classList.toggle('tint-seq-group--expanded', expand);
-          }
+          toggleTintGroup(tr);
           last = 0;
         } else { last = now; }
+      });
+      tr.addEventListener('contextmenu', (e) => {
+        if (e.target.closest('.tint-dest, .tint-seq-fill-btn, .tint-seq-exact-toggle, .toggle, .toggle__slider')) return;
+        e.preventDefault();
+        toggleTintGroup(tr);
       });
     });
 

@@ -820,6 +820,13 @@
         if (now - last < 250) { toggleGroupExpansion(row); last = 0; }
         else { last = now; }
       });
+      // Right-click anywhere on the row (except interactive controls) toggles
+      // too — one-step, no double-click. Suppresses the native context menu.
+      row.addEventListener('contextmenu', (e) => {
+        if (e.target.closest('button, input, select, .ini-group-toggle')) return;
+        e.preventDefault();
+        toggleGroupExpansion(row);
+      });
       // Single-click the group tag to toggle (without selecting/interfering).
       const tag = row.querySelector('.ini-group-toggle');
       if (tag) {

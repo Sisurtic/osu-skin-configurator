@@ -312,7 +312,7 @@
       // Plain groups can only use the basic tab.
       if (tabsEl.classList.contains('tabs--disabled') && tab.dataset.tab !== 'basic') return;
       // All three trigger paths (click, wheel, keyboard) funnel through here.
-      if (window.Sfx) Sfx.play('tick');
+      if (window.Sfx) Sfx.play('tab');
       // Switching tabs invalidates any open color picker (it belongs to the
       // previous tab's editor).
       if (window.ColorPicker) window.ColorPicker.closeAll();

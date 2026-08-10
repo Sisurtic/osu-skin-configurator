@@ -92,6 +92,14 @@
   padding: 4px 10px;
   font-size: 12px;
 }
+/* Icon-only buttons: the .icon's vertical-align:-0.22em is tuned for icon+text
+   baseline alignment, but in a button with NO text it biases the glyph off the
+   geometric center (and scale(0.97) on :active then makes the offset read as
+   the icon "jumping"). Drop it so flexbox's align/justify-center centers the
+   glyph truly. Matches .icon:only-child to leave icon+text buttons untouched. */
+.btn .icon:only-child {
+  vertical-align: baseline;
+}
 
 /* ── Form Elements ── */
 .form-group {

@@ -2041,6 +2041,7 @@
       const editorFor = (id, name) => id && document.getElementById(id) === activeTabEl ? window[name] : null;
       const ed = editorFor('tab-ini', 'IniEditor') || editorFor('tab-files', 'FileCopyEditor') || editorFor('tab-tint', 'TintEditor') || editorFor('tab-layer', 'LayerEditor');
       if (ed && typeof ed.hasSelection === 'function' && ed.hasSelection()) {
+        if (window.Sfx) Sfx.play('check-off');
         if (typeof ed.clearSelection === 'function') ed.clearSelection();
         return;
       }

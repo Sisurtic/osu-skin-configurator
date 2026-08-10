@@ -813,6 +813,24 @@
     // Ignore modifier-key clicks (Shift/Ctrl range/toggle selection) so a quick
     // select-then-shift-select on a header isn't misread as a double-click,
     // which would rerender the table and invalidate the selection anchor.
+    // Right-click anywhere on the header also toggles (one-step, no double-click).
+    const toggleSeqGroup = (tr) => {
+      // Toggle expansion WITHOUT re-rendering (mirrors ini-editor): flip the
+      // sub-rows' display + the header's --expanded class. No rerender means
+      // the header's temporary value (edited while folded) is preserved,
+      // instead of being reset to the first member's value on rebuild.
+      const gid = tr.dataset.gid;
+      if (!gid) return;
+      if (expandedSeqGroups.has(gid)) expandedSeqGroups.delete(gid);
+      else expandedSeqGroups.add(gid);
+      // data-group-parent is the group's gid (instance), so only THIS
+      // group's member rows toggle — never a same-name sibling's.
+      const subRows = container.querySelectorAll(`.file-op-row[data-group-parent="${CSS.escape(gid)}"]`);
+      const expand = expandedSeqGroups.has(gid);
+      if (window.Sfx) Sfx.play(expand ? 'group-open' : 'group-close');
+      for (const sr of subRows) sr.style.display = expand ? '' : 'none';
+      tr.classList.toggle('file-seq-group--expanded', expand);
+    };
     container.querySelectorAll('.file-seq-group').forEach(tr => {
       let last = 0;
       tr.addEventListener('click', (e) => {
@@ -820,24 +838,14 @@
         if (e.target.closest('.copy-dest-input, .file-seq-fill-btn, .file-seq-exact-toggle, .toggle, .toggle__slider')) return;
         const now = Date.now();
         if (now - last < 250) {
-          // Toggle expansion WITHOUT re-rendering (mirrors ini-editor): flip the
-          // sub-rows' display + the header's --expanded class. No rerender means
-          // the header's temporary value (edited while folded) is preserved,
-          // instead of being reset to the first member's value on rebuild.
-          const gid = tr.dataset.gid;
-          if (gid) {
-            if (expandedSeqGroups.has(gid)) expandedSeqGroups.delete(gid);
-            else expandedSeqGroups.add(gid);
-            // data-group-parent is the group's gid (instance), so only THIS
-            // group's member rows toggle — never a same-name sibling's.
-            const subRows = container.querySelectorAll(`.file-op-row[data-group-parent="${CSS.escape(gid)}"]`);
-            const expand = expandedSeqGroups.has(gid);
-            if (window.Sfx) Sfx.play(expand ? 'group-open' : 'group-close');
-            for (const sr of subRows) sr.style.display = expand ? '' : 'none';
-            tr.classList.toggle('file-seq-group--expanded', expand);
-          }
+          toggleSeqGroup(tr);
           last = 0;
         } else { last = now; }
+      });
+      tr.addEventListener('contextmenu', (e) => {
+        if (e.target.closest('.copy-dest-input, .file-seq-fill-btn, .file-seq-exact-toggle, .toggle, .toggle__slider')) return;
+        e.preventDefault();
+        toggleSeqGroup(tr);
       });
     });
 

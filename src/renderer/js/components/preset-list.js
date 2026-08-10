@@ -198,6 +198,16 @@
     // preset rows). The collapse-icon has its own handler with stopPropagation,
     // so clicking the arrow toggles collapse without selecting.
     listEl.querySelectorAll('.preset-tree__group-header').forEach(header => {
+      // Right-click anywhere on the header row also toggles collapse (Shift =
+      // recursive, mirroring the left-click-arrow handler above). Suppresses the
+      // native context menu; cursor is left untouched.
+      header.addEventListener('contextmenu', (e) => {
+        const groupId = parseInt(header.dataset.groupId, 10);
+        if (Number.isNaN(groupId)) return;
+        e.preventDefault();
+        if (e.shiftKey) toggleGroupCollapseRecursive(groupId);
+        else toggleGroupCollapse(groupId);
+      });
       header.addEventListener('click', async (e) => {
         const groupId = parseInt(header.dataset.groupId, 10);
         // Dirty guard: entering ANY new selection may discard unsaved edits.
