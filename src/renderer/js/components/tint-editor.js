@@ -145,10 +145,6 @@
       opSel = OpTable.create({
         container,
         rowSelector: '.tint-row',
-        // tint's model: empty set = "only the anchor is selected" (the anchor
-        // always drives the preview), so an empty set must still light the
-        // anchor row. Other editors leave this off (empty = nothing selected).
-        emptySetHighlightsAnchor: true,
         // NOTE: do NOT include `.file-thumb` (the whole container) — only the
         // icon/img are "interactive" (click-to-change-source). Including the
         // container blocks row selection when clicking the filename/whitespace,
@@ -274,11 +270,12 @@
     const src = t.source || '';
     const hidden = groupGid && !expandedSeqGroups.has(groupGid) ? ' style="display:none"' : '';
     const parentAttr = groupGid ? ` data-group-parent="${escapeHtml(groupGid)}"` : '';
-    // Initial paint: match OpTable's highlight rule (in-set, or anchor when empty).
-    // OpTable.highlightAll() reconciles this after rows are bound.
+    // Initial paint: match OpTable's highlight rule (in-set only). OpTable.
+    // highlightAll() reconciles this after rows are bound. An empty selection
+    // lights nothing — the preview follows and closes on empty (Ctrl-clicking
+    // the last row to drop it clears the highlight, matching file/layer).
     const set = opSel ? opSel.getSelected() : new Set();
-    const anchor = opSel ? opSel.getAnchor() : 0;
-    const isSel = set.has(idx) || (set.size === 0 && idx === anchor);
+    const isSel = set.has(idx);
     const selCls = isSel ? ' row--selected' : '';
     // Exact toggle only applies to @2x sources (fallback to the non-HD variant
     // when the @2x file is missing and Exact is off) — mirrors file-copy.

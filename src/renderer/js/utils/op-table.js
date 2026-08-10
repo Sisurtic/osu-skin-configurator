@@ -40,11 +40,6 @@
     const interactiveSel = A.interactiveSelector || 'input, select, button, label, .toggle';
     const selectedClass = A.selectedClass || 'row--selected';
     const draggingClass = A.draggingClass || 'row--dragging';
-    // tint's model: empty set = "only the anchor is selected" (anchor always
-    // drives the preview), so an empty set must still light the anchor row.
-    // Every other editor: empty set = nothing selected, so Ctrl-clicking the
-    // last selected row to drop it should actually clear the highlight.
-    const emptyAnchors = !!A.emptySetHighlightsAnchor;
 
     let selectedIndices = new Set();
     let anchorIndex = -1;
@@ -93,16 +88,10 @@
         let sel;
         if (members.length === 0) {
           sel = false;
-        } else if (selectedIndices.size === 0 && emptyAnchors) {
-          // Empty-set rule (tint preview only): highlight the anchor row so the
-          // previewed row reads as selected. Prefer the last-clicked row by
-          // identity: a group header and the group's first member share the same
-          // anchor index, so an anchor-only match would highlight BOTH
-          // (Ctrl-clicking either to deselect → the other wrongly lights up).
-          // Falling back to the anchor match keeps pre-bind / programmatic-set
-          // working. Other editors skip this — empty set = nothing selected.
-          sel = lastClickedRow ? (row === lastClickedRow) : (A.rowAnchor(row) === anchorIndex);
         } else {
+          // Empty selection (Ctrl-clicking the last row to drop it) lights
+          // nothing — members.every on an empty set is false. The preview in
+          // tint follows and closes on empty, so the highlight must clear too.
           sel = members.every(m => selectedIndices.has(m));
         }
         row.classList.toggle(selectedClass, sel);
