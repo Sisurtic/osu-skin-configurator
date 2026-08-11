@@ -1691,8 +1691,10 @@
   // Refresh the stage panel + row highlights. `recompute` controls whether the
   // (heavy) preview is rebuilt: the anchor drives the preview, so only an anchor
   // change needs it; a multi-select change re-renders stages (batch targets) +
-  // re-highlights but skips the preview rebuild.
-  function refreshDetailAndList(recompute) {
+  // re-highlights but skips the preview rebuild. `fade` (default true) gates the
+  // preview fade-in animation; stage toggles pass false so flipping tint/crop on
+  // or off updates the image instantly without a flash.
+  function refreshDetailAndList(recompute, fade) {
     // Rebuild the whole detail pane when the selection-presence flips (selected
     // → empty-hint or vice versa), since the two states are different DOM.
     const detail = container.querySelector('.tint-detail');
@@ -1712,7 +1714,7 @@
     // Highlight via OpTable (empty set → anchor only; non-empty → every member).
     if (opSel) opSel.highlightAll();
     bindStageHandlers();
-    if (recompute) recomputePreview(true);
+    if (recompute) recomputePreview(fade !== false);
   }
 
   function bindHandlers() {
@@ -2219,7 +2221,9 @@
             if (window.Sfx) Sfx.play('check-on');
           }
         }
-        refreshDetailAndList(true);
+        // Stage toggles flip the preview content (tint/crop on↔off) but should
+        // take effect instantly — pass fade=false to skip the fade-in flash.
+        refreshDetailAndList(true, false);
       });
     });
     // Tint color swatch.

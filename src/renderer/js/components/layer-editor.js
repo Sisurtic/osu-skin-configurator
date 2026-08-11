@@ -313,7 +313,7 @@
   }
 
   // ── Detail refresh ──
-  function refreshDetailAndList(recompute) {
+  function refreshDetailAndList(recompute, fade) {
     // Rebuild the whole detail pane when the selection-presence flips (selected
     // → empty-hint or vice versa), since the two states are different DOM.
     const detail = container.querySelector('.tint-detail');
@@ -332,7 +332,7 @@
     if (opSel) opSel.highlightAll();
     bindStageHandlers();
     loadThumbnails();
-    if (recompute) recomputePreview(true);
+    if (recompute) recomputePreview(fade !== false);
   }
 
   // ── Handlers ──
@@ -564,7 +564,10 @@
     const btnToggleTint = stages.querySelector('#btn-toggle-tint-view');
     if (btnToggleTint) btnToggleTint.addEventListener('click', toggleView);
     const subHead = stages.querySelector('.layer-sub-head');
-    if (subHead) subHead.addEventListener('click', toggleView);
+    if (subHead) subHead.addEventListener('click', () => {
+      if (window.Sfx) Sfx.play('btn-click');
+      toggleView();
+    });
 
     // Right-click a layer row toggles THAT layer's tint on/off (UI-only entry;
     // there is no inline toggle column). OFF drops the flag only — color/mode/
@@ -578,7 +581,8 @@
         if (!layer) return;
         patchLayer(k, { tintEnabled: !layer.tintEnabled });
         if (window.Sfx) Sfx.play(layer.tintEnabled ? 'check-off' : 'check-on');
-        refreshDetailAndList(true);
+        // Tint toggle should update the preview instantly (no fade flash).
+        refreshDetailAndList(true, false);
       });
     });
 
