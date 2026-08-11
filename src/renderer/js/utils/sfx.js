@@ -30,23 +30,23 @@
     'dropdown-open':  { file: 'menu-open.wav',              throttle: 0 },
     'dropdown-close': { file: 'menu-close.wav',             throttle: 0 },
     'dropdown-select':{ file: 'menu-open-select.wav',       throttle: 0 },
-    'group-open':     { file: 'dropdown-open.wav',          throttle: 0 },
-    'group-close':    { file: 'dropdown-close.wav',         throttle: 0 },
     'modal-open':     { file: 'metadata-wedge-pop-in.wav',  throttle: 0 },
     'modal-close':    { file: 'metadata-wedge-pop-out.wav', throttle: 0 },
-    'tab':            { file: 'tabselect-select.wav',       throttle: 0 },
     'notify-success': { file: 'notification-done.wav',      throttle: 0 },
     'notify-error':   { file: 'notification-error.wav',     throttle: 0 },
     'notify-default': { file: 'notification-default.wav',   throttle: 0 },
     // ── skin-preferred (skin source first, else bundled fallback) ──
-    'heartbeat':     { file: 'osu-logo-heartbeat.wav',      throttle: 0,    skin: 'heartbeat' },
-    'tick':          { file: 'notch-tick.wav',              throttle: 30,   skin: 'sliderbar' },
-    'check-on':      { file: 'check-on.wav',                throttle: 0,    skin: 'check-on' },
-    'check-off':     { file: 'check-off.wav',               throttle: 0,    skin: 'check-off' },
-    'btn-click':     { file: 'select-expand.wav',           throttle: 0,    skin: 'select-expand' },
-    'group-click':   { file: 'select-difficulty.wav',       throttle: 0,    skin: 'select-difficulty' },
-    'hover-btn':     { file: 'toolbar-hover.wav',           throttle: 30,   skin: 'pause-hover' },
-    'hover-list':    { file: 'default-hover.wav',           throttle: 30,   skin: 'menuclick'  }
+    'heartbeat':      { file: 'osu-logo-heartbeat.wav',     throttle: 0,    skin: 'heartbeat' },
+    'tick':           { file: 'notch-tick.wav',             throttle: 30,   skin: 'sliderbar' },
+    'tab':            { file: 'tabselect-select.wav',       throttle: 0,    skin: 'click-short-confirm' },
+    'check-on':       { file: 'check-on.wav',               throttle: 0,    skin: 'check-on' },
+    'check-off':      { file: 'check-off.wav',              throttle: 0,    skin: 'check-off' },
+    'group-open':     { file: 'dropdown-open.wav',          throttle: 0,    skin: 'check-on' },
+    'group-close':    { file: 'dropdown-close.wav',         throttle: 0,    skin: 'check-off' },
+    'btn-click':      { file: 'select-expand.wav',          throttle: 0,    skin: 'select-expand' },
+    'group-click':    { file: 'select-difficulty.wav',      throttle: 0,    skin: 'select-difficulty' },
+    'hover-btn':      { file: 'toolbar-hover.wav',          throttle: 30,   skin: 'pause-hover' },
+    'hover-list':     { file: 'default-hover.wav',          throttle: 30,   skin: 'menuclick'  }
   };
   const ASSET_DIR = 'assets/audio/';
 
