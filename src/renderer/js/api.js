@@ -47,6 +47,8 @@ const api = {
 
   // --- images / files ---
   getPreviewDataUrl: (imagePath) => window.tauriAPI.getPreviewDataUrl(imagePath),
+  // Display-thumbnail variant (downscaled); see tauri-api.js. NOT for getSourceImg.
+  getThumbnailDataUrl: (imagePath, maxW, maxH) => window.tauriAPI.getThumbnailDataUrl(imagePath, maxW, maxH),
 
   // --- shortcuts ---
   loadShortcuts: () => window.tauriAPI.loadShortcuts(),

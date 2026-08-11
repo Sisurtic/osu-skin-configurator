@@ -67,6 +67,11 @@
 
     // --- images ---
     getPreviewDataUrl: (imagePath) => call('image_get_preview', { imagePath }),
+    // Display-thumbnail variant: downscaled PNG dataURL (maxW/maxH long-edge
+    // caps, ratio preserved). Falls back to full-res for non-png/decode-fail/
+    // already-small. Use ONLY for display thumbnails — getSourceImg needs
+    // getPreviewDataUrl (original resolution).
+    getThumbnailDataUrl: (imagePath, maxW, maxH) => call('image_get_thumbnail', { imagePath, maxW, maxH }),
     // Cheap existence probe (single stat) for audio-preview gating.
     fileExists: (imagePath) => call('file_exists', { imagePath }),
 
