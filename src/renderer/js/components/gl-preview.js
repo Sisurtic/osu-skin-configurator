@@ -175,7 +175,7 @@
         if (sy >= u_srcSize.y) sy = u_srcSize.y - 1.0;
       }
       float sx = v_uv.x * u_srcSize.x;
-      vec2 srcUv = (vec2(sx, sy) + 0.5) / u_srcSize;
+      vec2 srcUv = vec2(sx, sy) / u_srcSize;
 
       // 2. tint
       vec4 base = texture2D(u_src, srcUv);
