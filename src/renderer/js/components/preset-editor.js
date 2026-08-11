@@ -83,7 +83,11 @@
         // darken are NOT part of layers.
         tintEnabled: !!l.tintEnabled,
         color: l.color || '255,255,255,255',
-        mode: l.mode || 'normal',
+        // 'normal' is a BLENDMODE (inter-layer), not a tint mode — it leaked into
+        // the tint field historically and the GL path silently fell back to
+        // multiply (index 0). Map it to 'replace' (the tint default) so legacy
+        // presets render as intended "Normal" tint instead of multiply.
+        mode: l.mode === 'normal' ? 'replace' : (l.mode || 'replace'),
         hueShift: +l.hueShift || 0,
         satShift: +l.satShift || 0,
         lightShift: +l.lightShift || 0,

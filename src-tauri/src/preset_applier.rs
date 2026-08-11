@@ -602,7 +602,12 @@ fn apply_layers(skin_path: &str, stack: &Value) -> Result<(), String> {
             let top = TintOp {
                 tint_enabled: true,
                 color: l.get("color").and_then(|v| v.as_str()).unwrap_or("255,255,255,255").to_string(),
-                mode: l.get("mode").and_then(|v| v.as_str()).unwrap_or("normal").to_string(),
+                // 'replace' is the tint-mode default (mirrors normalizeTint). Note
+                // 'normal' is a BLENDMODE, not a tint mode — legacy presets may carry
+                // it here; the backend's _-fallback happens to be replace-equivalent,
+                // but the GL PREVIEW misreads 'normal' as multiply, so we normalize
+                // on the frontend (preset-editor) to keep preview == apply.
+                mode: l.get("mode").and_then(|v| v.as_str()).unwrap_or("replace").to_string(),
                 crop_enabled: false,
                 crop_a: 0.0, crop_b: 0.0, crop_c: 32768.0, crop_d: 0.0,
                 crop_tile: false, crop_tile_dir: "down".to_string(),

@@ -1040,7 +1040,7 @@
       // Per-layer tint (Stage-1: solid-color blend or hue-shift). Mirrors tint's
       // Stage-1 fields; crop/darken are deliberately NOT included (layers don't
       // use them). Defaults match TintPipeline / normalizeTint.
-      tintEnabled: false, color: '255,255,255,255', mode: 'normal',
+      tintEnabled: false, color: '255,255,255,255', mode: 'replace',
       hueShift: 0, satShift: 0, lightShift: 0 };
   }
 
