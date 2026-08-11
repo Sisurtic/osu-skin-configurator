@@ -422,17 +422,38 @@ fn apply_tint(src: &str, dest: &str, op: &TintOp) -> Result<(), String> {
     }
 
     let (w, h) = rgba.dimensions();
-    let raw = rgba.as_raw();
-    // Encode PNG with the `image` crate (flate2 deflate, Fast compression).
-    // zune-png was faster but crashed (STATUS_STACK_BUFFER_OVERRUN) on very tall
-    // outputs under debug builds, so we use the stable encoder here.
-    let f = std::fs::File::create(dest).map_err(|e| e.to_string())?;
-    let enc = image::codecs::png::PngEncoder::new_with_quality(
-        f, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Adaptive);
+    write_image_by_ext(dest, &rgba, w, h)
+}
+
+// Write an RGBA buffer to `dest`, picking the encoder by the destination path's
+// extension. `.jpg`/`.jpeg` → JpegEncoder (quality 90); anything else → PNG
+// (flate2 deflate, Fast). Shared by apply_tint and apply_layers so the encoded
+// format always matches the filename extension (a `.jpg` path gets JPEG bytes).
+//
+// JPEG has no alpha channel: the alpha byte of each pixel is dropped (no
+// background compositing). osu!'s JPEG elements (menu-background.jpg, etc.) are
+// opaque, so this is lossless for the typical case; only a deliberately
+// transparent composite exported as JPEG would show artefacts.
+fn write_image_by_ext(dest: &str, rgba: &image::RgbaImage, w: u32, h: u32) -> Result<(), String> {
     use image::ImageEncoder;
-    let r = enc.write_image(raw, w, h, image::ExtendedColorType::Rgba8)
-        .map_err(|e| e.to_string());
-    r
+    let ext = Path::new(dest).extension()
+        .and_then(|e| e.to_str()).map(|e| e.to_lowercase())
+        .unwrap_or_default();
+    let raw = rgba.as_raw();
+    let f = std::fs::File::create(dest).map_err(|e| e.to_string())?;
+    if ext == "jpg" || ext == "jpeg" {
+        // JpegEncoder rejects Rgba8 (JPEG has no alpha) — strip to RGB first.
+        let rgb: Vec<u8> = raw.chunks_exact(4).flat_map(|px| &px[..3]).copied().collect();
+        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(f, 90);
+        enc.write_image(&rgb, w, h, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())
+    } else {
+        // PNG path (also the fallback for extensionless dest). zune-png was faster
+        // but crashed (STATUS_STACK_BUFFER_OVERRUN) on very tall outputs under
+        // debug builds, so we use the stable flate2 encoder.
+        let enc = image::codecs::png::PngEncoder::new_with_quality(
+            f, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Adaptive);
+        enc.write_image(raw, w, h, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())
+    }
 }
 
 // Stage 1 of the tint pipeline: a per-pixel solid-color blend OR a hue-shift
@@ -674,12 +695,7 @@ fn apply_layers(skin_path: &str, stack: &Value) -> Result<(), String> {
         if !parent.exists() { let _ = std::fs::create_dir_all(parent); }
     }
 
-    let raw = acc.as_raw();
-    let f = std::fs::File::create(&dest_path).map_err(|e| e.to_string())?;
-    let enc = image::codecs::png::PngEncoder::new_with_quality(
-        f, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Adaptive);
-    use image::ImageEncoder;
-    enc.write_image(raw, cw, ch, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())
+    write_image_by_ext(&dest_path, &acc, cw, ch)
 }
 
 // Blend base pixel B with source pixel S per PS `mode`, return blended RGB in 0..255.

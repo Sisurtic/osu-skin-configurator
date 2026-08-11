@@ -29,8 +29,9 @@ indexmap = { version = "2", features = ["serde"] }
 # statically compiles the SQLite C amalgamation so end users need no system lib.
 rusqlite = { version = "0.32", features = ["bundled"] }
 base64 = "0.22"
-# Image decode/encode for the tint (recolor) feature.
-image = { version = "0.25", default-features = false, features = ["png"] }
+# Image decode/encode for the tint (recolor) feature. PNG + JPEG (osu! uses
+# menu-background.jpg etc.); JPEG support pulls in zune-jpeg.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # Parallel pixel processing for large-image generation.
 rayon = "1"
 # Used only for the GitHub update check + installer download.
