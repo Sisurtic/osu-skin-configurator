@@ -209,10 +209,21 @@
           anchorIndex = anchor;
           lastClickedRow = row;
         } else {
-          selectedIndices.clear();
-          members.forEach(m => selectedIndices.add(m));
-          anchorIndex = anchor;
-          lastClickedRow = row;
+          // Click an already-fully-selected row with no modifier → deselect it
+          // (toggle off). Lets the user reach an empty selection without Ctrl.
+          // A not-fully-selected row, or a fully-selected one alongside OTHERS,
+          // still behaves as "select just this" (clear + add).
+          const allSel = members.length > 0 && members.every(m => selectedIndices.has(m));
+          if (allSel && selectedIndices.size === members.length) {
+            members.forEach(m => selectedIndices.delete(m));
+            anchorIndex = -1;
+            lastClickedRow = null;
+          } else {
+            selectedIndices.clear();
+            members.forEach(m => selectedIndices.add(m));
+            anchorIndex = anchor;
+            lastClickedRow = row;
+          }
         }
         // Selection sound: base it on the NET size change so it tracks what
         // actually happened, not a guess. check-on when selection grew, check-off
