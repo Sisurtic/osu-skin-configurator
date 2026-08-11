@@ -507,6 +507,15 @@ fn global_shortcuts_reload(app: AppHandle, skin_name: Option<String>) -> Value {
     wrap_ok(json!(true))
 }
 
+// Toggles whether global shortcuts are active. JS calls this on every use↔edit
+// mode switch: edit mode disables the per-preset hotkeys so the keys stay free
+// for editor input and in-app shortcuts.
+#[tauri::command]
+fn set_edit_mode(on: bool) -> Value {
+    global_shortcut::set_edit_mode(on);
+    wrap_ok(json!(true))
+}
+
 // ── app lifecycle ──
 
 #[tauri::command]
@@ -875,7 +884,7 @@ pub fn run() {
             image_get_preview, file_exists,
             shortcuts_load, shortcuts_save,
             prefs_get_mute_ini_warn, prefs_set_mute_ini_warn, prefs_get_locale, prefs_set_locale, prefs_get_user_colors, prefs_set_user_colors, prefs_get_volume, prefs_set_volume, prefs_get_audio_muted, prefs_set_audio_muted,
-            global_shortcuts_bind, global_shortcuts_unbind, global_shortcuts_bind_batch, global_shortcuts_reload,
+            global_shortcuts_bind, global_shortcuts_unbind, global_shortcuts_bind_batch, global_shortcuts_reload, set_edit_mode,
             app_get_open_file, app_get_version, check_latest_release, download_and_run_latest_release, cancel_update_download, locales_list, set_locale,
         ])
         .run(tauri::generate_context!())

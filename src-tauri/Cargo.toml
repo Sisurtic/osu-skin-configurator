@@ -50,7 +50,6 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_Shell",
 ] }
 winreg = "0.52"
-sysinfo = "0.32"
 
 [dev-dependencies]
 # Temp dirs for the SQLite round-trip / migration tests (never touches real Skins).

@@ -797,6 +797,9 @@
     // Context changed: dismiss any open color picker (it would otherwise linger
     // over an editor/view it no longer applies to).
     if (window.ColorPicker) window.ColorPicker.closeAll();
+    // Edit mode disables per-preset global hotkeys: while configuring the skin
+    // the keys are needed for editor input and in-app shortcuts.
+    api.setEditMode(mode === 'edit').catch(() => {});
     if (mode === 'edit') {
       // Clear use-mode state to avoid stale IDs after editing
       state.set('activePresets', {});

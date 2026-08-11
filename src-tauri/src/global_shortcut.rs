@@ -1,12 +1,13 @@
 // Per-preset global shortcuts. Wraps tauri-plugin-global-shortcut with the
 // app-specific layer: scan current skin's presets for meta.shortcut, register
-// each distinct accelerator once, and on trigger → check osu! focus → apply
-// matched presets → notify. Accelerator strings (produced by shortcuts.js's
-// keyToAccelerator, in the legacy "Ctrl+Alt+Shift+A" grammar) are converted to
-// Tauri grammar at registration time.
+// each distinct accelerator once, and on trigger → check osu!/self focus →
+// apply matched presets → notify. Accelerator strings (produced by
+// shortcuts.js's keyToAccelerator, in the legacy "Ctrl+Alt+Shift+A" grammar)
+// are converted to Tauri grammar at registration time.
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -22,6 +23,23 @@ pub struct State {
     /// accelerator (Tauri grammar) → targets (presets and/or groups) sharing it
     pub bindings: Mutex<HashMap<String, Vec<Target>>>,
     pub skin_path: Mutex<Option<String>>,
+}
+
+/// Whether the app is currently in edit mode. Global shortcuts are disabled in
+/// edit mode: while configuring the skin the keys are needed for the editor's
+/// own in-app shortcuts and text fields. Stored as a process-global AtomicBool
+/// so the on_trigger handler can read it without locking Tauri State twice.
+static EDIT_MODE: AtomicBool = AtomicBool::new(false);
+
+/// Set the edit-mode flag. Called from JS via the `set_edit_mode` IPC whenever
+/// the user switches between use/edit mode.
+pub fn set_edit_mode(on: bool) {
+    EDIT_MODE.store(on, Ordering::SeqCst);
+}
+
+/// Read the edit-mode flag. Called by on_trigger on every shortcut activation.
+pub fn is_edit_mode() -> bool {
+    EDIT_MODE.load(Ordering::SeqCst)
 }
 
 /// Convert a legacy-style accelerator ("Ctrl+Alt+Shift+A", "num1", "A",
@@ -139,7 +157,16 @@ pub fn reload(app: &AppHandle, skin_path: Option<String>) {
 }
 
 fn on_trigger(app: &AppHandle, acc: &str) {
-    if !crate::foreground::is_osu_focused() { return; }
+    // Fire only when osu! OR this app's own window is the foreground — silent
+    // no-op otherwise. (Keys are still OS-global-registered via RegisterHotKey,
+    // so other apps won't receive them; this just prevents accidental triggers
+    // while the user is elsewhere.) Also disabled in edit mode: while
+    // configuring the skin the keys are needed for editor input.
+    if is_edit_mode() { return; }
+    if !crate::foreground::is_osu_focused()
+        && !crate::foreground::is_self_focused(app) {
+        return;
+    }
     let state = app.state::<State>();
     let sp = state.skin_path.lock().unwrap().clone();
     let targets = state.bindings.lock().unwrap().get(acc).cloned().unwrap_or_default();

@@ -69,6 +69,7 @@ const api = {
   bindGlobalShortcutBatch: (skinName, presetIds, groupIds, accelerator) => window.tauriAPI.bindGlobalShortcutBatch(skinName, presetIds, groupIds, accelerator),
   unbindGlobalShortcut: (skinName, presetIds) => window.tauriAPI.unbindGlobalShortcut(skinName, presetIds),
   reloadGlobalShortcuts: (skinName) => window.tauriAPI.reloadGlobalShortcuts(skinName),
+  setEditMode: (on) => window.tauriAPI.setEditMode(on),
 
   // --- dialogs ---
   selectFile: (filters, defaultPath) => window.tauriAPI.selectFile(filters, defaultPath),
