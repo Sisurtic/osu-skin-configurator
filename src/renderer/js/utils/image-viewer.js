@@ -19,7 +19,7 @@ window.ImageViewer = (function () {
   function getSt(container) {
     let st = states.get(container);
     if (!st) {
-      st = { scale: null, ox: 0, oy: 0, mode: 'fit', dragging: null };
+      st = { scale: null, ox: 0, oy: 0, mode: 'fit', dragging: null, canvas: null, bound: false };
       states.set(container, st);
     }
     return st;
@@ -74,6 +74,9 @@ window.ImageViewer = (function () {
   function mount(container, sourceCanvas) {
     if (!container || !sourceCanvas) return;
     const st = getSt(container);
+    // The current source canvas lives on `st` (NOT captured by any listener
+    // closure) so swapping it on re-mount frees the previous canvas for GC.
+    st.canvas = sourceCanvas;
 
     container.innerHTML = '';
     container.style.position = 'relative';
@@ -88,14 +91,25 @@ window.ImageViewer = (function () {
 
     if (st.mode === 'fit' || st.scale == null) st.scale = null;
     const doFit = () => {
-      if (st.mode === 'fit' || st.scale == null) st.scale = fitScale(sourceCanvas, container);
-      clampPan(container, sourceCanvas, st.scale, st);
-      apply(container, sourceCanvas, st);
+      if (st.mode === 'fit' || st.scale == null) st.scale = fitScale(st.canvas, container);
+      clampPan(container, st.canvas, st.scale, st);
+      apply(container, st.canvas, st);
     };
     doFit();
     requestAnimationFrame(doFit);
 
+    // Bind interaction listeners ONCE per container (idempotent via st.bound).
+    // Re-mounting the same container (e.g. layer-editor rebuilds the preview on
+    // every change) must NOT stack another set of window listeners + another
+    // ResizeObserver — that accumulated closures holding the previous canvas,
+    // pinning it in memory. All handlers read the live canvas from `st.canvas`
+    // instead of a captured variable, so they stay valid across re-mounts.
+    if (st.bound) return;
+    st.bound = true;
+
     const onWheel = (e) => {
+      const canvas = st.canvas;
+      if (!canvas) return;
       e.preventDefault();
       const shift = e.shiftKey ? 10 : 1;
       if (e.altKey) {
@@ -103,14 +117,14 @@ window.ImageViewer = (function () {
         const px = e.clientX - rect.left - rect.width / 2;
         const py = e.clientY - rect.top - rect.height / 2;
         const oldScale = st.scale;
-        const halfW = sourceCanvas.width * oldScale / 2;
-        const halfH = sourceCanvas.height * oldScale / 2;
+        const halfW = canvas.width * oldScale / 2;
+        const halfH = canvas.height * oldScale / 2;
         const imgX = (px - st.ox + halfW) / oldScale;
         const imgY = (py - st.oy + halfH) / oldScale;
         const factor = Math.exp(-e.deltaY * 0.0015 * shift);
         const ns = Math.max(0.02, Math.min(64, oldScale * factor));
-        const newHalfW = sourceCanvas.width * ns / 2;
-        const newHalfH = sourceCanvas.height * ns / 2;
+        const newHalfW = canvas.width * ns / 2;
+        const newHalfH = canvas.height * ns / 2;
         st.ox = px + newHalfW - imgX * ns;
         st.oy = py + newHalfH - imgY * ns;
         st.scale = ns;
@@ -123,18 +137,20 @@ window.ImageViewer = (function () {
         const step = 40 * shift;
         if (e.ctrlKey || e.metaKey) st.ox -= (e.deltaY > 0 ? step : -step);
         else st.oy -= (e.deltaY > 0 ? step : -step);
-        clampPan(container, sourceCanvas, st.scale, st);
+        clampPan(container, canvas, st.scale, st);
       }
-      apply(container, sourceCanvas, st);
+      apply(container, canvas, st);
     };
     container.addEventListener('wheel', onWheel, { passive: false });
 
     const onDblClick = () => {
+      const canvas = st.canvas;
+      if (!canvas) return;
       if (st.mode === 'fit') { st.mode = 'actual'; st.scale = 1; }
-      else { st.mode = 'fit'; st.scale = fitScale(sourceCanvas, container); }
+      else { st.mode = 'fit'; st.scale = fitScale(canvas, container); }
       st.ox = 0; st.oy = 0;
-      clampPan(container, sourceCanvas, st.scale, st);
-      apply(container, sourceCanvas, st);
+      clampPan(container, canvas, st.scale, st);
+      apply(container, canvas, st);
     };
     container.addEventListener('dblclick', onDblClick);
 
@@ -144,15 +160,16 @@ window.ImageViewer = (function () {
       e.preventDefault();
     };
     const onMove = (e) => {
-      if (!st.dragging) return;
+      const canvas = st.canvas;
+      if (!st.dragging || !canvas) return;
       if (!st.dragging.moved) {
         if (Math.abs(e.clientX - st.dragging.x) < 3 && Math.abs(e.clientY - st.dragging.y) < 3) return;
         st.dragging.moved = true;
       }
       st.ox = st.dragging.ox + (e.clientX - st.dragging.x);
       st.oy = st.dragging.oy + (e.clientY - st.dragging.y);
-      clampPan(container, sourceCanvas, st.scale, st);
-      apply(container, sourceCanvas, st);
+      clampPan(container, canvas, st.scale, st);
+      apply(container, canvas, st);
     };
     const onUp = () => {
       if (!st.dragging) return;
@@ -168,9 +185,11 @@ window.ImageViewer = (function () {
     // held scale + ox/oy are kept — apply() re-anchors to the pane center, so
     // the board stays where it was RELATIVE to the center instead of drifting.
     const onResize = () => {
-      if (st.mode === 'fit' || st.scale == null) st.scale = fitScale(sourceCanvas, container);
-      clampPan(container, sourceCanvas, st.scale, st);
-      apply(container, sourceCanvas, st);
+      const canvas = st.canvas;
+      if (!canvas) return;
+      if (st.mode === 'fit' || st.scale == null) st.scale = fitScale(canvas, container);
+      clampPan(container, canvas, st.scale, st);
+      apply(container, canvas, st);
     };
     if (typeof ResizeObserver !== 'undefined') {
       const ro = new ResizeObserver(onResize);

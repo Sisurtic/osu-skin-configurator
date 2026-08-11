@@ -20,7 +20,7 @@
 // per-stack-specific). Selection contract (init/render/getSelectedActions/selectAdded/...)
 // mirrors TintEditor.
 (function () {
-  const { MODE_GROUPS, colorToCss, hueShiftPreviewCss, tintCanvas } = window.TintPipeline;
+  const { MODE_GROUPS, colorToCss, hueShiftPreviewCss, tintCanvas, buildTintedSource } = window.TintPipeline;
   let getLayers, setLayers, skinName, presetId, skinPath;
   let container;
   let opSel = null;          // outer OpTable: layer-stack operation list
@@ -39,6 +39,23 @@
   const IMG_EXTS = new Set(['.png']);
   const thumbCache = new Map();      // src path → dataURL (list thumbnails)
   const sourceImgCache = new Map();  // src path → HTMLImageElement (preview)
+  // Cached tinted (Stage-1) canvas per layer, keyed by a signature of every
+  // field that affects the tint OUTPUT (source + natural dims + color + mode +
+  // hue/sat/light). Dragging one layer's color changes only that layer's key,
+  // so the OTHER tinted layers hit this cache instead of re-running the
+  // per-pixel tintCanvas loop every frame. Cleared together with the other
+  // caches on invalidateCache (skin switch / apply).
+  const layerTintCache = new Map();
+  // Per-layer WebGL hosts for GPU tinting (buildTintedSource). Keyed by the
+  // layer's index `k` within its stack — stable across patchLayer (which only
+  // mutates a layer's FIELDS, not its position), so the GL texture survives a
+  // color drag and only the color uniform is re-uploaded per frame (O(1) on the
+  // GPU) instead of re-running the per-pixel JS tintCanvas loop. The pool is
+  // capped: browsers limit live WebGL contexts (~16), so beyond MAX_GL_LAYERS
+  // tinted layers we fall back to canvas2D tintCanvas for the overflow.
+  const MAX_GL_LAYERS = 8;
+  const layerGLHosts = [];   // index k → host object (_tintGL entry cached on it)
+  const layerCurSig = [];    // index k → current cache signature (for eviction)
   const FADE = 'layer-preview--fade';
 
   function isImagePath(p) { return IMG_EXTS.has((p.match(/\.[^.]+$/) || [''])[0].toLowerCase()); }
@@ -861,7 +878,16 @@
   }
 
   // ── Composite preview (canvas2D) ──
+  let lastCompositeStack = null;   // detects stack switch → reset per-index GL/sig pools
   function compositeCanvas(canvas, stack, imgs) {
+    // A different stack invalidates the per-index pools: the kth host/sig now
+    // refers to an unrelated layer. GL hosts are keyed by srcKey inside
+    // getTintedSourceGL so they self-rebuild safely, but the sig map must be
+    // wiped so a stale entry can't evict the new stack's freshly-cached canvas.
+    if (lastCompositeStack !== stack) {
+      lastCompositeStack = stack;
+      layerCurSig.length = 0;
+    }
     // Determine canvas size.
     const sizes = imgs.map(im => im ? [im.naturalWidth, im.naturalHeight] : [0, 0]);
     let cw, ch;
@@ -896,12 +922,41 @@
       // then composite THAT. Untinted layers take the zero-cost direct path. The
       // tint is applied to the layer's own pixels BEFORE the inter-layer blend
       // (blendMode) — the two operate on different stages and never conflict.
+      // The tinted canvas is cached by a signature of all tint-affecting fields
+      // so a color drag on ONE layer doesn't re-tint the OTHER layers every frame.
+      // On a cache MISS we prefer the GPU path (buildTintedSource): for a large
+      // single layer being color-dragged, the signature changes every frame, so
+      // this miss path runs per frame — GL re-renders in ~uniform-update cost
+      // while canvas2D tintCanvas would loop every pixel (~16ms+ at 1MP, ~60ms @2x).
       let src = im;
       if (l.tintEnabled) {
-        let raw = document.createElement('canvas');
-        raw.width = im.naturalWidth; raw.height = im.naturalHeight;
-        raw.getContext('2d').drawImage(im, 0, 0);
-        src = tintCanvas(raw, l.color, l.mode || 'normal', l);
+        const sig = (l.source || '') + '|' + (im.naturalWidth + 'x' + im.naturalHeight) + '|'
+          + (l.color || '') + '|' + (l.mode || 'normal') + '|'
+          + (+l.hueShift || 0) + '|' + (+l.satShift || 0) + '|' + (+l.lightShift || 0);
+        let cached = layerTintCache.get(sig);
+        if (!cached) {
+          // Evict THIS layer's previous signature from the cache so a live color
+          // drag (whose sig changes every frame) can't accumulate hundreds of
+          // stale canvases. Tracked by index k (stable across patchLayer).
+          const prevSig = layerCurSig[k];
+          if (prevSig && prevSig !== sig) layerTintCache.delete(prevSig);
+          layerCurSig[k] = sig;
+          // GPU path first (capped pool — overflow layers fall back to canvas2D).
+          if (k < MAX_GL_LAYERS) {
+            if (!layerGLHosts[k]) layerGLHosts[k] = {};
+            cached = buildTintedSource(im, l, layerGLHosts[k]);
+          }
+          // buildTintedSource returns null when WebGL is unavailable; fall back
+          // to the JS per-pixel loop so the preview still works on sw-renderers.
+          if (!cached) {
+            cached = document.createElement('canvas');
+            cached.width = im.naturalWidth; cached.height = im.naturalHeight;
+            cached.getContext('2d').drawImage(im, 0, 0);
+            cached = tintCanvas(cached, l.color, l.mode || 'normal', l);
+          }
+          layerTintCache.set(sig, cached);
+        }
+        src = cached;
       }
       ctx.globalAlpha = Math.max(0, Math.min(1, (+l.opacity || 100) / 100));
       ctx.globalCompositeOperation = blendToComposite(l.blendMode || 'normal');
@@ -1048,6 +1103,18 @@
       if (layerSel) layerSel.clearSelection();
       if (opSel) opSel.clearSelection();
     },
-    invalidateCache: () => { thumbCache.clear(); sourceImgCache.clear(); },
+    invalidateCache: () => {
+      thumbCache.clear();
+      sourceImgCache.clear();
+      layerTintCache.clear();
+      // Release every layer's GPU tint renderer (texture + program + buffers)
+      // before dropping the host refs, then reset the per-index tracking.
+      for (const host of layerGLHosts) {
+        const entry = host && host._tintGL;
+        if (entry && entry.renderer) { try { entry.renderer.destroy(); } catch (_) {} }
+      }
+      layerGLHosts.length = 0;
+      layerCurSig.length = 0;
+    },
   };
 })();
