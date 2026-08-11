@@ -645,9 +645,7 @@
       if (!isAbs && skPath) p = skPath.replace(/\\/g, '/').replace(/\/$/, '') + '/' + p.replace(/\\/g, '/');
       return p;
     });
-    // Display thumbnails use the downscaled variant (96px long-edge); the
-    // thumbnails render at 28px CSS (56px @2x), so 96px covers DPR + crop.
-    const getPreview = A.getPreview || ((p) => api.getThumbnailDataUrl(p, 96, 96));
+    const getPreview = A.getPreview || ((p) => api.getPreviewDataUrl(p));
     const esc = escapeHtml;
     const imgHtml = A.imgHtml || ((dataUrl) => `<img src="${dataUrl}" title="change" style="width:28px;height:28px;object-fit:cover;border-radius:3px;border:1px solid var(--border);flex-shrink:0">`);
     const placeholderHtml = A.placeholderHtml || (() => Icons.use('file'));

@@ -1645,51 +1645,6 @@ pub fn get_preview_data_url(image_path: &str) -> Option<String> {
     Some(format!("data:{};base64,{}", mime, b64))
 }
 
-// Display-thumbnail variant of get_preview_data_url: decodes the image, resizes
-// it down to fit within (max_w, max_h) preserving aspect ratio, re-encodes as
-// PNG, and returns a small base64 dataURL. Used only for DISPLAY thumbnails
-// (list 28px, preview panels) — NOT for getSourceImg, which needs the original
-// resolution for canvas composite math.
-//
-// Only PNG is decodable (the image crate is built with features = ["png"]).
-// Non-png, decode failure, and already-small images all fall through to
-// get_preview_data_url — the caller always gets something, worst case the
-// original full-resolution dataURL (same as today). This preserves browser-
-// native decode for animated formats (apng/gif) and avoids adding decoder
-// features (no binary bloat).
-pub fn get_thumbnail_data_url(image_path: &str, max_w: u32, max_h: u32) -> Option<String> {
-    if image_path.is_empty() { return None; }
-    let p = Path::new(image_path);
-    if !p.exists() || !path_matches_case(p) { return None; }
-    // Clamp to [16, 1024] — prevents panic on 0 and OOM on absurd values.
-    let max_w = max_w.max(16).min(1024);
-    let max_h = max_h.max(16).min(1024);
-    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    if ext == "png" {
-        if let Ok(img) = image::open(image_path) {
-            let rgba = img.to_rgba8();
-            let (w, h) = rgba.dimensions();
-            // imageops::thumbnail never upscales — skip work for already-small images.
-            if w > max_w || h > max_h {
-                let thumb = image::imageops::thumbnail(&rgba, max_w, max_h);
-                let mut buf = Vec::new();
-                let enc = image::codecs::png::PngEncoder::new_with_quality(
-                    &mut buf,
-                    image::codecs::png::CompressionType::Fast,
-                    image::codecs::png::FilterType::Adaptive);
-                use image::ImageEncoder;
-                if enc.write_image(thumb.as_raw(), thumb.width(), thumb.height(),
-                                   image::ExtendedColorType::Rgba8).is_ok() {
-                    let b64 = base64::Engine::encode(
-                        &base64::engine::general_purpose::STANDARD, &buf);
-                    return Some(format!("data:image/png;base64,{}", b64));
-                }
-            } // else already small → fall through to original dataURL
-        } // decode failure → fall through
-    }
-    get_preview_data_url(image_path)
-}
-
 #[cfg(test)]
 mod compact_tests {
     use super::*;

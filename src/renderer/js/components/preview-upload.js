@@ -125,7 +125,7 @@
       img.style.display = '';
       return;
     }
-    const result = await api.getThumbnailDataUrl(abs, 320, 320);
+    const result = await api.getPreviewDataUrl(abs);
     if (myGen !== viewGen) return; // superseded — don't overwrite the new preview
     if (img && result.success && result.data) {
       previewCache.set(meta.path, result.data);
@@ -151,7 +151,7 @@
     const load1 = (f) => {
       if (previewCache.has(f)) return Promise.resolve(previewCache.get(f));
       const abs = skPath ? skPath + '/' + f : f;
-      return api.getThumbnailDataUrl(abs, 320, 320).then(r => {
+      return api.getPreviewDataUrl(abs).then(r => {
         if (r.success && r.data) { previewCache.set(f, r.data); return r.data; }
         return null;
       });
@@ -333,7 +333,7 @@
           const load1 = (f) => {
             if (previewCache.has(f)) return Promise.resolve(previewCache.get(f));
             const abs = skPath ? skPath + '/' + f : f;
-            return api.getThumbnailDataUrl(abs, 320, 320).then(r => {
+            return api.getPreviewDataUrl(abs).then(r => {
               if (r.success && r.data) { previewCache.set(f, r.data); return r.data; }
               return null;
             });

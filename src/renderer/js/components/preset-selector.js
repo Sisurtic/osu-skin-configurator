@@ -1637,7 +1637,7 @@
         if (relPath && !previewCache.has(relPath)) {
           previewCache.set(relPath, null); // mark as loading
           const absPath = skPath ? skPath + '/' + relPath : relPath;
-          api.getThumbnailDataUrl(absPath, 512, 512).then(result => {
+          api.getPreviewDataUrl(absPath).then(result => {
             previewCache.set(relPath, result?.success ? result.data : false);
           });
         }
@@ -1705,7 +1705,7 @@
           const key = ck(f);
           if (previewCache.get(key)) return Promise.resolve(previewCache.get(key));
           const abs = skPath ? skPath + '/' + f : f;
-          return api.getThumbnailDataUrl(abs, 512, 512).then(r => {
+          return api.getPreviewDataUrl(abs).then(r => {
             if (r?.success && r.data) { previewCache.set(key, r.data); return r.data; }
             return null;
           });
@@ -1749,7 +1749,7 @@
       const spResult = skin ? await api.getSkinPath(skin) : null;
       const skPath = spResult && spResult.success ? spResult.data.replace(/\\/g, '/') : '';
       const absPath = skPath ? skPath + '/' + previewPath : previewPath;
-      const result = await api.getThumbnailDataUrl(absPath, 512, 512);
+      const result = await api.getPreviewDataUrl(absPath);
       if (myToken !== hoverToken) return;   // check again after the await
       if (result?.success && result.data) {
         previewCache.set(previewPath, result.data);

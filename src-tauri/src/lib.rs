@@ -378,19 +378,6 @@ fn image_get_preview(image_path: String) -> Value {
     }
 }
 
-// Display-thumbnail variant of image_get_preview: returns a downscaled PNG
-// dataURL (max_w/max_h are long-edge caps; ratio preserved). Falls back to the
-// full-resolution dataURL for non-png / decode-failure / already-small images.
-// Use this for display thumbnails only; getSourceImg must keep image_get_preview
-// (original resolution for canvas composite math).
-#[tauri::command]
-fn image_get_thumbnail(image_path: String, max_w: u32, max_h: u32) -> Value {
-    match preset_manager::get_thumbnail_data_url(&image_path, max_w, max_h) {
-        Some(u) => wrap_ok(json!(u)),
-        None => wrap_ok(Value::Null),
-    }
-}
-
 // Cheap existence probe (single stat) used by the file editor to decide whether
 // an audio source can be previewed — avoids reading whole audio files as base64
 // through image_get_preview just to test existence.
@@ -885,7 +872,7 @@ pub fn run() {
             skins_scan, skins_read_ini, skins_get_path,
             presets_scan, presets_load, presets_save, presets_delete, presets_delete_multiple, presets_apply, presets_apply_multiple,
             groups_add, groups_remove, groups_rename, groups_move_preset, groups_move, groups_reorder, groups_set_collapsed, groups_set_collapsed_batch, groups_delete_recursive, groups_set_shortcut, groups_set_description, groups_set_preview, groups_set_actions, groups_apply, groups_flatten_subgroups, set_table_state, skin_set_meta, clone_table_state_for_groups,
-            image_get_preview, image_get_thumbnail, file_exists,
+            image_get_preview, file_exists,
             shortcuts_load, shortcuts_save,
             prefs_get_mute_ini_warn, prefs_set_mute_ini_warn, prefs_get_locale, prefs_set_locale, prefs_get_user_colors, prefs_set_user_colors, prefs_get_volume, prefs_set_volume, prefs_get_audio_muted, prefs_set_audio_muted,
             global_shortcuts_bind, global_shortcuts_unbind, global_shortcuts_bind_batch, global_shortcuts_reload,
