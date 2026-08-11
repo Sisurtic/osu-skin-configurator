@@ -261,6 +261,14 @@
   document.addEventListener('click', () => {
     lastClickAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
   }, true);
+  // contextmenu (right-click) doesn't fire a `click` event, but it can trigger a
+  // re-render (e.g. right-click a preset group to expand/collapse) whose fresh
+  // node under the pointer emits a synthetic mouseover. Without stamping here,
+  // that mouseover would pass the POST_CLICK_HOVER_MS gate and replay a hover
+  // sound on top of the action's own sound.
+  document.addEventListener('contextmenu', () => {
+    lastClickAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  }, true);
   document.addEventListener('mouseover', (e) => {
     if (!hoverUnlocked || !e.target.closest) return;
     const hit = e.target.closest(HOVER_SEL);
