@@ -310,8 +310,10 @@
       }
 
       // Non-blocking update check — fire and forget so cold start is never
-      // delayed by a network round-trip. Fails silent offline.
-      if (window.UpdateCheck) UpdateCheck.check().catch(() => {});
+      // delayed by a network round-trip. Fails silent offline. announce=true
+      // pops an info toast on the startup check only (the info-dialog's manual
+      // re-check relies on the dot alone).
+      if (window.UpdateCheck) UpdateCheck.check({ announce: true }).catch(() => {});
 
       if (shortcutsResult.success && shortcutsResult.data) {
         let data = shortcutsResult.data;

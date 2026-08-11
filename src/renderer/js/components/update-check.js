@@ -9,8 +9,10 @@
     /** Latest check result, or null. { latestVersion, releaseUrl, isUpdate } */
     lastResult: null,
 
-    /** Fire a (non-throwing) check and update the dot. Returns the result. */
-    async check() {
+    /** Fire a (non-throwing) check and update the dot. Returns the result.
+     *  opts.announce — when true, pop an info toast if an update is found
+     *  (startup path only; the info-dialog button relies on the dot alone). */
+    async check(opts) {
       let result;
       try {
         result = await api.checkLatestRelease();
@@ -20,6 +22,9 @@
       if (!result || !result.success || !result.data) return null;
       this.lastResult = result.data;
       this._render();
+      if (opts && opts.announce && this.hasUpdate() && window.Toast && window.i18n) {
+        Toast.info(i18n.t('info.updateAvailable', { ver: this.lastResult.latestVersion }));
+      }
       return result.data;
     },
 
