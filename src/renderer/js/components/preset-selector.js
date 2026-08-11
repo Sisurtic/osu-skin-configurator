@@ -9,6 +9,13 @@
   // false = load failed/missing, dataURL = success. `has()` distinguishes
   // "never loaded" (missing key) from the stored false/null states.
   const previewCache = OpTable.createLruMap(60);
+  // Tracks every path preload has DISPATCHED a request for, INDEPENDENT of the
+  // LRU: preloadPreviews runs on every render(), so without this guard a path
+  // evicted from the cap-60 LRU would fail previewCache.has() next render and
+  // re-fire getPreviewDataUrl — N presets > cap turns each render into an IPC
+  // storm of re-fetches. This Set is the "ever requested" memory; the LRU only
+  // bounds how many decoded dataURLs we keep around.
+  const preloadedPaths = new Set();
   let previewCacheSkin = null;   // the skin the cache was populated for
   let shortcutSelected = new Set();   // selection keys ("group:<id>" / "preset:<id>")
   let recorderActive = false;          // true while waiting for the next keypress to bind
@@ -1628,13 +1635,18 @@
     if (previewCacheSkin !== skin) {
       previewCacheSkin = skin;
       previewCache.clear();
+      preloadedPaths.clear();
       lastPreviewId = null;
     }
     // Resolve skin path once for resolving relative preview paths.
     api.getSkinPath(skin).then(spResult => {
       const skPath = spResult.success ? spResult.data.replace(/\\/g, '/') : '';
       const loadRel = (relPath) => {
-        if (relPath && !previewCache.has(relPath)) {
+        // Guard on preloadedPaths (NOT previewCache.has): the LRU may have
+        // evicted this entry since last render, but we must NOT re-fetch —
+        // re-fetching every render for evicted paths is the IPC storm.
+        if (relPath && !preloadedPaths.has(relPath)) {
+          preloadedPaths.add(relPath);
           previewCache.set(relPath, null); // mark as loading
           const absPath = skPath ? skPath + '/' + relPath : relPath;
           api.getPreviewDataUrl(absPath).then(result => {
@@ -1994,7 +2006,7 @@
 
   window.PresetSelector = {
     render,
-    invalidateCache: () => { previewCache.clear(); previewCacheSkin = null; },
+    invalidateCache: () => { previewCache.clear(); preloadedPaths.clear(); previewCacheSkin = null; },
     collectApplyUnits,
     // Exposed so the editor's activation-binding UI can resolve rowKeys to
     // human-readable row/option labels. Both read current persisted state.
