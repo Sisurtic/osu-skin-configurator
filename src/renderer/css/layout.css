@@ -34,9 +34,9 @@
   background: var(--accent);
   transition: transform 0.25s ease, opacity 0.2s ease, background 0.2s ease;
 }
-/* Update-available state: orange dot with expanding ring pulse. */
+/* Update-available state: white dot with expanding ring pulse. */
 .titlebar__dot--update .titlebar__dot-core {
-  background: var(--warning);
+  background: var(--text-primary);
   position: relative;
 }
 .titlebar__dot--update .titlebar__dot-core::before {
@@ -44,7 +44,7 @@
   position: absolute;
   inset: -2px;
   border-radius: 50%;
-  border: 2px solid color-mix(in srgb, var(--warning) 60%, transparent);
+  border: 2px solid color-mix(in srgb, var(--text-primary) 60%, transparent);
   animation: update-dot-pulse 2s ease-out infinite;
 }
 @keyframes update-dot-pulse {
