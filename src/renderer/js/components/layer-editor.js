@@ -463,9 +463,14 @@
 
     // Inner OpTable for the layer sub-list: drag-to-reorder (z-order) +
     // drag-to-delete, same mechanics as the outer operation list. Created fresh
-    // each render (it scopes to the selected stack's rows).
+    // each render (it scopes to the selected stack's rows). The DOM rebuild
+    // (#layer-stages innerHTML is replaced by refreshDetailAndList) discards the
+    // old instance, so selection must be carried across — otherwise a right-click
+    // tint toggle (which rebuilds) silently drops the user's row selection.
     const rowsScroll = stages.querySelector('#layer-rows-scroll');
     if (rowsScroll && (sel() || {}).layers) {
+      const prevSel = layerSel ? layerSel.getSelected() : null;
+      const prevAnchor = layerSel ? layerSel.getAnchor() : -1;
       layerSel = OpTable.create({
         container: rowsScroll,
         rowSelector: '.layer-row',
@@ -488,6 +493,8 @@
       });
       rowsScroll.querySelectorAll('.layer-row').forEach(r => layerSel.bindRow(r));
       layerSel.bindDeleteZone(stages.querySelector('#layer-row-delete-zone'));
+      // Restore selection carried across the DOM rebuild (see prevSel above).
+      if (prevSel && prevSel.size > 0) layerSel.setSelected(prevSel, prevAnchor);
     }
 
     // Click a layer's thumbnail to re-source it (swap that layer's source PNG),
