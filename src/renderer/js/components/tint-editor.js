@@ -20,8 +20,8 @@
   let liveFrame = 0;            // rAF id for in-flight live (color-drag) preview
 
   const IMG_EXTS = new Set(['.png']);
-  const thumbCache = new Map();      // src path → dataURL (for list thumbnails)
-  const sourceImgCache = new Map();  // src path → HTMLImageElement (for preview)
+  const thumbCache = OpTable.createLruMap(80);   // src path → dataURL (for list thumbnails)
+  const sourceImgCache = OpTable.createLruMap(20); // src path → HTMLImageElement (for preview)
   const FADE = 'tint-preview--fade';
   // Blend-mode table + tint color math live in the shared TintPipeline module
   // (reused by layer-editor's per-layer tint). Alias them locally so the rest of

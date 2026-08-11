@@ -724,5 +724,23 @@
     return out;
   }
 
-  window.OpTable = { create, createGroupSync, createThumbLoader, escapeHtml, pathBasename, appendSrcExt, reorderArray, parseFrame, isFrame, seqKey, SEQ_NOHYPHEN, assignSeqGroupIds, pruneExpanded, replaceOpsAt };
+  // Bounded LRU Map. set() evicts the oldest entry (FIFO on insertion order)
+  // once over cap. Mirrors the Map subset (get/has/set/delete/clear/size) so
+  // every image cache can switch from `new Map()` to createLruMap(N) with zero
+  // other code changes. Write-mostly caches (thumbnails) intentionally do NOT
+  // promote on get — promoting would keep churned drag-previews alive past
+  // their usefulness; FIFO bounds the working set predictably.
+  function createLruMap(cap) {
+    const m = new Map();
+    return {
+      get: (k) => m.get(k),
+      has: (k) => m.has(k),
+      set(k, v) { m.set(k, v); if (m.size > cap) m.delete(m.keys().next().value); },
+      delete: (k) => m.delete(k),
+      clear: () => m.clear(),
+      get size() { return m.size; },
+    };
+  }
+
+  window.OpTable = { create, createGroupSync, createThumbLoader, createLruMap, escapeHtml, pathBasename, appendSrcExt, reorderArray, parseFrame, isFrame, seqKey, SEQ_NOHYPHEN, assignSeqGroupIds, pruneExpanded, replaceOpsAt };
 })();

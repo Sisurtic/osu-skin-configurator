@@ -4,7 +4,12 @@
 
   let hoverTimer = null;
   let resetTimer = null;
-  let previewCache = {};   // previewPath → dataURL (loaded on skin select)
+  // Bounded LRU (cap 60): a skin with 200+ presets would otherwise hold 200
+  // full-res dataURLs at once. Three-state values per key: null = loading,
+  // false = load failed/missing, dataURL = success. `has()` distinguishes
+  // "never loaded" (missing key) from the stored false/null states.
+  const previewCache = OpTable.createLruMap(60);
+  let previewCacheSkin = null;   // the skin the cache was populated for
   let shortcutSelected = new Set();   // selection keys ("group:<id>" / "preset:<id>")
   let recorderActive = false;          // true while waiting for the next keypress to bind
   // Persisted divider flex — survives re-renders (selectedSkin, appMode, etc).
@@ -1620,19 +1625,20 @@
     const skin = state.get('selectedSkin');
     if (!skin) return;
     // Invalidate cache when skin changes
-    if (previewCache.__skin !== skin) {
-      previewCache = { __skin: skin };
+    if (previewCacheSkin !== skin) {
+      previewCacheSkin = skin;
+      previewCache.clear();
       lastPreviewId = null;
     }
     // Resolve skin path once for resolving relative preview paths.
     api.getSkinPath(skin).then(spResult => {
       const skPath = spResult.success ? spResult.data.replace(/\\/g, '/') : '';
       const loadRel = (relPath) => {
-        if (relPath && previewCache[relPath] === undefined) {
-          previewCache[relPath] = null; // mark as loading
+        if (relPath && !previewCache.has(relPath)) {
+          previewCache.set(relPath, null); // mark as loading
           const absPath = skPath ? skPath + '/' + relPath : relPath;
           api.getThumbnailDataUrl(absPath, 512, 512).then(result => {
-            previewCache[relPath] = result?.success ? result.data : false;
+            previewCache.set(relPath, result?.success ? result.data : false);
           });
         }
       };
@@ -1696,10 +1702,11 @@
         const skPath = sp && sp.success ? sp.data.replace(/\\/g, '/') : '';
         const ck = (f) => 'seq:' + f;
         const load1 = (f) => {
-          if (previewCache[ck(f)]) return Promise.resolve(previewCache[ck(f)]);
+          const key = ck(f);
+          if (previewCache.get(key)) return Promise.resolve(previewCache.get(key));
           const abs = skPath ? skPath + '/' + f : f;
           return api.getThumbnailDataUrl(abs, 512, 512).then(r => {
-            if (r?.success && r.data) { previewCache[ck(f)] = r.data; return r.data; }
+            if (r?.success && r.data) { previewCache.set(key, r.data); return r.data; }
             return null;
           });
         };
@@ -1728,10 +1735,10 @@
       return;
     }
 
-    // Single image / animated image (cached by path). previewCache[path]===false
-    // means we already tried and the file is missing.
+    // Single image / animated image (cached by path). A stored false means we
+    // already tried and the file is missing; a missing key means never loaded.
     const missingHtml = `<div class="preset-preview-panel__no-image">${i18n.t('selector.previewMissing')}</div>`;
-    const cached = previewCache[previewPath];
+    const cached = previewCache.get(previewPath);
     if (cached) { renderPreviewContent(presetName, description, `<img src="${cached}" class="preset-preview-panel__image" alt="${i18n.t('selector.noPreview')}">`); return; }
     if (cached === false) { renderPreviewContent(presetName, description, missingHtml); return; }
     renderPreviewContent(presetName, description, null);
@@ -1745,12 +1752,12 @@
       const result = await api.getThumbnailDataUrl(absPath, 512, 512);
       if (myToken !== hoverToken) return;   // check again after the await
       if (result?.success && result.data) {
-        previewCache[previewPath] = result.data;
+        previewCache.set(previewPath, result.data);
         if (!document.getElementById('preset-preview-panel')) return;
         renderPreviewContent(presetName, description, `<img src="${result.data}" class="preset-preview-panel__image" alt="${i18n.t('selector.noPreview')}">`);
       } else {
         // File missing — cache as false and show the missing message.
-        previewCache[previewPath] = false;
+        previewCache.set(previewPath, false);
         if (document.getElementById('preset-preview-panel')) {
           renderPreviewContent(presetName, description, missingHtml);
         }
@@ -1987,7 +1994,7 @@
 
   window.PresetSelector = {
     render,
-    invalidateCache: () => { previewCache = {}; },
+    invalidateCache: () => { previewCache.clear(); previewCacheSkin = null; },
     collectApplyUnits,
     // Exposed so the editor's activation-binding UI can resolve rowKeys to
     // human-readable row/option labels. Both read current persisted state.

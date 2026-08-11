@@ -1399,7 +1399,7 @@
   // rawPath (the value stored in data-path) → data URL. Cached so re-renders
   // (add/delete/save) render the image synchronously instead of flashing the
   // file-icon placeholder first.
-  const thumbCache = new Map();
+  const thumbCache = OpTable.createLruMap(80);
 
   // Shared thumbnail loader (OpTable.createThumbLoader): owns the cache + the
   // synchronous htmlFor + the async load invariant (DOM-state skip + cache

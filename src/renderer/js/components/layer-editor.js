@@ -37,8 +37,8 @@
   let tintView = false;
 
   const IMG_EXTS = new Set(['.png']);
-  const thumbCache = new Map();      // src path → dataURL (list thumbnails)
-  const sourceImgCache = new Map();  // src path → HTMLImageElement (preview)
+  const thumbCache = OpTable.createLruMap(80);   // src path → dataURL (list thumbnails)
+  const sourceImgCache = OpTable.createLruMap(20); // src path → HTMLImageElement (preview)
   // Cached tinted (Stage-1) canvas per layer, keyed by a signature of every
   // field that affects the tint OUTPUT (source + natural dims + color + mode +
   // hue/sat/light). Dragging one layer's color changes only that layer's key,

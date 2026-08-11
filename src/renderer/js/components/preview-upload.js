@@ -103,7 +103,7 @@
   }
 
   // Cache of previewPath → data URL (for images/sequence frames).
-  const previewCache = new Map();
+  const previewCache = OpTable.createLruMap(30);
 
   async function loadPreview(meta) {
     if (!meta || !meta.path) return;
