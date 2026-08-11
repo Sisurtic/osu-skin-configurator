@@ -36,7 +36,7 @@
   // consistent. Toggled wholesale by the "Tint" button; reset on stack switch.
   let tintView = false;
 
-  const IMG_EXTS = new Set(['.png']);
+  const IMG_EXTS = new Set(['.png', '.jpg', '.jpeg']);
   const thumbCache = OpTable.createLruMap(80);   // src path → dataURL (list thumbnails)
   const sourceImgCache = OpTable.createLruMap(20); // src path → HTMLImageElement (preview)
   // Cached tinted (Stage-1) canvas per layer, keyed by a signature of every
