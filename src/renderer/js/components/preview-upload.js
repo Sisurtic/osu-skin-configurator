@@ -203,7 +203,9 @@
 
   async function doEditFps() {
     const meta = getPreviewMeta ? getPreviewMeta() : {};
-    const fps = await promptFps(meta.fps || 12);
+    // Pass the existing frames so the FPS dialog reuses the SAME live-preview
+    // window the create-sequence flow uses (no second, frameless dialog).
+    const fps = await promptFps(meta.fps || 12, meta.frames);
     if (fps == null) return;
     // Keep the same frames, just update FPS.
     setPreviewMeta({ path: meta.path, kind: 'sequence', frames: meta.frames, fps });
