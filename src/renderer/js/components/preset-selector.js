@@ -419,7 +419,7 @@
       header.addEventListener('mouseleave', () => {
         clearTimeout(hoverTimer);
         clearTimeout(resetTimer);
-        resetTimer = setTimeout(() => resetPreview(), 3000);
+        resetTimer = setTimeout(() => showSelectedPreview(), 1000);
       });
     });
 
@@ -611,7 +611,7 @@
       item.addEventListener('mouseleave', () => {
         clearTimeout(hoverTimer);
         clearTimeout(resetTimer);
-        resetTimer = setTimeout(() => resetPreview(), 3000);
+        resetTimer = setTimeout(() => showSelectedPreview(), 1000);
       });
 
       // Right-click → bind global shortcut
@@ -678,7 +678,7 @@
       });
       previewPanel.addEventListener('mouseleave', () => {
         clearTimeout(resetTimer);
-        resetTimer = setTimeout(() => resetPreview(), 3000);
+        resetTimer = setTimeout(() => showSelectedPreview(), 1000);
       });
     }
 
@@ -845,7 +845,7 @@
       opt.addEventListener('mouseleave', () => {
         clearTimeout(hoverTimer);
         clearTimeout(resetTimer);
-        resetTimer = setTimeout(() => resetPreview(), 3000);
+        resetTimer = setTimeout(() => showSelectedPreview(), 1000);
       });
     });
 
@@ -873,7 +873,7 @@
       label.addEventListener('mouseleave', () => {
         clearTimeout(hoverTimer);
         clearTimeout(resetTimer);
-        resetTimer = setTimeout(() => resetPreview(), 3000);
+        resetTimer = setTimeout(() => showSelectedPreview(), 1000);
       });
     });
 
@@ -1775,6 +1775,41 @@
         }
       }
     }, 200);
+  }
+
+  // When the hover ends and no item is hovered, fall back to the SELECTED
+  // preset's preview (top-level / plain-group only — table-group selections are
+  // nested and intentionally left as the empty state) instead of the empty hint.
+  // Reuses showPreview, which already covers image/sequence/missing branches.
+  function showSelectedPreview() {
+    const presets = state.get('presets') || [];
+    const groups = state.get('groups') || [];
+    const groupMap = new Map(groups.map(g => [g.id, g]));
+    const activePresets = state.get('activePresets') || {};
+    for (const k of Object.keys(activePresets)) {
+      // Skip table groups (their selection lives in tableRowSelection and is
+      // multi-level) — only top-level (__root__) and plain groups qualify.
+      if (k !== '__root__') {
+        const g = groupMap.get(parseInt(k, 10));
+        if (!g || g.type === 'table') continue;
+      }
+      const ids = Array.isArray(activePresets[k]) ? activePresets[k] : [];
+      const pid = ids.find(id => presets.some(p => p.id === id));
+      if (pid == null) continue;
+      const preset = presets.find(p => p.id === pid);
+      showPreview(
+        preset?.meta?.name || i18n.t('preset.fallbackName', { id: pid }),
+        (preset?.meta?.description || '').trim(),
+        preset?.meta?.previewPath || null,
+        preset?.meta?.previewKind || 'image',
+        preset?.meta?.previewFrames || null,
+        preset?.meta?.previewFps || 12,
+        pid,
+      );
+      return;
+    }
+    // No top-level/plain-group selection → empty state.
+    resetPreview();
   }
 
   function resetPreview() {
