@@ -572,8 +572,14 @@
     // Right-click a layer row toggles THAT layer's tint on/off (UI-only entry;
     // there is no inline toggle column). OFF drops the flag only — color/mode/
     // shift values stay in memory (restored on re-enable) but are NOT persisted.
+    // Gated by the SAME interactiveSelector as left-click selection (op-table):
+    // right-clicking an inline control (swatch button, mode dropdown, blend
+    // select, exact toggle, flyout button) is left to that control and does NOT
+    // toggle tint — only the row's own whitespace/cell area does.
+    const TINT_INTERACTIVE = 'input, select, textarea, button, label, .toggle, .toggle__slider, .file-thumb__icon, img';
     stages.querySelectorAll('.layer-row').forEach(row => {
       row.addEventListener('contextmenu', (e) => {
+        if (e.target.closest(TINT_INTERACTIVE)) return;
         e.preventDefault();
         const k = parseInt(row.dataset.idx, 10);
         if (isNaN(k)) return;
