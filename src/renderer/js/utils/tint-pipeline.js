@@ -23,9 +23,12 @@
   // 9 hue,10 saturation,11 color,12 luminosity,13 hue-shift,14 replace.
   const TINT_MODE_IDX = { multiply: 0, screen: 1, overlay: 2, 'soft-light': 3, 'hard-light': 4, lighten: 5, darken: 6, difference: 7, exclusion: 8, hue: 9, saturation: 10, color: 11, luminosity: 12, 'hue-shift': 13, replace: 14 };
 
-  // Base color for the hue-shift swatch preview: HSB(0°, 50%, 50%) = a dark red.
-  // HSV(0, 0.5, 0.5) → rgb(128, 64, 64). Precomputed once.
-  const HUE_SHIFT_BASE_RGB = [128, 64, 64];
+  // Base color for the hue-shift swatch preview: HSL(0°, 50%, 50%). Both S and
+  // L sit at the midpoint so the hue-shift offset has room to push either way
+  // (sat/light sliders reach min/max only at the edges). HSL(0, 0.5, 0.5) →
+  // rgb(191, 64, 64). Precomputed once; the preview math is HSL (rgb2hsl/
+  // hsl2rgb below), NOT HSV.
+  const HUE_SHIFT_BASE_RGB = [191, 64, 64];
 
   function colorToCss(c) {
     const p = (c || '255,255,255,255').split(',').map(n => parseInt(n.trim(), 10));

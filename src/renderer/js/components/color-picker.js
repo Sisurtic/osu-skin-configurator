@@ -319,9 +319,9 @@
         const stops = (rgbArr) => rgbArr.map(c => `rgb(${c[0]},${c[1]},${c[2]})`).join(',');
         stripBefore.style.background = `linear-gradient(to right,${stops(SPECTRUM)})`;
         stripAfter.style.background = `linear-gradient(to right,${stops(SPECTRUM.map(shiftRgb))})`;
-        // Reflect the adjustment on the trigger swatch too (mirrors the base-red
-        // preview the tint stage shows).
-        const baseShifted = shiftRgb([128, 64, 64]);
+        // Reflect the adjustment on the trigger swatch too (mirrors the base
+        // color the tint stage uses — single source: TintPipeline.HUE_SHIFT_BASE_RGB).
+        const baseShifted = shiftRgb(window.TintPipeline.HUE_SHIFT_BASE_RGB);
         triggerEl.style.background = `rgb(${baseShifted[0]},${baseShifted[1]},${baseShifted[2]})`;
       }
 
