@@ -65,6 +65,14 @@
     // are parallel arrays identifying each duplicated table group's old/new root.
     cloneTableStateForGroups: (skinName, srcRootGids, dstRootGids, gidMap, pidMap) => call('clone_table_state_for_groups', { skinName, srcRootGids, dstRootGids, gidMap, pidMap }),
 
+    // --- color variables (per-skin) ---
+    // var: { kind:'rgb'|'rgba'|'tint', name, value, mode?, hueShift?, satShift?, lightShift? }
+    listColorVars: (skinName) => call('color_vars_list', { skinName }),
+    colorVarsRefCounts: (skinName) => call('color_vars_ref_counts', { skinName }),
+    upsertColorVar: (skinName, varObj) => call('color_vars_upsert', { skinName, var: varObj }),
+    renameColorVar: (skinName, kind, oldName, newName) => call('color_vars_rename', { skinName, kind, oldName, newName }),
+    deleteColorVar: (skinName, id) => call('color_vars_delete', { skinName, id }),
+
     // --- images ---
     getPreviewDataUrl: (imagePath) => call('image_get_preview', { imagePath }),
     // Cheap existence probe (single stat) for audio-preview gating.

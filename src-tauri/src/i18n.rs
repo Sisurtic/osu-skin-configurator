@@ -123,6 +123,7 @@ fn lookup(locale: &str, key: &str) -> Option<&'static str> {
         "warn.del_outside_skin" => row!("Skipped delete \"{path}\": path is outside the skin folder", "削除をスキップ \"{path}\": パスがスキンフォルダ外です", "삭제 건너뜀 \"{path}\": 경로가 스킨 폴더 밖입니다", "Удаление пропущено \"{path}\": путь вне папки скина", "跳過刪除 \"{path}\": 路徑超出皮膚目錄", "跳过删除 \"{path}\": 路径超出皮肤目录"),
         "warn.del_missing" => row!("Skipped delete \"{path}\": file does not exist", "削除をスキップ \"{path}\": ファイルが存在しません", "삭제 건너뜀 \"{path}\": 파일이 없습니다", "Удаление пропущено \"{path}\": файл не существует", "跳過刪除 \"{path}\": 檔案不存在", "跳过删除 \"{path}\": 文件不存在"),
         "warn.tint_failed" => row!("Skipped tint \"{name}\": {msg}", "色替えをスキップ \"{name}\": {msg}", "색조 건너뜀 \"{name}\": {msg}", "Тонировка пропущена \"{name}\": {msg}", "跳過調色 \"{name}\": {msg}", "跳过调色 \"{name}\": {msg}"),
+        "warn.var_unresolved" => row!("Skipped \"{ref}\": color variable not found", "スキップ \"{ref}\": カラー変数が見つかりません", "건너뜀 \"{ref}\": 색상 변수를 찾을 수 없습니다", "Пропущено \"{ref}\": цветовая переменная не найдена", "跳過 \"{ref}\": 找不到顏色變數", "跳过 \"{ref}\": 找不到颜色变量"),
 
         _ => None,
     }

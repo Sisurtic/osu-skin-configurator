@@ -5,6 +5,11 @@
   let getActions, setActions, skinPathFn;
   // OpTable instance — created lazily on first render (needs the container).
   let sel = null;
+  // syncField is created inside render() (it closes over iniEdits + sel via
+  // OpTable.createGroupSync). writeColorField (module scope) needs it to push a
+  // picked var to same-type siblings, so render stores its current ref here.
+  // Same pattern as getActions/setActions (host-injected, kept module-level).
+  let syncFieldRef = null;
   // Snapshot of FOLDED perColumn group-header VALUES (read off the live DOM
   // before rebuild), so a re-render preserves an in-flight header edit instead
   // of resetting it to the first member's value. Keyed by gid. All control
@@ -27,6 +32,103 @@
     getActions = getter;
     setActions = setter;
     skinPathFn = typeof skPathFn === 'function' ? skPathFn : () => null;
+  }
+
+  // The selected skin name (for color-variable lookups). Sourced from the app
+  // state store; safe to call in render paths (returns '' before any skin load).
+  function currentSkin() {
+    // `state` is the bare top-level const from state.js (NOT window.state).
+    return (typeof state !== 'undefined' && state && typeof state.get === 'function') ? (state.get('selectedSkin') || '') : '';
+  }
+
+  // Open the variable-mode picker on a swatch: loads this kind's vars, then
+  // attaches ColorPicker in variableMode. Shared by the left-click (pick an
+  // existing var) entry. `onPick(kind,name)` writes the `var:` ref back to the
+  // entry and re-renders.
+  function openVarPicker(swatch, idx, type, isGroupHeader) {
+    const skin = currentSkin();
+    if (!skin) return;
+    const kind = type === 'rgba' ? 'rgba' : 'rgb';
+    ColorVarCache.list(skin, kind).then(vars => {
+      ColorPicker.attach(swatch, {
+        variableMode: {
+          kind,
+          vars,
+          selectedName: parseCurrentVarName(iniEdits(idx), kind),
+          onPickVar: (k, name) => {
+            const ref = VarRef.formatVarRef(k, name);
+            writeColorField(swatch, idx, type, isGroupHeader, ref, /*varMode*/ true);
+          },
+          onAdd: async (k, name) => {
+            await ColorVarCache.upsert(skin, {
+              id: 0, kind: k, name, value: defaultVarValue(k),
+              mode: k === 'tint' ? 'replace' : null,
+              hueShift: null, satShift: null, lightShift: null,
+            });
+            // Picker refreshes its own list in place (no reopen).
+          },
+        },
+      });
+    });
+  }
+
+  function defaultVarValue(kind) {
+    if (kind === 'tint') return '255,255,255,255';
+    if (kind === 'rgba') return '255,255,255,255';
+    return '255,255,255';
+  }
+
+  // Read iniEdits[idx] safely (getActions may be unset in edge cases).
+  function iniEdits(idx) {
+    const a = getActions ? getActions() : [];
+    return a[idx] || {};
+  }
+
+  function parseCurrentVarName(entry, kind) {
+    if (!entry || !entry.value) return null;
+    const r = VarRef.parseVarRef(entry.value);
+    return r ? { kind: r.kind, name: r.name } : null;
+  }
+
+  // The visible text/edit box for a color field should show the variable's
+  // RESOLVED concrete value (e.g. "255,255,255") when the field stores a `var:`
+  // reference, while storage keeps the ref. Falls back to the raw ref string when
+  // the cache can't resolve it (so an unresolved ref is obvious, not hidden as 0).
+  function displayColorVal(val) {
+    if (VarRef.isVarRef(val)) {
+      return (ColorVarCache.resolveSync(currentSkin(), val) || {}).value || val;
+    }
+    return val;
+  }
+
+  // Write a color field value (literal OR var ref) through the same path the
+  // palette onChange uses, and set/clear varMode on the entry. Re-renders so the
+  // swatch reflects the new state.
+  function writeColorField(swatch, idx, type, isGroupHeader, value, varMode) {
+    const a = getActions ? getActions() : [];
+    const isRgba = type === 'rgba';
+    // The display background uses the resolved color for var refs.
+    const resolved = varMode ? (ColorVarCache.resolveSync(currentSkin(), value) || {}).value : value;
+    const dispVal = resolved || value;
+    const parts = String(dispVal).split(',').map(Number);
+    const r = parts[0]||0, g = parts[1]||0, b = parts[2]||0, al = parts[3] !== undefined ? parts[3] : 255;
+    const bg = isRgba ? `rgba(${r},${g},${b},${al/255})` : `rgb(${r},${g},${b})`;
+    if (isGroupHeader) {
+      // group header: local-only (temporary) — no entry index write.
+      swatch.style.background = swatchBgCss(bg);
+      const input = swatch.parentElement.querySelector('.ini-color-value');
+      if (input) { input.value = displayColorVal(value); input.disabled = varMode; }
+      // varMode on a header isn't persisted (no entry); still flip the swatch class.
+      swatch.classList.toggle('ini-color-swatch--var', varMode);
+      return;
+    }
+    if (varMode) a[idx].varMode = true; else delete a[idx].varMode;
+    // syncField lives in render() scope (created by OpTable.createGroupSync);
+    // use the module-level ref render stores each pass. Pushes the var ref to
+    // same-type selected siblings, mirroring the normal palette onChange path.
+    if (syncFieldRef) syncFieldRef(swatch, 'value', value, bg);
+    setActions([...a]);
+    render(document.getElementById('tab-ini'));
   }
 
   function render(container) {
@@ -578,7 +680,7 @@
           if (el && el.value !== val) el.value = val;
         } else {
           const el = headerEl.querySelector(`.ini-value-input[data-group="${g}"]`);
-          if (el) el.value = val;
+          if (el) el.value = displayColorVal(val);
           if (color) {
             const sw = headerEl.querySelector(`.ini-color-swatch[data-group="${g}"]`);
             if (sw) sw.style.background = swatchBgCss(color);
@@ -594,7 +696,7 @@
           if (el && el.value !== val) { el.value = val; el.dispatchEvent(new Event('change', { bubbles: true })); }
         } else {
           const el = pickControl('.ini-value-input', idx);
-          if (el) el.value = val;
+          if (el) el.value = displayColorVal(val);
           if (color) {
             const sw = pickControl('.ini-color-swatch', idx);
             if (sw) sw.style.background = swatchBgCss(color);
@@ -603,8 +705,8 @@
       },
       commit: () => { setActions([...iniEdits]); lastActionsRef = iniEdits; },
     });
-
-    // Value change handlers (color inputs are handled separately below)
+    // Expose this render's syncField to module-scope writeColorField (var pick).
+    syncFieldRef = syncField;
     container.querySelectorAll('.ini-value-input').forEach(input => {
       if (input.classList.contains('ini-color-value')) return;
       // Group-header controls hold a TEMPORARY value. A FOLDED header acts as a
@@ -737,6 +839,12 @@
         const idx = parseInt(swatch.dataset.idx);
         const type = swatch.dataset.type;
         const isGroupHeader = !!swatch.dataset.groupHeader;
+        // Variable mode: left-click opens the variable manager (not the palette).
+        // NOTE: use the local `iniEdits` ARRAY (line ~119), not the module-level
+        // iniEdits() function — inside render() the array shadows the function.
+        const entry = isGroupHeader ? null : iniEdits[idx];
+        const inVarMode = isGroupHeader ? swatch.classList.contains('ini-color-swatch--var') : !!entry.varMode;
+        if (inVarMode) { openVarPicker(swatch, idx, type, isGroupHeader); return; }
         // Initial value: group header uses its own (temporary) box text; a data
         // row uses the stored value.
         const headerInput = isGroupHeader ? swatch.parentElement.querySelector('.ini-color-value') : null;
@@ -763,6 +871,42 @@
             syncField(swatch, 'value', newValue, bg);
           }
         });
+      });
+      // Right-click a color swatch toggles variable mode for this field and, if a
+      // popover is open, reopens it in the new mode so the switch is live (normal
+      // palette ↔ variable manager share one toggle). Gated to the swatch itself
+      // so the existing group-header contextmenu (expand/collapse) still works.
+      swatch.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const idx = parseInt(swatch.dataset.idx);
+        const type = swatch.dataset.type;
+        const isGroupHeader = !!swatch.dataset.groupHeader;
+        if (isGroupHeader) return; // header varMode is local-only and non-persistent; skip
+        const a = getActions ? getActions() : [];
+        const hadOpenPopover = !!document.querySelector('.cp-popover');
+        const nowVar = !a[idx].varMode;
+        if (nowVar) {
+          a[idx].varMode = true;
+        } else {
+          delete a[idx].varMode;
+          if (VarRef.isVarRef(a[idx].value)) {
+            a[idx].value = type === 'rgba' ? '0,0,0,255' : '0,0,0';
+          }
+        }
+        setActions([...a]);
+        if (window.Sfx) Sfx.play(nowVar ? 'check-on' : 'check-off');
+        render(document.getElementById('tab-ini'));
+        // If a popover was open, close the OLD one then reopen on the fresh
+        // swatch in the new mode so the toggle is reflected immediately
+        // (closing explicitly first avoids the old popover lingering).
+        if (hadOpenPopover) {
+          // Close the OLD popover, then reopen on the fresh swatch. closeAllForce
+          // sweeps every .cp-popover so no zombie from a prior toggle survives.
+          if (window.ColorPicker) window.ColorPicker.closeAllForce(true);
+          const freshSw = container.querySelector(`.ini-color-swatch[data-idx="${idx}"]`);
+          if (freshSw) freshSw.click();
+        }
       });
     });
     // Fill-all buttons for Mania per-column fields (collapsed group)
@@ -952,6 +1096,37 @@
     if (lastSection) {
       restoreSelection(container, lastSection, lastKey, lastManiaKeys);
     }
+
+    // Warm variable-mode swatches: any var-ref field whose resolved color the
+    // sync lookup in renderValueInput couldn't fill (cache cold) gets repainted
+    // once the per-skin var map loads. Cheap — only touches --var swatches.
+    warmVarSwatches(container);
+  }
+
+  // Repaint swatches holding a `var:` reference after the var cache loads, so a
+  // freshly-rendered table (cold cache) doesn't show black swatches for valid
+  // var refs. No-op when there are no var-mode swatches or the cache is warm.
+  function warmVarSwatches(container) {
+    const swatches = container.querySelectorAll('.ini-color-swatch--var');
+    if (swatches.length === 0) return;
+    const skin = currentSkin();
+    ColorVarCache.getMap(skin).then(() => {
+      // The cache is now warm; repaint each var swatch with its resolved color.
+      // (Skip swatches no longer in the DOM — a re-render may have replaced them.)
+      for (const sw of container.querySelectorAll('.ini-color-swatch--var')) {
+        if (!sw.parentNode) continue;
+        const idx = parseInt(sw.dataset.idx);
+        const type = sw.dataset.type;
+        const isRgba = type === 'rgba';
+        const entry = iniEdits[idx] || {};   // local array, NOT the module fn (shadowed here)
+        const resolved = ColorVarCache.resolveSync(skin, entry.value);
+        if (!resolved) continue; // unresolved ref — leave as-is (apply will warn)
+        const parts = String(resolved.value).split(',').map(Number);
+        const r = parts[0]||0, g = parts[1]||0, b = parts[2]||0, al = parts[3] !== undefined ? parts[3] : 255;
+        const bg = isRgba ? `rgba(${r},${g},${b},${al/255})` : `rgb(${r},${g},${b})`;
+        sw.style.background = swatchBgCss(bg);
+      }
+    });
   }
 
   function convertToSkinIniPath(fullPath, skinPath, edit, field) {
@@ -1394,11 +1569,20 @@
       case 'rgba': {
         const isRgba = type === 'rgba';
         const val = edit.value || (isRgba ? '0,0,0,255' : '0,0,0');
-        const parts = val.split(',').map(Number);
+        const varMode = !!edit.varMode;
+        // In variable mode the stored value is a `var:...` reference — show the
+        // variable's RESOLVED color on the swatch (sync lookup; warm by the
+        // async pass at the end of render). Falls back to the raw ref parse
+        // (which won't be a tuple) → black swatch until the cache resolves.
+        const swatchVal = varMode
+          ? (ColorVarCache.resolveSync(currentSkin(), val) || {}).value || (isRgba ? '0,0,0,255' : '0,0,0')
+          : val;
+        const parts = String(swatchVal).split(',').map(Number);
         const r = parts[0]||0, g = parts[1]||0, b = parts[2]||0, a = parts[3] !== undefined ? parts[3] : 255;
+        const disVar = varMode ? ' disabled' : '';
         return `<div class="color-row" style="display:flex;align-items:center;gap:6px">
-          <button type="button" class="color-swatch ini-color-swatch" data-idx="${i}" data-type="${type}"${x} tabindex="0" style="flex:0 0 auto;background:${swatchBgCss(isRgba ? `rgba(${r},${g},${b},${a/255})` : `rgb(${r},${g},${b})`)}"></button>
-          <input type="text" class="form-input ini-value-input ini-color-value" data-idx="${i}" data-type="${type}"${x} value="${escapeHtml(val)}" autocomplete="off" spellcheck="false" style="flex:1;min-width:0">
+          <button type="button" class="color-swatch ini-color-swatch${varMode ? ' ini-color-swatch--var' : ''}" data-idx="${i}" data-type="${type}"${x} tabindex="0" style="flex:0 0 auto;background:${swatchBgCss(isRgba ? `rgba(${r},${g},${b},${a/255})` : `rgb(${r},${g},${b})`)}"></button>
+          <input type="text" class="form-input ini-value-input ini-color-value" data-idx="${i}" data-type="${type}"${x}${disVar} value="${escapeHtml(displayColorVal(val))}" autocomplete="off" spellcheck="false" style="flex:1;min-width:0">
         </div>`;
       }
       case 'path':
@@ -1438,6 +1622,7 @@
         const o = { section: e.section, maniaKeys: e.maniaKeys, key: e.key, value: e.value };
         if (e._cn) o._cn = e._cn;
         if (e._delete) o._delete = true;
+        if (e.varMode) o.varMode = true; // per-field variable-mode flag (survives save/reload)
         out.push(o);
       }
     }

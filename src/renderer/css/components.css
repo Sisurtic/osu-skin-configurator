@@ -184,7 +184,10 @@ button.form-input.dd-trigger:disabled {
 }
 .dd-menu {
   position: fixed;
-  z-index: 300;
+  /* Above cp-popovers (z 10000): dd-menus opened from INSIDE a cp-popover
+     (the variable-mode picker's selects) are secondary menus and must layer
+     over their host, not under it. */
+  z-index: 10002;
   background: var(--bg-secondary);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -585,6 +588,14 @@ button.form-input.dd-trigger:disabled {
   font-weight: 600;
   margin-bottom: 16px;
 }
+
+/* Color-vars dialog: same fixed body height as the shortcuts dialog (360px)
+   so the two windows match; the manager area fills it and the whole manager
+   (list + divider + add row) scrolls as one, so the add row sits directly
+   under the last row with no gap. */
+#vars-dialog .modal__body { height: 360px; display: flex; flex-direction: column; }
+#vars-host { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+#vars-host .cvm { flex: 1; min-height: 0; max-height: none; }
 
 /* Clickable title in the shortcuts dialog (toggles program ↔ global view). */
 .modal__title--toggle {
@@ -1487,14 +1498,28 @@ button.form-input.dd-trigger:disabled {
   width: 100%;
   text-align: center;
   overflow: hidden;
+  /* Establish a positioning context + center the image absolutely so the
+     wrapper's height is governed purely by flex (the remaining space after the
+     name/desc/vars rows), NOT pushed open by the image's intrinsic size. Without
+     this the tall preview image (flex:1) bloated the wrap and shoved the vars
+     section below the panel's overflow:hidden edge — invisible. */
+  position: relative;
 }
 .preset-preview-panel__image {
-  display: inline-block;
+  position: absolute;
+  inset: 0;
+  margin: auto;
   max-width: 100%;
   max-height: 100%;
   width: auto;
   height: auto;
   border-radius: var(--radius-sm);
+}
+.preset-preview-panel__no-image {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  height: fit-content;
 }
 .preset-preview-panel__no-image {
   font-size: 12px;
@@ -1515,6 +1540,28 @@ button.form-input.dd-trigger:disabled {
   text-align: center;
   margin: auto 0;
 }
+/* Variable editor section below the preview image (use-mode). Sits at the
+   bottom of the panel (image-wrap is flex:1, this is flex:0 0 auto). Each row
+   is a mini-picker: left-click the swatch to adjust the variable's value. */
+.preset-preview-panel__vars {
+  flex: 0 0 auto;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.preset-preview-panel__vars:empty { display: none; }
+.preset-vars__heading {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+/* The preview's variable rows reuse the toolbar manager's .cvm__* classes so the
+   look is identical. Swatch cursor + hover zoom now come from the shared
+   .cvm__swatch rules (zoom everywhere; the accent outline belongs ONLY to the
+   open-picker state, .cp-trigger--open). No panel-specific overrides needed. */
 
 
 /* ── Editor row selection & drag ── */
@@ -1631,6 +1678,10 @@ button.form-input.dd-trigger:disabled {
   outline: none;
   user-select: none;
 }
+/* Secondary picker layered over a still-open variable-mode popover (editing a
+   var's value from its row swatch) — one step above the host popover, and one
+   below dd-menus (z 10002) so a dropdown inside either still wins. */
+.cp-popover--nested { z-index: 10001; }
 /* Suppress the browser's default focus ring on popover children (shift-key etc.
    triggers it on the focused popover). Inputs keep their own focus style. */
 .cp-popover *:focus { outline: none; }
@@ -1728,7 +1779,7 @@ button.form-input.dd-trigger:disabled {
   transition: transform 0.1s;
 }
 .cp-preset-swatch:hover {
-  transform: scale(1.2);
+  transform: scale(1.15);
   border-color: var(--accent);
 }
 /* User-added swatches get a corner cut (top-right) filled with the popover bg,
@@ -2887,4 +2938,301 @@ button.form-input.dd-trigger:disabled {
   opacity: 1;
   transform: translateY(0);
 }
+
+/* ── color variables manager (.cvm) ──
+   Shared by the toolbar modal (scope:all) and the picker variable-mode view
+   (scope:picker). All colors via variables.css (no hardcoded hex). */
+.cvm {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-height: 340px;
+  width: 100%;
+}
+.cvm__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  /* Natural height when few rows (divider + add row hug the last row), but
+     shrinkable when they overflow — the list scrolls and the add row stays
+     pinned at the bottom of the host, never scrolling away. */
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px;
+}
+.cvm__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* Lock the row height so swapping the name span for the rename input (a
+     replaced element with its own baseline) doesn't shift the row. The swatch
+     (18px) + 8px vertical padding is the natural height; pinning min-height
+     keeps it constant across span↔input and when a mode dropdown is present. */
+  min-height: 26px;
+  box-sizing: border-box;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background 0.1s;
+}
+.cvm__row:hover {
+  background: var(--bg-hover);
+}
+.cvm__row--selected {
+  background: var(--accent-bg-strong);
+}
+.cvm__row--selected:hover {
+  background: var(--accent-bg-strong);
+}
+/* Armed for delete (1st right-click on a REFERENCED var): a red underline bar
+   wipes RIGHT-TO-LEFT to zero over the 3s confirmation window — a live countdown
+   of the time left to confirm. The 2nd right-click deletes; anything else or the
+   bar running out disarms. transform (not width) so it runs on the compositor;
+   origin LEFT so the bar holds its left edge and the right end recedes toward it
+   (the bar visibly vanishes right-first). */
+.cvm__row--del-pending {
+  position: relative;
+  background: var(--danger-bg);
+}
+.cvm__row--del-pending:hover {
+  background: var(--danger-bg);
+}
+.cvm__row--del-pending::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--danger);
+  transform-origin: left center;
+  animation: cvm-del-countdown 3s linear forwards;
+  pointer-events: none;
+}
+@keyframes cvm-del-countdown {
+  from { transform: scaleX(1); }
+  to   { transform: scaleX(0); }
+}
+.cvm__swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  border: 1px solid var(--border-light);
+  flex: 0 0 auto;
+  /* Click opens the value editor (both the toolbar manager and the picker's
+     variable-mode view) — advertise it. Hover uses the SAME zoom as every
+     other picker swatch (ini/tint scale 1.15); the accent OUTLINE is reserved
+     exclusively for the open-picker state (.cp-trigger--open) so the two
+     can't be confused. */
+  cursor: pointer;
+  transition: transform 0.15s;
+}
+.cvm__swatch:hover {
+  transform: scale(1.15);
+}
+.cvm__kind-tag {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  background: var(--bg-tertiary);
+  border-radius: 3px;
+  padding: 1px 5px;
+  flex: 0 0 auto;
+}
+.cvm__name {
+  flex: 1 1 auto;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Inline tint-mode dropdown in a tint row. Dropdown.enhance hides the <select>
+   and inserts a .dd-trigger.tint-mode button (it does NOT carry .cvm__mode over
+   to the trigger), so scope by the .cvm container. Override the default
+   .form-input height so the trigger fits inside the 26px row, not ballooning it. */
+.cvm .dd-trigger.tint-mode {
+  height: 22px;
+  min-width: 78px;
+  flex: 0 0 auto;
+  font-size: 11px;
+  padding: 2px 6px;
+}
+/* Add-row kind dropdown (RGB/RGBA/Tint). Same compact trigger as the mode
+   dropdown, scoped to the add row. */
+.cvm__add .dd-trigger {
+  height: 22px;
+  min-width: 60px;
+  flex: 0 0 auto;
+  font-size: 11px;
+  padding: 2px 6px;
+}
+/* Rename input + add-row input share one look: transparent, no box border,
+   text laid out exactly like the name span (no padding, same line-box), and an
+   animated underline that wipes in from the left on focus. <input> is a replaced
+   element (no ::before/::after), and animating background-size repaints every
+   frame (janky). So the input sits in a wrapper div (.cvm__field) whose ::after
+   is the underline, animated via transform: scaleX() — GPU-composited, smooth.
+   Box height = 1.5em to match the name span's line-height; padding:0 so the
+   text isn't shifted right of the span (inputs with horizontal padding render
+   text offset from a padding-less span of the same flex slot). */
+.cvm__field {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+}
+.cvm__name-input,
+.cvm__add-name {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  /* No fixed height: let line-height size the box exactly like the name span
+     (which has no height either — body line-height:1.5 * 14px = 21px). A fixed
+     height on a replaced element lets the UA place text off the span's baseline;
+     matching the span's line-box is what aligns the glyphs. padding:0 so the
+     text's left edge == the span's (no input text-indent drift). */
+  box-sizing: border-box;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  color: var(--text-primary);
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  line-height: 1.5;
+  outline: none;
+}
+/* Animated underline: a 2px accent strip pinned to the bottom of the wrapper,
+   scaleX(0) by default, scaleX(1) on focus-within — a left-to-right load bar.
+   transform (not background-size) so it runs on the compositor, not repaint. */
+.cvm__field::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 2px;
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 0.18s ease-out;
+  pointer-events: none;
+}
+.cvm__field:focus-within::after {
+  transform: scaleX(1);
+}
+.cvm__refs {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex: 0 0 auto;
+}
+.cvm__divider {
+  height: 1px;
+  background: var(--border);
+  margin: 6px 2px;
+  flex: 0 0 auto;
+}
+.cvm__add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* Horizontal padding = .cvm__list padding(2px) + .cvm__row padding(6px) so the
+     add-swatch lines up under each row's color swatch (rows sit inside the list,
+     the add row doesn't). */
+  padding: 4px 8px;
+  flex: 0 0 auto;
+}
+/* Add-swatch button: visually matches .cp-add-color (dashed border + cross).
+   Border (not outline) so the `.cp-popover *:focus` outline-reset doesn't wipe
+   the ring on click. The cross is centered with inset:0 + margin:auto — exact
+   for a fixed-size box, no %-of-border drift, no translate rounding. (.cp-add-color
+   uses top:50%/translate instead because ITS box is fluid (width:100% +
+   aspect-ratio:1) and its bars are %-sized to scale with it; inset/margin:auto
+   is the right tool for a fixed 18px box. Both land pixel-centered.) */
+.cvm__add-swatch {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  margin: 0;
+  border-radius: 3px;
+  border: 2px dashed var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: transform 0.1s, border-color 0.1s;
+  font-size: 0;
+}
+.cvm__add-swatch::before,
+.cvm__add-swatch::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  background: var(--text-muted);
+  border-radius: 1px;
+}
+.cvm__add-swatch::before { width: 10px; height: 2px; }   /* horizontal bar */
+.cvm__add-swatch::after  { width: 2px; height: 10px; }   /* vertical bar */
+.cvm__add-swatch:hover {
+  transform: scale(1.15);
+  border-color: var(--accent);
+}
+.cvm__add-swatch:hover::before,
+.cvm__add-swatch:hover::after {
+  background: var(--accent);
+}
+.cvm__add-kind {
+  /* native select kept minimal; dropdown.js does not wrap modal-internal selects. */
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 11px;
+  padding: 2px;
+  flex: 0 0 auto;
+}
+/* picker scope: denser, no kind tags (single-kind context). */
+.cvm--picker .cvm__row {
+  padding: 3px 4px;
+}
+/* Match the add row's padding/gap to the rows above so the add-swatch lines up
+   under each row's color swatch and the name input lines up under the names.
+   Rows sit inside .cvm__list (padding:2px), so their content starts at
+   list-padding(2px) + row-padding(4px) = 6px from the edge. The add row is a
+   direct child of .cvm (no list wrapper), so its horizontal padding must be 6px
+   to put the add-swatch under the row swatches. */
+.cvm--picker .cvm__add {
+  padding: 3px 6px;
+  gap: 8px;
+}
+/* The variable-mode popover host (inside a .cp-popover). Pads the manager and
+   caps its height so the list scrolls instead of growing the popover unbounded.
+   The popover (.cp-popover) is normally a fixed 220px; widen it to fit the
+   manager's add row (swatch + kind select + name input) so nothing overflows. */
+.cp-popover:has(.cp-var-host) {
+  width: 280px;
+}
+.cp-var-host {
+  padding: 6px;
+}
+.cp-var-host .cvm {
+  min-width: 0;
+  max-height: 280px;
+}
+/* A color swatch in variable mode: a dashed accent ring signals "this field
+   references a named variable" (right-click toggles back to a literal).
+   Shows ONLY while the popover is open (.cp-trigger--open), not on entering
+   var mode — all three swatch kinds get .cp-trigger--open from ColorPicker.attach
+   when their picker opens, so gating on it unifies them. */
+.color-swatch.ini-color-swatch--var.cp-trigger--open,
+.tint-color-swatch.layer-tint-swatch--var.cp-trigger--open,
+.tint-color-swatch.tint-color-swatch--var.cp-trigger--open {
+  outline: 2px dashed var(--accent);
+  outline-offset: 1px;
+}
+
 

@@ -182,6 +182,12 @@
   const T_DEL = () => T('colorPicker.deleteColor', '右键删除该颜色');
 
   function attach(triggerEl, opts) {
+    // Nested mode (opts.nested): this picker is a SECONDARY popover opened on
+    // top of a still-open variable-mode popover (editing a var's value from its
+    // row swatch). Skips the mutual-exclusion close so the host popover stays,
+    // layers above it (.cp-popover--nested), and defers key handling per
+    // createPopoverController. opts.parentPopover links it back to the host.
+    const nested = !!opts.nested;
     // Stamp a stable base class on every color-picker trigger (ini swatches,
     // layer/tint swatches). The --open modifier is layered on this base when the
     // popover is open, and the global dropdown coordinator's outside-click check
@@ -199,54 +205,243 @@
     //    reopen on the new swatch.
     //  - (if a different SYSTEM's dropdown is open it's handled by the else
     //    branch below via the coordinator.)
-    if (document.querySelector('.cp-popover')) {
-      const sameTrigger = activeTrigger === triggerEl;
-      // closeAll(false) → close sound. Re-clicking the same swatch toggles
-      // closed (return); a different swatch falls through to reopen below.
-      closeAll(false);
+    // A nested attach skips all of this — its host popover stays open.
+    // closeAllForce (not closeAll): after a host re-render replaced trigger
+    // nodes, or a var popover + nested picker stacking, _activeClose can point
+    // at only ONE of several live popovers — a plain closeAll leaves the rest
+    // open and every later click mis-fires ("won't open" / "won't close").
+    // Force-sweep guarantees a clean slate before opening.
+    // sameTrigger ALSO matches on the .cp-trigger--open marker: when the
+    // preview panel's live repaint re-applied it to a fresh swatch node (the
+    // old activeTrigger is dead), clicking that swatch must still toggle
+    // CLOSED, not close+reopen.
+    if (nested) {
+      // no mutual exclusion — layered on top of the host popover
+    } else if (document.querySelector('.cp-popover')) {
+      const sameTrigger = activeTrigger === triggerEl
+        || triggerEl.classList.contains('cp-trigger--open');
+      closeAllForce(false);
       if (sameTrigger) return;
     } else {
       // Another system's dropdown may be open — close it silently (the open
       // sound below covers the switch), then open this cp-popover.
       window.closeAllDropdowns({ silent: true });
     }
-    // Opening the popover (both adjust + normal paths) — a dropdown-style open.
+    // Opening the popover (all paths) — a dropdown-style open.
     if (window.Sfx) Sfx.play('dropdown-open');
 
-    function closePopover(silent) {
-      if (!silent && window.Sfx) Sfx.play('dropdown-close');
-      // Move focus to body BEFORE removing the popover, so the browser doesn't
-      // restore focus to the trigger element.
-      if (document.body) document.body.focus();
-      popover.remove();
-      // Drop the open-state highlight here too — this close path is used by the
-      // popover's own Enter/Escape handlers, which bypass module-level closeAll()
-      // (the only place that removed the class before). Without this the trigger
-      // kept its accent outline after the popover was gone.
-      triggerEl.classList.remove('cp-trigger--open');
-      activeTrigger = null;
-      activeForward = null;
-      _activeClose = null;
-      if (onMove) { document.removeEventListener('mousemove', onMove); }
-      if (onUp) { document.removeEventListener('mouseup', onUp); }
-      if (paletteRaf) { cancelAnimationFrame(paletteRaf); paletteRaf = null; }
-      if (unlistenWin) { try { unlistenWin(); } catch (_) {} unlistenWin = null; }
-      window.removeEventListener('resize', reposition);
-      document.removeEventListener('keydown', onKeydown, true);
-      if (opts.onClose) opts.onClose();
-    }
-    _activeClose = closePopover; // register for module-level closeAll()
-
     const popover = document.createElement('div');
-    popover.className = 'cp-popover';
+    popover.className = 'cp-popover' + (nested ? ' cp-popover--nested' : '');
     popover.tabIndex = -1; // focusable so key events land here (1/2/3 mode switch)
+
+    // ── Variable-mode picker: a popover hosting the ColorVarsManager so the
+    //    user picks/creates a named variable instead of a literal color. The
+    //    host (ini/tint/layer editor) supplies the kind + already-loaded vars
+    //    via opts.variableMode, so this branch stays api-free. It builds its
+    //    content + a guarded reposition closure, then hands them to the shared
+    //    createPopoverController (like adjust + normal), so it never touches the
+    //    normal-mode cleanup vars (onMove/onUp/paletteRaf) declared further down.
+    if (opts.variableMode) {
+      const vm = opts.variableMode;
+      popover.innerHTML = `<div class="cp-var-host"></div>`;
+      document.body.appendChild(popover);
+      const host = popover.querySelector('.cp-var-host');
+
+      const refresh = () => {
+        ColorVarsManager.renderInto(host, {
+          scope: 'picker',
+          kind: vm.kind,
+          addKind: vm.kind,
+          vars: vm.vars || [],
+          selectedName: vm.selectedName,
+          // Selecting a var WRITES it to the field (onPickVar) but keeps the
+          // picker open — the row just highlights as the active selection. The
+          // user closes via outside-click / Esc / Ctrl+E, same as the toolbar
+          // manager. (Per design: "selecting stays open".)
+          // NOTE: we toggle the selected class IN PLACE rather than calling
+          // refresh(). A full rebuild would destroy the rows mid-double-click,
+          // making rename (dblclick) never fire — single-click fires first on
+          // every dblclick. In-place highlight keeps the row alive for dblclick.
+          onSelect: (v) => {
+            vm.selectedName = { kind: v.kind, name: v.name };
+            host.querySelectorAll('.cvm__row').forEach(r => {
+              const sel = r.dataset.kind === v.kind && r.dataset.name === v.name;
+              r.classList.toggle('cvm__row--selected', sel);
+            });
+            if (vm.onPickVar) vm.onPickVar(v.kind, v.name);
+          },
+          // Adding a var creates it, then refreshes the list IN PLACE (re-fetch
+          // from the cache). The picker stays open — no close/reopen flicker.
+          onAdd: async (kind, name) => {
+            if (vm.onAdd) await vm.onAdd(kind, name);
+            // Re-fetch the (now-updated) var list and re-render in place.
+            const skin = (typeof state !== 'undefined' && state && state.get) ? state.get('selectedSkin') : '';
+            if (skin) vm.vars = await ColorVarCache.list(skin, vm.kind);
+            refresh();
+          },
+          // Right-click a row → delete (per design). Cache handles cross-component
+          // invalidation + notify; we just re-fetch this kind's list and refresh.
+          onDelete: async (v) => {
+            const skin = (typeof state !== 'undefined' && state && state.get) ? state.get('selectedSkin') : '';
+            if (skin) {
+              await ColorVarCache.remove(skin, v.id);
+              vm.vars = await ColorVarCache.list(skin, vm.kind);
+            }
+            // If the deleted var was the active selection, drop the highlight.
+            if (vm.selectedName && vm.selectedName.kind === v.kind && vm.selectedName.name === v.name) {
+              vm.selectedName = null;
+            }
+            refresh();
+          },
+          // Double-click a row → rename (per design). Cache rewrites every ref
+          // across presets/groups; re-fetch + refresh so the list shows the new
+          // name. If the renamed var was selected, keep the highlight on it.
+          onRename: async (v, newName) => {
+            const skin = (typeof state !== 'undefined' && state && state.get) ? state.get('selectedSkin') : '';
+            if (skin) {
+              await ColorVarCache.rename(skin, v.kind, v.name, newName);
+              vm.vars = await ColorVarCache.list(skin, vm.kind);
+            }
+            if (vm.selectedName && vm.selectedName.kind === v.kind && vm.selectedName.name === v.name) {
+              vm.selectedName = { kind: v.kind, name: newName };
+            }
+            refresh();
+          },
+          // Tint blend-mode dropdown — same edit the toolbar manager offers.
+          // Upsert preserves the other fields; mutate v.mode in place (vm.vars
+          // holds the same objects) so later re-renders match. NO refresh() —
+          // a re-render would destroy the open dd-menu's trigger (and the
+          // change events it still needs); the row's trigger label already
+          // shows the new mode via Dropdown's own change listener.
+          // Editors referencing this var repaint via ColorVarCache.subscribe.
+          onModeChange: async (v, mode) => {
+            const skin = (typeof state !== 'undefined' && state && state.get) ? state.get('selectedSkin') : '';
+            v.mode = mode;
+            if (skin) {
+              await ColorVarCache.upsert(skin, {
+                id: v.id, kind: v.kind, name: v.name, value: v.value,
+                mode, hueShift: v.hueShift, satShift: v.satShift, lightShift: v.lightShift,
+              });
+            }
+          },
+          // Swatch click → edit the var's concrete VALUE, same as the toolbar
+          // manager, but as a NESTED picker layered on top of this popover (the
+          // var list stays open underneath). The row's swatch is a live anchor
+          // (the popover isn't torn down). Clicking another row's swatch swaps
+          // the nested editor; clicking back on the var list closes it.
+          onSwatchClick: (v) => {
+            const skin = (typeof state !== 'undefined' && state && state.get) ? state.get('selectedSkin') : '';
+            if (!skin) return;
+            // One nested editor at a time, WITH toggle semantics: clicking the
+            // SAME swatch again closes the nested picker (no reopen); clicking
+            // another row's swatch swaps it. closeAll only reaches the nested
+            // picker (it installed last, so _activeClose is its controller);
+            // this host popover survives. activeTrigger is the nested picker's
+            // anchor — compare BEFORE closing.
+            const row = host.querySelector(`.cvm__row[data-kind="${v.kind}"][data-name="${CSS.escape(v.name)}"]`);
+            const anchor = row ? row.querySelector('.cvm__swatch') : null;
+            if (!anchor) return;
+            if (_nestedPopover && _nestedPopover.isConnected) {
+              // Compare by VARIABLE identity, not node identity: a list
+              // refresh() (add/delete/rename) rebuilds the rows, so the live
+              // anchor may not be the node the nested picker was anchored to.
+              const same = _nestedVarKey === `${v.kind}:${v.name}`;
+              closeAll(true);
+              if (same) return;   // toggle-close
+            }
+            const isTint = v.kind === 'tint';
+            // Trailing-debounce the upsert (a drag fires many onChange ticks;
+            // one IPC + notify storm per tick made every referencing preview
+            // repaint mid-drag — the visible jitter). Same pattern as the
+            // use-mode preview panel's adjust picker. Flush on close.
+            let pending = null;
+            let lastVal = v.value;
+            const flush = () => {
+              if (pending) { clearTimeout(pending); pending = null; }
+              if (lastVal === v.value) return;
+              v.value = lastVal;
+              ColorVarCache.upsert(skin, {
+                id: v.id, kind: v.kind, name: v.name, value: lastVal,
+                mode: v.mode, hueShift: v.hueShift, satShift: v.satShift, lightShift: v.lightShift,
+              });
+            };
+            ColorPicker.attach(anchor, {
+              nested: true,
+              parentPopover: popover,
+              type: (v.kind === 'rgba' || isTint) ? 'rgba' : 'rgb',
+              value: v.value,
+              alphaPercent: isTint,
+              onChange: (out) => {
+                const val = typeof out === 'string' ? out : (out && out.str);
+                if (!val) return;
+                lastVal = val;
+                // reflect the new swatch color immediately (local, no IPC).
+                anchor.style.background = ColorVarsManager.swatchBackground(val);
+                if (!pending) pending = setTimeout(flush, 150);
+              },
+              onClose: flush,
+            });
+            // Stamp the var identity for the toggle check above; cleared by
+            // the nested controller's close (ctx.nested branch).
+            _nestedVarKey = `${v.kind}:${v.name}`;
+          },
+        });
+        // NOTE: do NOT reposition on every refresh. The normal + adjust picker
+        // paths position ONCE on open (and on window resize) and then stay put —
+        // their content is fixed-size. Re-anchoring here on every content change
+        // (select/add/delete/rename) would jump the popover, because the trigger
+        // swatch's getBoundingClientRect shifts when it loses :hover scale the
+        // moment the pointer moves into the popover. Position once, like them.
+      };
+
+      // Variable picker reposition: like basicReposition BUT guarded against a
+      // detached/collapsed trigger. The host editors (ini/layer/tint) rebuild their
+      // stages on every write, which can momentarily detach or collapse the trigger
+      // swatch — getBoundingClientRect then returns {0,0,0,0} and a naive re-anchor
+      // would fling the popover to the window's top-left. We cache the last good
+      // {left,top} and reuse it while the trigger is unhealthy, and flip to the
+      // right side if the trigger sits near the left edge (the popover opens left).
+      let lastPos = null;
+      const variableReposition = () => {
+        if (!popover.parentNode) return;
+        const attached = triggerEl.parentNode && triggerEl.isConnected;
+        const r = attached ? triggerEl.getBoundingClientRect() : null;
+        const healthy = r && (r.width > 1 || r.height > 1);
+        if (!healthy) {
+          if (lastPos) { popover.style.left = lastPos.left + 'px'; popover.style.top = lastPos.top + 'px'; }
+          return;
+        }
+        const pw = popover.offsetWidth, ph = popover.offsetHeight;
+        const left = r.left - pw - 6;
+        let top = r.top;
+        if (top + ph > window.innerHeight - 20) top = window.innerHeight - ph - 20;
+        const finalLeft = left < 8 ? (r.right + 6) : left;
+        popover.style.left = finalLeft + 'px';
+        popover.style.top = top + 'px';
+        lastPos = { left: finalLeft, top };
+      };
+
+      activeForward = null;
+      // Render content FIRST so popover.offsetHeight is accurate when the
+      // controller positions on install(). refresh() intentionally knows nothing
+      // about positioning — re-anchoring on every content change was the jitter
+      // bug (the trigger swatch unscales when the pointer enters the popover).
+      refresh();
+      const controller = createPopoverController({
+        triggerEl,
+        popover,
+        onClose: opts.onClose,
+        reposition: variableReposition,
+      });
+      controller.install();
+      return;
+    }
 
     // ── PS-style adjust picker (hue-shift mode): 4 standalone sliders ──
     // Hue -180..180, Sat -100..100, Light -100..100, Opacity 0..100.
     // onChange returns { hue, sat, light, alpha } (object, not a color string).
-    // Built as a self-contained path with its OWN close handler so it never
-    // touches the normal-mode cleanup vars (onMove/onUp/unlistenWin) declared
-    // further down (which would be in their temporal-dead-zone on close).
+    // Builds its sliders + reposition (basicReposition), then hands them to the
+    // shared createPopoverController. No normal-mode cleanup vars needed.
     if (adjust) {
       const seed = (opts.value && typeof opts.value === 'object') ? opts.value : {};
       const st = {
@@ -362,66 +557,18 @@
       }
       channels.forEach(bindAdjustSlider);
 
-      activeTrigger = triggerEl;
-      triggerEl.classList.add('cp-trigger--open');
       // Adjust mode has no external text input to forward; no-op.
       activeForward = null;
-
-      function adjustClose(silent) {
-        if (!silent && window.Sfx) Sfx.play('dropdown-close');
-        if (document.body) document.body.focus();
-        popover.remove();
-        // Same highlight cleanup as the main closePopover — without it this
-        // path (the hue-shift adjust popover's own close) leaves the accent
-        // outline on the trigger.
-        triggerEl.classList.remove('cp-trigger--open');
-        activeTrigger = null;
-        activeForward = null;
-        _activeClose = null;
-        window.removeEventListener('resize', adjustReposition);
-        document.removeEventListener('keydown', adjustKeydown, true);
-        if (opts.onClose) opts.onClose();
-      }
-      _activeClose = adjustClose;
-
-      function adjustReposition() {
-        if (!popover.parentNode) return;
-        const r = triggerEl.getBoundingClientRect();
-        const pw = popover.offsetWidth, ph = popover.offsetHeight;
-        const left = r.left - pw - 6;
-        let top = r.top;
-        if (top + ph > window.innerHeight - 20) top = window.innerHeight - ph - 20;
-        popover.style.left = left + 'px';
-        popover.style.top = top + 'px';
-      }
-      const adjustKeydown = (e) => {
-        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'e') { adjustClose(); return; }
-        if (e.ctrlKey || e.metaKey) return;
-        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); adjustClose(); }
-        else if (e.key === 'Enter') {
-          e.preventDefault(); e.stopPropagation();
-          const ae = document.activeElement;
-          if (ae && ae.tagName === 'INPUT' && popover.contains(ae)) ae.blur();
-          else adjustClose();
-        } else { e.stopPropagation(); }
-      };
-      document.addEventListener('keydown', adjustKeydown, true);
-      window.addEventListener('resize', adjustReposition);
-
-      setTimeout(() => {
-        document.addEventListener('mousedown', function onOutside(e) {
-          if (!popover.contains(e.target) && e.target !== triggerEl) {
-            // Silent only for a cross-system switch (dd-trigger / toolbar); a
-            // different color swatch is a normal close+open within one picker.
-            adjustClose(targetsAnotherDropdown(e.target, triggerEl));
-            document.removeEventListener('mousedown', onOutside);
-          }
-        });
-      }, 0);
-
+      // Render content FIRST so popover.offsetHeight is accurate when the
+      // controller positions on install().
       renderAdjust();
-      adjustReposition();
-      popover.focus();
+      const controller = createPopoverController({
+        triggerEl,
+        popover,
+        onClose: opts.onClose,
+        reposition: () => basicReposition(triggerEl, popover),
+      });
+      controller.install();
       return;
     }
 
@@ -807,11 +954,9 @@
     updatePaletteCursor();
     renderCompSliders();
     syncHexInput();
-    // Position after content has rendered so offsetHeight is accurate (the
-    // initial reposition() that ran before append measured an empty popover).
-    reposition();
     // Focus the popover itself (not an input) so 1/2/3 switch modes directly,
-    // and the trigger loses focus (no lingering highlight).
+    // and the trigger loses focus (no lingering highlight). Positioning happens
+    // once in controller.install() below, after all content has rendered.
     popover.focus();
 
     // Palette events
@@ -821,8 +966,9 @@
       setFromPalette(e.clientX - rect.left, e.clientY - rect.top, rect);
     });
 
-    // Global mouse move/up. Stored so closePopover can remove them (otherwise
-    // every open leaks two document-level listeners + their closure).
+    // Global mouse move/up. Stored so the popover controller's extraCleanup can
+    // remove them on close (otherwise every open leaks two document-level
+    // listeners + their closure).
     const onMove = (e) => {
       if (draggingPalette) {
         const rect = paletteCanvas.getBoundingClientRect();
@@ -929,106 +1075,74 @@
       lastValid = formatOutput(current, type);
       updateAllUI(silent);
     }
-    // Register this popover as active so an external input (INI row's color box) can
-    // forward typed values into it. silent=true skips onChange (the caller owns iniEdits).
-    activeTrigger = triggerEl;
-    triggerEl.classList.add('cp-trigger--open');
+    // External input forwarding (INI row's color box pushes typed values in).
+    // activeForward is set BEFORE install() so forwardInput() works from the
+    // moment the popover opens; the controller nulls it on close.
     activeForward = function (value) {
       if (isIncompleteBlack(value)) return; // incomplete typing — leave picker alone
       applyValue(value, true);
     };
-    // The popover is a self-contained unit: intercept keydown at the document
-    // level (capture) so it works regardless of where focus is (popover, trigger,
-    // or body). Without this, keys pressed while focus is outside the popover
-    // would reach the global shortcut handler and switch tabs/mode under the
-    // open picker.
-    const onKeydown = (e) => {
-      // Ctrl+E (toggle-mode) closes the picker and passes through so the mode
-      // can switch. Other Ctrl combos (Ctrl+S save, Ctrl+A/C/V in the hex box)
-      // pass through WITHOUT closing — they're valid within the picker.
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'e') {
-        closeAll();
-        return;
-      }
-      // Let all other Ctrl/Cmd shortcuts pass through untouched.
-      if (e.ctrlKey || e.metaKey) return;
-      // Let only Enter/Escape close; stop everything else from leaking out.
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        closePopover();
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        e.stopPropagation();
-        // First Enter commits the focused input (blur → input/change fires,
-        // syncing the value); a second Enter (no input focused) closes the popover.
-        const ae = document.activeElement;
-        if (ae && ae.tagName === 'INPUT' && popover.contains(ae)) {
-          ae.blur();
-        } else {
-          closePopover();
+    // Tauri window move/resize re-anchor. Declared up front so extraCleanup can
+    // capture the variable (it's assigned async by the promise below). The
+    // controller's own window-resize listener is the webview-level fallback.
+    let unlistenWin = null;
+    const controller = createPopoverController({
+      triggerEl,
+      popover,
+      nested,
+      parentPopover: opts.parentPopover || null,
+      onClose: opts.onClose,
+      // 1/2/3 switch entry mode (HSB / RGB / Lab — the tag order). Only when no
+      // text input is focused, so typing digits in the hex/number boxes works.
+      // Returns true for ANY digit key (even while typing) so the core's default
+      // branch (which stopPropagation's) never swallows a typed digit before it
+      // reaches the input — matching the old onKeydown where digits fell through
+      // untouched. The switch only fires when not typing.
+      keydownExtras: (e) => {
+        if (e.key === '1' || e.key === '2' || e.key === '3') {
+          const ae = document.activeElement;
+          const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA');
+          if (!typing) {
+            e.preventDefault();
+            e.stopPropagation();
+            const modes = ['hsv', 'rgb', 'lab'];
+            setActiveMode(modes[parseInt(e.key, 10) - 1]);
+          }
+          return true;
         }
-      } else if (e.key === '1' || e.key === '2' || e.key === '3') {
-        // 1/2/3 switch entry mode (HSB / RGB / Lab — the tag order). Only when
-        // no text input is focused, so typing digits in the hex/number boxes works.
-        const ae = document.activeElement;
-        const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA');
-        if (!typing) {
-          e.preventDefault();
-          e.stopPropagation();
-          const modes = ['hsv', 'rgb', 'lab'];
-          setActiveMode(modes[parseInt(e.key, 10) - 1]);
-        }
-      } else {
-        e.stopPropagation();
-      }
-    };
-    document.addEventListener('keydown', onKeydown, true);
-
-    // Close on outside click. mousedown fires BEFORE the other element's click
-    // handler opens its popover: if the target is a DIFFERENT dropdown system's
-    // trigger (dd-trigger / toolbar switch), close SILENTLY so the switch plays
-    // only the new popover's open sound. A click anywhere else — including a
-    // different color swatch (same picker, another row) — is a genuine close and
-    // plays dropdown-close (then that swatch's open plays dropdown-open).
-    setTimeout(() => {
-      document.addEventListener('mousedown', function onOutside(e) {
-        if (!popover.contains(e.target) && e.target !== triggerEl) {
-          closePopover(targetsAnotherDropdown(e.target, triggerEl));
-          document.removeEventListener('mousedown', onOutside);
-        }
-      });
-    }, 0);
+        return false;
+      },
+      reposition: () => basicReposition(triggerEl, popover),
+      // Normal-only teardown: the palette-drag document listeners + the rAF
+      // coalescer + the Tauri window listeners. The controller has already
+      // removed the popover + its own core listeners by the time this runs.
+      extraCleanup: () => {
+        if (onMove) { document.removeEventListener('mousemove', onMove); }
+        if (onUp) { document.removeEventListener('mouseup', onUp); }
+        if (paletteRaf) { cancelAnimationFrame(paletteRaf); paletteRaf = null; }
+        if (unlistenWin) { try { unlistenWin(); } catch (_) {} unlistenWin = null; }
+      },
+    });
 
     // Re-anchor the popover when the OS window moves/resizes — keep it glued to
     // its trigger instead of drifting away (or closing, which interrupted edits).
-    let unlistenWin = null;
     try {
       const T = window.__TAURI__;
       if (T && T.window) {
         const win = T.window.getCurrentWindow();
         let done = 0;
-        const finish = () => { if (done++) return; reposition(); };
+        const finish = () => { if (done++) return; controller.repositionNow(); };
         Promise.all([win.onMoved(finish), win.onResized(finish)]).then(fns => {
           unlistenWin = () => { fns.forEach(f => { try { f(); } catch (_) {} }); };
         });
       }
     } catch (_) { /* Tauri unavailable — ignore */ }
-    // Fallback: webview-level resize (covers window resize even if the Tauri
-    // window events above don't fire in this build).
-    window.addEventListener('resize', reposition);
-    function reposition() {
-      if (!popover.parentNode) return;
-      const r = triggerEl.getBoundingClientRect();
-      const pw = popover.offsetWidth, ph = popover.offsetHeight;
-      // Right edge flush with the trigger's left edge; top aligned with the
-      // trigger. Only clamp the bottom (shift up if it would overflow).
-      const left = r.left - pw - 6;
-      let top = r.top;
-      if (top + ph > window.innerHeight - 20) top = window.innerHeight - ph - 20;
-      popover.style.left = left + 'px';
-      popover.style.top = top + 'px';
-    }
+
+    controller.install();
+    // Track the nested picker so the host popover's keydown can defer to it
+    // (cleared by the controller's close via ctx.nested).
+    if (nested) _nestedPopover = popover;
+    return controller;
   }
 
   // Currently-open popover, keyed by its trigger element. forwardInput lets an
@@ -1036,15 +1150,196 @@
   // open picker without re-firing onChange (avoids an echo loop back into that box).
   let activeTrigger = null;
   let activeForward = null;
-  let _activeClose = null; // bound closePopover of the currently-open popover
+  let _activeClose = null; // bound close fn of the currently-open popover
+  // The secondary picker layered over a still-open variable-mode popover
+  // (see attach's nested mode). The host popover's keydown defers while it
+  // is open; cleared by the nested controller's close().
+  let _nestedPopover = null;
+  // "kind:name" of the var the nested picker is editing — a stable identity
+  // across list re-renders (see onSwatchClick's toggle check).
+  let _nestedVarKey = null;
+
+  // Basic one-shot positioning shared by the normal + adjust pickers: anchor the
+  // popover to the LEFT of the trigger, top-aligned, clamping only the bottom edge
+  // so it never overflows. The variable picker does NOT use this — it needs a
+  // disconnected-trigger guard + left-edge flip (its trigger can be rebuilt by the
+  // host mid-open), so it keeps its own guarded reposition closure.
+  function basicReposition(triggerEl, popover) {
+    if (!popover.parentNode) return;
+    const r = triggerEl.getBoundingClientRect();
+    const pw = popover.offsetWidth, ph = popover.offsetHeight;
+    const left = r.left - pw - 6;
+    let top = r.top;
+    if (top + ph > window.innerHeight - 20) top = window.innerHeight - ph - 20;
+    popover.style.left = left + 'px';
+    popover.style.top = top + 'px';
+  }
+
+  // Shared popover controller — the single source of truth for the mechanics that
+  // every picker variant (variable / adjust / normal) needs: the close path, the
+  // document-level capture keydown, the window-resize re-anchor, and the
+  // outside-click mousedown. Previously each branch re-implemented all four (and
+  // the variable copy drifted, causing the jitter + Enter/Esc bugs). Each branch
+  // now builds its content + closures and hands them to this factory; the factory
+  // owns the lifecycle. Called per-open from attach() AFTER the branch has defined
+  // its closures — this ordering is deliberate, so the factory's close handler can
+  // reference branch-supplied cleanup fns (extraCleanup) without any forward
+  // declarations or temporal-dead-zone traps.
+  //
+  // ctx: { triggerEl, popover, onClose?, extraCleanup?, keydownExtras?, reposition }
+  //   - reposition(): branch-supplied positioning fn (basicReposition or a guarded
+  //     variant). Called on open + window resize.
+  //   - extraCleanup(): optional, runs AFTER core teardown, BEFORE onClose. Normal
+  //     uses it for palette-drag listener removal + raf cancel + Tauri unlisten.
+  //   - keydownExtras(e): optional, called first in the keydown handler. Return
+  //     truthy to short-circuit the core's default key handling (normal's 1/2/3
+  //     mode-switch); return falsy to let the defaults run.
+  // Returns api: { close(silent), repositionNow(), install() }.
+  function createPopoverController(ctx) {
+    const { triggerEl, popover } = ctx;
+    let closed = false;
+    let onKeydown = null;
+    let onResize = null;
+    let onOutside = null;
+    let outsideTimer = null;
+
+    function teardownListeners() {
+      if (onKeydown) { document.removeEventListener('keydown', onKeydown, true); onKeydown = null; }
+      if (onResize) { window.removeEventListener('resize', onResize); onResize = null; }
+      if (outsideTimer) { clearTimeout(outsideTimer); outsideTimer = null; }
+      if (onOutside) { document.removeEventListener('mousedown', onOutside); onOutside = null; }
+    }
+
+    const api = {
+      close(silent) {
+        if (closed) return;
+        closed = true;
+        if (ctx.nested) { _nestedPopover = null; _nestedVarKey = null; }
+        if (!silent && window.Sfx) Sfx.play('dropdown-close');
+        // Move focus to body BEFORE removing the popover so the browser doesn't
+        // restore focus to the trigger.
+        if (document.body) document.body.focus();
+        popover.remove();
+        // Drop the open-state highlight — every close path must clear it (the
+        // popover's own Enter/Escape handlers bypass module-level closeAll()).
+        triggerEl.classList.remove('cp-trigger--open');
+        activeTrigger = null;
+        activeForward = null;
+        _activeClose = null;
+        teardownListeners();
+        if (typeof ctx.extraCleanup === 'function') ctx.extraCleanup();
+        if (typeof ctx.onClose === 'function') ctx.onClose();
+      },
+      repositionNow() {
+        if (popover.parentNode) ctx.reposition();
+      },
+      install() {
+        if (!popover.parentNode) document.body.appendChild(popover);
+        onResize = () => api.repositionNow();
+        onKeydown = (e) => {
+          // An open dd-menu (secondary dropdown inside this popover) owns the
+          // keys — don't intercept its arrows/Enter/Esc or stopPropagation its
+          // navigation before the dropdown's own handler sees them.
+          if (document.querySelector('.dd-menu')) return;
+          // A nested picker is layered on top — its controller owns the keys.
+          // The host defers entirely (Enter/Esc must reach the nested one).
+          if (!ctx.nested && _nestedPopover && _nestedPopover.isConnected) return;
+          // Branch-specific keys first (e.g. normal's 1/2/3 mode-switch). A truthy
+          // return means "handled" — skip the core defaults.
+          if (typeof ctx.keydownExtras === 'function' && ctx.keydownExtras(e)) return;
+          // Ctrl+E (toggle-mode) closes and passes through so the mode can switch.
+          // Other Ctrl combos (Ctrl+S save, Ctrl+A/C/V in an input) pass through
+          // WITHOUT closing — valid within the picker.
+          if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'e') {
+            api.close(false);
+            return;
+          }
+          if (e.ctrlKey || e.metaKey) return;
+          // Enter / Escape: if a text input inside the popover is focused, let the
+          // event pass through to it (target phase) so the input's OWN keydown
+          // handler runs first — different inputs give Enter/Escape different
+          // meanings (rename commits, add-row adds a var, the hex box syncs via
+          // InputConfirm). The input decides; we only close the popover when no
+          // input is focused (second Enter/Escape). We do NOT preventDefault or
+          // stopPropagation for the input-focused case, so the input's handler
+          // (and InputConfirm) still receives the event. Typing into inputs works
+          // regardless (stopPropagation controls propagation, not the default).
+          if (e.key === 'Enter' || e.key === 'Escape') {
+            const ae = document.activeElement;
+            if (ae && ae.tagName === 'INPUT' && popover.contains(ae)) {
+              return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            api.close(false);
+          } else {
+            e.stopPropagation();
+          }
+        };
+        document.addEventListener('keydown', onKeydown, true);
+        window.addEventListener('resize', onResize);
+
+        // Outside-click close (silent only for a cross-system dropdown switch —
+        // another .cp-trigger swatch is a normal audible close+open within this
+        // picker). setTimeout(0) so the mousedown that OPENED the popover doesn't
+        // immediately close it. Stored on onOutside so close() can remove it when
+        // the popover is closed by closeAll() rather than by the click itself.
+        //
+        // Another color swatch is deliberately NOT closed here: mousedown fires
+        // before that swatch's click → its attach() sees the still-open popover
+        // and does the close+open in one step. Closing here would eat the switch
+        // (the click lands on a popover that's already gone, needing a second
+        // click to open the target). Match every known swatch selector (a swatch
+        // only gets .cp-trigger once it's been attach()ed once, so the explicit
+        // list also covers a swatch's first-ever open).
+        const SWATCH_SEL = '.cp-trigger, .cvm__swatch, .color-swatch, .tint-color-swatch';
+        outsideTimer = setTimeout(() => {
+          onOutside = function (e) {
+            if (popover.contains(e.target) || e.target === triggerEl) return;
+            // A dd-menu opened from inside this popover is a secondary menu —
+            // its items live in body, so without this check they'd read as an
+            // outside click and close this popover out from under the menu.
+            if (e.target.closest && e.target.closest('.dd-menu')) return;
+            // ANY swatch click must survive to the swatch's own click handler,
+            // which owns the open/toggle/swap decision — checked BEFORE the
+            // nested host-popover branch below. A var swatch lives INSIDE the
+            // host popover, so that branch would close the nested picker on
+            // MOUSEDOWN (whenever the anchor node was rebuilt by a refresh and
+            // no longer matches triggerEl), and the following click would then
+            // re-attach — reading as "reopen" instead of toggle-close.
+            if (e.target.closest && e.target.closest(SWATCH_SEL)) return;
+            if (ctx.nested) {
+              // Secondary picker: clicking back on its HOST popover hands
+              // control back — close (only the nested one) and let the host
+              // popover receive the click.
+              if (ctx.parentPopover && ctx.parentPopover.contains(e.target)) { api.close(true); return; }
+            } else if (e.target.closest && e.target.closest('.cp-popover')) {
+              // Host (or plain picker): a nested picker layered on top is not
+              // an outside click — clicks inside it belong to the nested one.
+              return;
+            }
+            api.close(targetsAnotherDropdown(e.target, triggerEl));
+          };
+          document.addEventListener('mousedown', onOutside);
+        }, 0);
+
+        activeTrigger = triggerEl;
+        triggerEl.classList.add('cp-trigger--open');
+        _activeClose = api.close;
+        api.repositionNow();
+        popover.focus();
+      },
+    };
+    return api;
+  }
 
   // Does a mousedown target land on a DIFFERENT dropdown SYSTEM's trigger/menu
   // (a dd-trigger, an open dd-menu, or the toolbar lang/vol switches)? Used by
-  // the cp-popover's outside-click handler: mousedown fires BEFORE the other
-  // element's click opens its popover, so a naive closePopover() here would play
-  // dropdown-close AND then the other popover's dropdown-open — a double sound
-  // on a cross-system switch. When the target IS another system's trigger we
-  // close SILENTLY (the upcoming open sound covers the switch).
+  // the popover controller's outside-click handler: mousedown fires BEFORE the
+  // other element's click opens its popover, so a naive audible close here would
+  // play dropdown-close AND then the other popover's dropdown-open — a double
+  // sound on a cross-system switch. When the target IS another system's trigger
+  // we close SILENTLY (the upcoming open sound covers the switch).
   // NOTE: another .cp-trigger (a different color swatch in the same picker) is
   // deliberately NOT matched here — moving between swatches of the SAME picker
   // is a normal close+open within one system, so it plays both sounds.
@@ -1060,14 +1355,14 @@
     }
   }
 
-  window.ColorPicker = { attach, forwardInput, parseColor, formatOutput, closeAll, setUserColors };
   // Register this system's closer with the global dropdown coordinator so that
   // opening a dd-menu / toolbar popover silently closes an open cp-popover (and
-  // vice versa). closeAll(silent) forwards to the bound closePopover/adjustClose.
+  // vice versa). closeAll(silent) forwards to the bound controller api.close.
   if (typeof window.registerDropdownCloser === 'function') {
     window.registerDropdownCloser((opts) => closeAll(!!(opts && opts.silent)));
   }
-  // Close any open popover (called by the global ESC/Enter handler).
+  // Close any open popover (called by the dropdown coordinator, editor var-mode
+  // toggles, and attach()'s "already-open" reopen path).
   // `silent` (true) skips the dropdown-close sound — used when closing BECAUSE
   // another dropdown is opening (mutual exclusion), matching the lang/vol
   // closeToolbarPopovers({silent:true}) pattern: a switch shouldn't play the
@@ -1077,4 +1372,22 @@
     if (activeTrigger) activeTrigger.classList.remove('cp-trigger--open');
     if (typeof _activeClose === 'function') _activeClose(silent);
   }
+  // Belt-and-suspenders cleanup: remove EVERY .cp-popover from the DOM and reset
+  // the module open-state, regardless of _activeClose. Used when toggling into a
+  // different picker mode (right-click var toggle, hue↔solid switch) where the
+  // reopen must start from a guaranteed-clean slate — if a prior toggle left a
+  // "zombie" popover (e.g. its close path didn't fully run, or a leaked listener
+  // re-pointed _activeClose), closeAll() alone could miss it. This is idempotent
+  // and never throws, so it's safe to call before every mode-switch reopen.
+  function closeAllForce(silent) {
+    try { closeAll(silent); } catch (_) {}
+    // Sweep any popover that survived the bound close (zombie / orphaned).
+    document.querySelectorAll('.cp-popover').forEach(p => { try { p.remove(); } catch (_) {} });
+    document.querySelectorAll('.cp-trigger--open').forEach(t => t.classList.remove('cp-trigger--open'));
+    activeTrigger = null;
+    activeForward = null;
+    _activeClose = null;
+  }
+
+  window.ColorPicker = { attach, forwardInput, parseColor, formatOutput, closeAll, closeAllForce, setUserColors };
 })();

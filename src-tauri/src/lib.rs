@@ -283,6 +283,51 @@ fn groups_set_actions(app: AppHandle, skin_name: String, group_id: i64, actions:
         Err(e) => wrap_err(&e),
     }
 }
+// ── Color variables (per-skin) ──
+#[tauri::command]
+fn color_vars_list(app: AppHandle, skin_name: String) -> Value {
+    let sp = match resolve_skin(&app, &skin_name) { Ok(s) => s, Err(e) => return e };
+    match preset_manager::list_color_vars(&sp) {
+        Ok(vars) => wrap_ok(json!(vars)),
+        Err(e) => wrap_err(&e),
+    }
+}
+#[tauri::command]
+fn color_vars_ref_counts(app: AppHandle, skin_name: String) -> Value {
+    let sp = match resolve_skin(&app, &skin_name) { Ok(s) => s, Err(e) => return e };
+    match preset_manager::color_vars_ref_counts(&sp) {
+        Ok(counts) => wrap_ok(json!(counts)),
+        Err(e) => wrap_err(&e),
+    }
+}
+#[tauri::command]
+fn color_vars_upsert(app: AppHandle, skin_name: String, var: Value) -> Value {
+    let sp = match resolve_skin(&app, &skin_name) { Ok(s) => s, Err(e) => return e };
+    let v: preset_manager::ColorVar = match serde_json::from_value(var) {
+        Ok(v) => v,
+        Err(e) => return wrap_err(&format!("invalid var: {}", e)),
+    };
+    match preset_manager::upsert_color_var(&sp, &v) {
+        Ok(id) => wrap_ok(json!(id)),
+        Err(e) => wrap_err(&e),
+    }
+}
+#[tauri::command]
+fn color_vars_rename(app: AppHandle, skin_name: String, kind: String, old_name: String, new_name: String) -> Value {
+    let sp = match resolve_skin(&app, &skin_name) { Ok(s) => s, Err(e) => return e };
+    match preset_manager::rename_color_var(&sp, &kind, &old_name, &new_name) {
+        Ok(_) => wrap_ok(json!(true)),
+        Err(e) => wrap_err(&e),
+    }
+}
+#[tauri::command]
+fn color_vars_delete(app: AppHandle, skin_name: String, id: i64) -> Value {
+    let sp = match resolve_skin(&app, &skin_name) { Ok(s) => s, Err(e) => return e };
+    match preset_manager::delete_color_var(&sp, id) {
+        Ok(_) => wrap_ok(json!(true)),
+        Err(e) => wrap_err(&e),
+    }
+}
 #[tauri::command]
 fn groups_apply(app: AppHandle, skin_name: String, group_id: i64, preset_ids: Option<Vec<i64>>, own_actions_only: Option<bool>) -> Value {
     let sp = match resolve_skin(&app, &skin_name) { Ok(s) => s, Err(e) => return e };
@@ -881,6 +926,7 @@ pub fn run() {
             skins_scan, skins_read_ini, skins_get_path,
             presets_scan, presets_load, presets_save, presets_delete, presets_delete_multiple, presets_apply, presets_apply_multiple,
             groups_add, groups_remove, groups_rename, groups_move_preset, groups_move, groups_reorder, groups_set_collapsed, groups_set_collapsed_batch, groups_delete_recursive, groups_set_shortcut, groups_set_description, groups_set_preview, groups_set_actions, groups_apply, groups_flatten_subgroups, set_table_state, skin_set_meta, clone_table_state_for_groups,
+            color_vars_list, color_vars_ref_counts, color_vars_upsert, color_vars_rename, color_vars_delete,
             image_get_preview, file_exists,
             shortcuts_load, shortcuts_save,
             prefs_get_mute_ini_warn, prefs_set_mute_ini_warn, prefs_get_locale, prefs_set_locale, prefs_get_user_colors, prefs_set_user_colors, prefs_get_volume, prefs_set_volume, prefs_get_audio_muted, prefs_set_audio_muted,

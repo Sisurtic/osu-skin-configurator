@@ -116,8 +116,12 @@
   function open(selectEl, trigger) {
     // Close any open dropdown across ALL systems (another .dd-menu, a
     // cp-popover, a toolbar popover) silently — the open sound below is the
-    // only one that should play on a switch.
-    window.closeAllDropdowns({ silent: true });
+    // only one that should play on a switch. EXCEPT when this trigger lives
+    // inside an open .cp-popover (the variable-mode picker hosts dd-enhanced
+    // selects): the dd-menu is a secondary menu OF that popover, so only close
+    // other dd-menus — closing cp-popovers here would kill its own host.
+    if (trigger.closest('.cp-popover')) closeAll({ silent: true });
+    else window.closeAllDropdowns({ silent: true });
     if (window.Sfx) Sfx.play('dropdown-open');
     trigger.classList.add(OPEN_CLS);
     const pop = document.createElement('div');
@@ -198,8 +202,11 @@
     // Close the menu if any ancestor scrolls (e.g. the layer sub-list scroll
     // area): with position:fixed the pop would otherwise stay pinned while the
     // trigger scrolls away. capture so we catch the scroll on whichever ancestor
-    // fires it, regardless of bubbling.
-    const onScrollClose = () => closeAll();
+    // fires it, regardless of bubbling. Skip SYNTHETIC scroll events —
+    // dispatched ticks (e.g. the cvm list's fade refresh) propagate through
+    // window's capture listeners too, and would close a menu that's a secondary
+    // dropdown of the thing being re-rendered.
+    const onScrollClose = (e) => { if (e && !e.isTrusted) return; closeAll(); };
     window.addEventListener('scroll', onScrollClose, true);
 
     const items = () => [...pop.querySelectorAll('.dd-menu__item')];

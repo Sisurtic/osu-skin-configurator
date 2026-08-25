@@ -4,6 +4,25 @@
 
   let hoverTimer = null;
   let resetTimer = null;
+  // Whether the CURRENT panel content carries actual preview media (a preset
+  // with a previewPath). A no-preview render (name + placeholder) is NOT kept
+  // when the cursor moves onto the panel — only real media earns the keep.
+  let lastPreviewHasMedia = false;
+  // Arm the 1s hover-restore timer shared by every item-leave path. At FIRE
+  // time it re-checks whether the pointer is over the preview panel — the
+  // panel's own mouseenter clears this timer, but that cancel depends on
+  // event ordering (the no-preview render paints asynchronously via varsP.then
+  // and can reorder the enter/leave pair); :hover at fire time is the robust
+  // keep condition. Only applies when the current preview has media: a
+  // no-preview hover is never held by the panel.
+  function schedulePreviewReset() {
+    clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => {
+      const panel = document.getElementById('preset-preview-panel');
+      if (lastPreviewHasMedia && panel && panel.matches(':hover')) return;
+      showSelectedPreview();
+    }, 1000);
+  }
   // Bounded LRU (cap 60): a skin with 200+ presets would otherwise hold 200
   // full-res dataURLs at once. Three-state values per key: null = loading,
   // false = load failed/missing, dataURL = success. `has()` distinguishes
@@ -419,7 +438,7 @@
       header.addEventListener('mouseleave', () => {
         clearTimeout(hoverTimer);
         clearTimeout(resetTimer);
-        resetTimer = setTimeout(() => showSelectedPreview(), 1000);
+        schedulePreviewReset();
       });
     });
 
@@ -588,6 +607,11 @@
           if (newPanel) newPanel.style.width = savedWidth;
           if (newList && savedWidth) newList.style.width = `calc(100% - ${parseInt(savedWidth) + 4}px)`;
         }
+        // Refresh the preview panel for the NEW selection immediately, instead
+        // of waiting for mouseleave + the 1s hover-restore timer. The hover
+        // path (mouseenter→showPreview) still wins while the pointer is over a
+        // row; this only fires on an actual click-select.
+        showSelectedPreview();
       });
 
       // Hover preview
@@ -611,7 +635,7 @@
       item.addEventListener('mouseleave', () => {
         clearTimeout(hoverTimer);
         clearTimeout(resetTimer);
-        resetTimer = setTimeout(() => showSelectedPreview(), 1000);
+        schedulePreviewReset();
       });
 
       // Right-click → bind global shortcut
@@ -670,15 +694,19 @@
       });
     });
 
-    // Keep the current preview while the cursor is over the preview panel
+    // Keep the current preview while the cursor is over the preview panel —
+    // but ONLY when it carries real media. A no-preview hover (name +
+    // placeholder) is deliberately NOT kept: moving onto the panel lets the
+    // 1s restore run, falling back to the selected preset.
     const previewPanel = document.getElementById('preset-preview-panel');
     if (previewPanel) {
       previewPanel.addEventListener('mouseenter', () => {
-        clearTimeout(resetTimer);
+        if (lastPreviewHasMedia) clearTimeout(resetTimer);
+        else schedulePreviewReset();
       });
       previewPanel.addEventListener('mouseleave', () => {
         clearTimeout(resetTimer);
-        resetTimer = setTimeout(() => showSelectedPreview(), 1000);
+        schedulePreviewReset();
       });
     }
 
@@ -845,7 +873,7 @@
       opt.addEventListener('mouseleave', () => {
         clearTimeout(hoverTimer);
         clearTimeout(resetTimer);
-        resetTimer = setTimeout(() => showSelectedPreview(), 1000);
+        schedulePreviewReset();
       });
     });
 
@@ -873,7 +901,7 @@
       label.addEventListener('mouseleave', () => {
         clearTimeout(hoverTimer);
         clearTimeout(resetTimer);
-        resetTimer = setTimeout(() => showSelectedPreview(), 1000);
+        schedulePreviewReset();
       });
     });
 
@@ -1667,7 +1695,12 @@
     });
   }
 
-  function renderPreviewContent(presetName, description, mediaHtml) {
+  // Render the WHOLE preview panel in one innerHTML write: name, description,
+  // media, and the variables section. Callers must resolve both mediaHtml and
+  // varsHtml BEFORE calling, so the panel is never shown half-built (which was
+  // the source of the vars flicker / drop — vars used to be filled in by a
+  // separate async pass that raced the image rebuild).
+  function renderPreviewContent(presetName, description, mediaHtml, varsHtml) {
     const panel = document.getElementById('preset-preview-panel');
     if (!panel) return;
     panel.innerHTML = `
@@ -1676,10 +1709,14 @@
       <div class="preset-preview-panel__image-wrap">
         ${mediaHtml || `<div class="preset-preview-panel__no-image">${i18n.t('selector.noPreview')}</div>`}
       </div>
+      <div class="preset-preview-panel__vars" data-vars-token="">${varsHtml || ''}</div>
     `;
     panel.classList.remove('preset-preview-panel--fade');
     void panel.offsetWidth;
     panel.classList.add('preset-preview-panel--fade');
+    // Wire the freshly-rendered var rows (swatch picker + dblclick rename). Only
+    // when a vars section was actually rendered.
+    if (varsHtml) wireVarsSection();
   }
 
   // Sequence frame-loop timer for the hover panel.
@@ -1691,96 +1728,137 @@
   }
 
   let lastPreviewId = null;
-  function showPreview(presetName, description, previewPath, previewKind, previewFrames, previewFps, presetId) {
+  function showPreview(presetName, description, previewPath, previewKind, previewFrames, previewFps, presetId, varIds) {
     // Skip if the same target is already shown — avoids replaying the fade-in
     // when a re-render re-triggers mouseenter on the still-hovered element.
     if (lastPreviewId === presetId) return;
     lastPreviewId = presetId;
+    lastPreviewHasMedia = !!previewPath;
     stopPanelSequence();
     const myToken = ++hoverToken;
     const kind = previewKind || 'image';
 
-    if (!previewPath) {
-      renderPreviewContent(presetName, description, null);
-      return;
-    }
+    // Each new preview target starts a fresh vars section: drop the stale
+    // context so a leftover section never shows under the new preview.
+    _varsCtx = null;
+    _varsToken++;
 
-    // Image sequence: cycle frames.
-    if (kind === 'sequence' && Array.isArray(previewFrames) && previewFrames.length) {
+    // Resolve the variables section HTML for this target. varIds defaults to the
+    // single presetId (hover); showSelectedPreview passes ALL active presets'
+    // ids (a group selection may reference several). Non-preset targets (group
+    // headers pass 'group:<gid>') have no vars. The panel is NOT rendered until
+    // this resolves, so name+image+vars appear together in one write — no empty
+    // vars flash, no image-rebuild wiping a separately-filled vars section.
+    const varIdsArr = Array.isArray(varIds) && varIds.length ? varIds
+      : (typeof presetId === 'number' && presetId > 0 ? [presetId] : null);
+    if (varIdsArr) ensureVarsSubscription();
+    const varsP = varIdsArr ? buildVarsHtml(varIdsArr) : Promise.resolve(null);
+
+    // Patch ONLY the image-wrap's innerHTML with new media, leaving the name,
+    // description, and (already-rendered) vars section untouched. Used by the
+    // staged image loads below once the panel has been rendered with vars.
+    const setMedia = (html) => {
+      if (myToken !== hoverToken) return;
+      const wrap = document.querySelector('.preset-preview-panel__image-wrap');
+      if (wrap) wrap.innerHTML = html || `<div class="preset-preview-panel__no-image">${i18n.t('selector.noPreview')}</div>`;
+    };
+
+    varsP.then((varsHtml) => {
+      if (myToken !== hoverToken) return;
+
+      // ── no preview path: render once with vars, no media ──
+      if (!previewPath) {
+        renderPreviewContent(presetName, description, null, varsHtml);
+        return;
+      }
+
+      // ── image sequence: render first frame + vars together, then cycle ──
+      if (kind === 'sequence' && Array.isArray(previewFrames) && previewFrames.length) {
+        // Render immediately with a placeholder so vars show right away; the
+        // first frame replaces the placeholder once decoded.
+        renderPreviewContent(presetName, description, null, varsHtml);
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(async () => {
+          if (myToken !== hoverToken) return;
+          const skin = state.get('selectedSkin');
+          const sp = skin ? await api.getSkinPath(skin) : null;
+          const skPath = sp && sp.success ? sp.data.replace(/\\/g, '/') : '';
+          const ck = (f) => 'seq:' + f;
+          const load1 = (f) => {
+            const key = ck(f);
+            if (previewCache.get(key)) return Promise.resolve(previewCache.get(key));
+            const abs = skPath ? skPath + '/' + f : f;
+            return api.getPreviewDataUrl(abs).then(r => {
+              if (r?.success && r.data) { previewCache.set(key, r.data); return r.data; }
+              return null;
+            });
+          };
+          const first = await load1(previewFrames[0]);
+          if (myToken !== hoverToken) return;
+          if (!first) { setMedia(`<div class="preset-preview-panel__no-image">${i18n.t('selector.previewMissing')}</div>`); return; }
+          setMedia(`<img src="${first}" class="preset-preview-panel__image" alt="${i18n.t('selector.noPreview')}">`);
+          // Load remaining frames in the background; start cycling once ready.
+          Promise.all(previewFrames.slice(1).map(load1)).then(rest => {
+            if (myToken !== hoverToken) return;
+            const urls = [first, ...rest].filter(Boolean);
+            if (urls.length < 2) return;
+            let idx = 0;
+            const fps = +previewFps || 12;
+            const interval = fps === -1 ? 1000 / urls.length : 1000 / Math.max(1, fps);
+            panelSeqTimer = setInterval(() => {
+              idx = (idx + 1) % urls.length;
+              const img = document.querySelector('.preset-preview-panel__image');
+              if (img && img.tagName === 'IMG') img.src = urls[idx];
+              else stopPanelSequence();
+            }, interval);
+          });
+        }, 100);
+        return;
+      }
+
+      // ── single image (cached by path): render with vars, then swap media ──
+      const missingHtml = `<div class="preset-preview-panel__no-image">${i18n.t('selector.previewMissing')}</div>`;
+      const cached = previewCache.get(previewPath);
+      if (cached) {
+        renderPreviewContent(presetName, description,
+          `<img src="${cached}" class="preset-preview-panel__image" alt="${i18n.t('selector.noPreview')}">`, varsHtml);
+        return;
+      }
+      if (cached === false) {
+        renderPreviewContent(presetName, description, missingHtml, varsHtml);
+        return;
+      }
+      // Not yet loaded: render now with a placeholder + vars, decode the image,
+      // then patch just the image-wrap.
+      renderPreviewContent(presetName, description, null, varsHtml);
       clearTimeout(hoverTimer);
       hoverTimer = setTimeout(async () => {
-        const skin = state.get('selectedSkin');
-        const sp = skin ? await api.getSkinPath(skin) : null;
-        const skPath = sp && sp.success ? sp.data.replace(/\\/g, '/') : '';
-        const ck = (f) => 'seq:' + f;
-        const load1 = (f) => {
-          const key = ck(f);
-          if (previewCache.get(key)) return Promise.resolve(previewCache.get(key));
-          const abs = skPath ? skPath + '/' + f : f;
-          return api.getPreviewDataUrl(abs).then(r => {
-            if (r?.success && r.data) { previewCache.set(key, r.data); return r.data; }
-            return null;
-          });
-        };
-        // Show the first frame ASAP (feels instant), then load the rest.
-        const first = await load1(previewFrames[0]);
         if (myToken !== hoverToken) return;
-        if (!first) { renderPreviewContent(presetName, description, null); return; }
-        renderPreviewContent(presetName, description,
-          `<img src="${first}" class="preset-preview-panel__image" alt="${i18n.t('selector.noPreview')}">`);
-        // Load remaining frames in the background; start cycling once ready.
-        Promise.all(previewFrames.slice(1).map(load1)).then(rest => {
-          if (myToken !== hoverToken) return;
-          const urls = [first, ...rest].filter(Boolean);
-          if (urls.length < 2) return;
-          let idx = 0;
-          const fps = +previewFps || 12;
-          const interval = fps === -1 ? 1000 / urls.length : 1000 / Math.max(1, fps);
-          panelSeqTimer = setInterval(() => {
-            idx = (idx + 1) % urls.length;
-            const img = document.querySelector('.preset-preview-panel__image');
-            if (img && img.tagName === 'IMG') img.src = urls[idx];
-            else stopPanelSequence();
-          }, interval);
-        });
-      }, 100);
-      return;
-    }
-
-    // Single image / animated image (cached by path). A stored false means we
-    // already tried and the file is missing; a missing key means never loaded.
-    const missingHtml = `<div class="preset-preview-panel__no-image">${i18n.t('selector.previewMissing')}</div>`;
-    const cached = previewCache.get(previewPath);
-    if (cached) { renderPreviewContent(presetName, description, `<img src="${cached}" class="preset-preview-panel__image" alt="${i18n.t('selector.noPreview')}">`); return; }
-    if (cached === false) { renderPreviewContent(presetName, description, missingHtml); return; }
-    renderPreviewContent(presetName, description, null);
-    clearTimeout(hoverTimer);
-    hoverTimer = setTimeout(async () => {
-      if (myToken !== hoverToken) return;   // superseded by a newer hover
-      const skin = state.get('selectedSkin');
-      const spResult = skin ? await api.getSkinPath(skin) : null;
-      const skPath = spResult && spResult.success ? spResult.data.replace(/\\/g, '/') : '';
-      const absPath = skPath ? skPath + '/' + previewPath : previewPath;
-      const result = await api.getPreviewDataUrl(absPath);
-      if (myToken !== hoverToken) return;   // check again after the await
-      if (result?.success && result.data) {
-        previewCache.set(previewPath, result.data);
-        if (!document.getElementById('preset-preview-panel')) return;
-        renderPreviewContent(presetName, description, `<img src="${result.data}" class="preset-preview-panel__image" alt="${i18n.t('selector.noPreview')}">`);
-      } else {
-        // File missing — cache as false and show the missing message.
-        previewCache.set(previewPath, false);
-        if (document.getElementById('preset-preview-panel')) {
-          renderPreviewContent(presetName, description, missingHtml);
+        const skin = state.get('selectedSkin');
+        const spResult = skin ? await api.getSkinPath(skin) : null;
+        const skPath = spResult && spResult.success ? spResult.data.replace(/\\/g, '/') : '';
+        const absPath = skPath ? skPath + '/' + previewPath : previewPath;
+        const result = await api.getPreviewDataUrl(absPath);
+        if (myToken !== hoverToken) return;
+        if (result?.success && result.data) {
+          previewCache.set(previewPath, result.data);
+          setMedia(`<img src="${result.data}" class="preset-preview-panel__image" alt="${i18n.t('selector.noPreview')}">`);
+        } else {
+          previewCache.set(previewPath, false);
+          setMedia(missingHtml);
         }
-      }
-    }, 200);
+      }, 200);
+    });
   }
 
   // When the hover ends and no item is hovered, fall back to the SELECTED
   // preset's preview (top-level / plain-group only — table-group selections are
   // nested and intentionally left as the empty state) instead of the empty hint.
   // Reuses showPreview, which already covers image/sequence/missing branches.
+  // Token guarding the async vars-section load: a newer selection invalidates
+  // an in-flight load so a stale result never paints over the current selection.
+  let _varsToken = 0;
+
   function showSelectedPreview() {
     const presets = state.get('presets') || [];
     const groups = state.get('groups') || [];
@@ -1797,6 +1875,10 @@
       const pid = ids.find(id => presets.some(p => p.id === id));
       if (pid == null) continue;
       const preset = presets.find(p => p.id === pid);
+      // Build the variables section from ALL active presets' actions (a group
+      // selection may reference several presets). Pass them to showPreview so the
+      // panel renders name+image+vars in one write.
+      const allIds = ids.filter(id => presets.some(p => p.id === id));
       showPreview(
         preset?.meta?.name || i18n.t('preset.fallbackName', { id: pid }),
         (preset?.meta?.description || '').trim(),
@@ -1805,6 +1887,7 @@
         preset?.meta?.previewFrames || null,
         preset?.meta?.previewFps || 12,
         pid,
+        allIds,
       );
       return;
     }
@@ -1812,9 +1895,263 @@
     resetPreview();
   }
 
+  // Last-rendered vars context: which preset ids + their ref-count map. The
+  // refCounts are stable across a value edit (they depend on preset actions, not
+  // on var values), so a live-update repaint reuses them and only re-reads the
+  // (cache-backed) var values — no per-drag IPC storm.
+  let _varsCtx = null;
+
+  // Load the actions blobs for the given preset ids, collect `var:` references,
+  // and render mini-editors for each referenced variable below the preview image.
+  // rgb/rgba vars on top, tint vars below. Editing a value updates the variable
+  // globally (every referencing swatch across the app repaints via subscribe).
+  // Build the variables-section HTML for a set of preset ids: load each preset's
+  // actions, count `var:` refs, then read var values from the (warm) cache and
+  // stringify the rows. Sets _varsCtx (refCounts are stable until the target
+  // changes; reused by the live-update repaint path). Returns null when the
+  // presets reference no variables (section stays empty).
+  async function buildVarsHtml(presetIds) {
+    const myToken = _varsToken;   // showPreview already bumped it for this target
+    const skin = state.get('selectedSkin');
+    if (!skin || !presetIds.length) return null;
+    // Gather actions blobs.
+    const blobs = [];
+    for (const id of presetIds) {
+      try {
+        const r = await api.loadPreset(skin, id);
+        if (r && r.success && r.data && r.data.actions) blobs.push(r.data.actions);
+      } catch (_) { /* skip a failed preset, keep collecting the rest */ }
+      if (myToken !== _varsToken) return null;   // superseded by a newer target
+    }
+    const refCounts = window.ColorVarsManager.collectVarRefs(blobs);
+    if (refCounts.size === 0) return null;       // no var refs → empty section
+    if (myToken !== _varsToken) return null;
+    // Stash context (refCounts are stable until the target changes). Reused by
+    // the live-update repaint on every ColorVarCache "vars changed" notification.
+    _varsCtx = { skin, refCounts };
+    const vars = await window.ColorVarCache.list(skin);   // cache hit after warm
+    if (myToken !== _varsToken) return null;
+    return varsRowsHtml(vars, refCounts);
+  }
+
+  // Pure HTML string for the vars section rows (heading + rgb/rgba group + tint
+  // group). Shared by the initial render (via buildVarsHtml → renderPreviewContent)
+  // and the live-update repaint (repaintVarsFromCache). Rows reuse the toolbar
+  // manager's .cvm__* classes so the preview's variable rows look identical to the
+  // manager (same swatch / tag / name / refs styling) — no divergent .preset-vars
+  // look. Only the heading + tint-group divider are preview-specific.
+  function varsRowsHtml(vars, refCounts) {
+    const referenced = vars.filter(v => refCounts.has(`${v.kind}:${v.name}`));
+    if (!referenced.length) return '';
+    const KIND_LABELS = { rgb: 'RGB', rgba: 'RGBA', tint: 'Tint' };
+    const row = (v) => {
+      const bg = window.ColorVarsManager.swatchBackground(v.value);
+      const refs = refCounts.get(`${v.kind}:${v.name}`) || 1;
+      const refsLbl = refs > 1 ? `<span class="cvm__refs">${escapeHtml(i18n.t('vars.refs', { n: String(refs) }))}</span>` : '';
+      // tint vars show their mode as a tag-shaped pill (mirrors the manager's
+      // mode dropdown position — left of the name). rgb/rgba show their kind tag.
+      const tag = v.kind === 'tint'
+        ? (v.mode ? `<span class="cvm__kind-tag">${escapeHtml(i18n.t('tint.mode_' + v.mode))}</span>` : '')
+        : `<span class="cvm__kind-tag">${KIND_LABELS[v.kind] || v.kind}</span>`;
+      return `<div class="cvm__row" data-kind="${v.kind}" data-name="${escapeHtml(v.name)}">
+        <span class="cvm__swatch" style="background:${bg}"></span>
+        ${tag}
+        <span class="cvm__name">${escapeHtml(v.name)}</span>
+        ${refsLbl}
+      </div>`;
+    };
+    const top = referenced.filter(v => v.kind === 'rgb' || v.kind === 'rgba');
+    const bottom = referenced.filter(v => v.kind === 'tint');
+    const topHtml = top.length ? `<div class="cvm__list">${top.map(row).join('')}</div>` : '';
+    const divider = (top.length && bottom.length) ? '<div class="cvm__divider"></div>' : '';
+    const botHtml = bottom.length ? `<div class="cvm__list">${bottom.map(row).join('')}</div>` : '';
+    const heading = `<div class="preset-vars__heading">${escapeHtml(i18n.t('vars.previewHeading'))}</div>`;
+    return heading + topHtml + divider + botHtml;
+  }
+
+  // Wire swatch click → adjust picker and row dblclick → inline rename on the
+  // current vars container. Called right after renderPreviewContent writes the
+  // rows, and after each live-update repaint. skin/token come from _varsCtx /
+  // _varsToken so a stale section (token mismatch) no-ops its commits.
+  function wireVarsSection() {
+    const container = document.querySelector('.preset-preview-panel__vars');
+    if (!container || !_varsCtx) return;
+    const { skin } = _varsCtx;
+    const token = _varsToken;
+    // swatch click → open a normal palette to adjust the var's value. Committing
+    // writes via ColorVarCache.upsert, which fires the subscribe listeners (this
+    // panel included) → live repaint. The swatch's click stops propagation so it
+    // doesn't double-fire the row's dblclick rename.
+    container.querySelectorAll('.cvm__swatch').forEach(sw => {
+      sw.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const kind = sw.parentElement.dataset.kind;
+        const name = sw.parentElement.dataset.name;
+        openVarAdjustPicker(sw, skin, kind, name, token);
+      });
+      sw.addEventListener('dblclick', (e) => { e.stopPropagation(); });
+    });
+    // Double-click a row's name → inline rename (same UX as the toolbar manager).
+    container.querySelectorAll('.cvm__row').forEach(r => {
+      r.addEventListener('dblclick', () => { startVarRename(r, skin, token); });
+    });
+  }
+
+  // Repaint ONLY the vars container's rows from the cache — no actions reload,
+  // no panel rebuild. Called on every "vars changed" notification (live update
+  // during a drag). Reuses _varsCtx.refCounts (stable) and re-reads var values.
+  async function repaintVarsFromCache() {
+    if (!_varsCtx) return;
+    const { skin, refCounts } = _varsCtx;
+    const container = document.querySelector('.preset-preview-panel__vars');
+    if (!container) return;
+    const vars = await window.ColorVarCache.list(skin);   // cache hit
+    if (!_varsCtx) return;   // target changed while awaiting
+    // Value edits (a drag firing debounced upserts) must repaint WITHOUT
+    // rebuilding the DOM: an innerHTML rebuild eats a click that lands mid-
+    // repaint (mousedown on the old node, click after the node is replaced —
+    // the picker then "won't open"), and drops the open swatch's highlight.
+    // So when the rendered row set is unchanged, update each swatch's
+    // background IN PLACE; only rebuild (with the highlight re-applied) when
+    // the set of referenced vars actually changed (add/delete/rename).
+    const rows = [...container.querySelectorAll('.cvm__row')];
+    const rendered = rows.map(r => `${r.dataset.kind}:${r.dataset.name}`);
+    const expect = vars.filter(v => refCounts.has(`${v.kind}:${v.name}`))
+      .map(v => `${v.kind}:${v.name}`);
+    const sameSet = rendered.length === expect.length && rendered.every(k => expect.includes(k));
+    if (sameSet) {
+      const byKey = new Map(vars.map(v => [`${v.kind}:${v.name}`, v]));
+      for (const r of rows) {
+        const v = byKey.get(`${r.dataset.kind}:${r.dataset.name}`);
+        const sw = r.querySelector('.cvm__swatch');
+        if (v && sw) sw.style.background = window.ColorVarsManager.swatchBackground(v.value);
+        // Tint vars: keep the mode pill in sync too (mode edited elsewhere,
+        // e.g. the manager or the var popover's dropdown).
+        const tag = r.querySelector('.cvm__kind-tag');
+        if (v && v.kind === 'tint' && tag) tag.textContent = i18n.t('tint.mode_' + v.mode);
+      }
+      return;
+    }
+    container.innerHTML = varsRowsHtml(vars, refCounts);
+    wireVarsSection();
+    // Rebuild path: the swatch whose adjust picker is STILL OPEN would lose
+    // its cp-trigger--open highlight. Re-apply it to the fresh swatch.
+    if (_varsEditing) {
+      const row = container.querySelector(`.cvm__row[data-kind="${_varsEditing.kind}"][data-name="${CSS.escape(_varsEditing.name)}"]`);
+      const sw = row && row.querySelector('.cvm__swatch');
+      if (sw) sw.classList.add('cp-trigger', 'cp-trigger--open');
+    }
+  }
+
+  // Inline rename of a variable from the preview panel. Replaces the name span
+  // with the SAME .cvm__field + .cvm__name-input the toolbar manager uses (so the
+  // animated underline + typography match exactly — no divergent style). Enter/
+  // blur commits via ColorVarCache.rename (which rewrites var: refs in preset
+  // blobs + invalidates the cache → live repaint), Esc cancels.
+  function startVarRename(row, skin, token) {
+    if (row.classList.contains('cvm__row--renaming')) return;
+    const kind = row.dataset.kind;
+    const oldName = row.dataset.name;
+    const nameEl = row.querySelector('.cvm__name');
+    if (!nameEl) return;
+    row.classList.add('cvm__row--renaming');
+    // Reuse the manager's field wrapper so the ::after underline + input style
+    // are identical to the toolbar manager's rename input.
+    const field = document.createElement('div');
+    field.className = 'cvm__field';
+    const input = document.createElement('input');
+    input.className = 'cvm__name-input';
+    input.type = 'text';
+    input.value = oldName;
+    input.dataset.noInputConfirm = '1';
+    field.appendChild(input);
+    nameEl.replaceWith(field);
+    input.focus();
+    input.select();
+    let done = false;
+    const commit = (apply) => {
+      if (done) return;
+      done = true;
+      const newName = input.value.trim();
+      const restored = document.createElement('span');
+      restored.className = 'cvm__name';
+      restored.textContent = (apply && newName && newName !== oldName) ? newName : oldName;
+      field.replaceWith(restored);
+      row.classList.remove('cvm__row--renaming');
+      row.dataset.name = restored.textContent;
+      if (apply && newName && newName !== oldName && token === _varsToken) {
+        window.ColorVarCache.rename(skin, kind, oldName, newName).then(r => {
+          if (!r || !r.success) { if (window.Toast) window.Toast.error(i18n.t('vars.renameFailed')); }
+          // rename invalidates + notifies → repaintVarsFromCache re-renders rows.
+        });
+      }
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); commit(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); commit(false); }
+    });
+    input.addEventListener('blur', () => commit(true));
+  }
+
+  // Open a normal color picker to adjust one variable's value. rgb/rgba/tint all
+  // use the rgba palette here (mode is edited in the toolbar manager; this panel
+  // only retints the color). The value persists via a trailing debounce (a drag
+  // fires many onChange ticks; one upsert per ~150ms avoids an IPC storm), with
+  // an immediate flush on close. Each upsert's subscribe notification repaints
+  // every referencing row live.
+  // The var (kind:name) whose adjust picker is currently open on this panel.
+  // repaintVarsFromCache re-applies the swatch's open-highlight after each
+  // live repaint; cleared when the picker closes.
+  let _varsEditing = null;
+  function openVarAdjustPicker(sw, skin, kind, name, token) {
+    window.ColorVarCache.resolve(skin, `var:${kind}:${name}`).then(v => {
+      if (!v) return;
+      _varsEditing = { kind, name };
+      let pending = null;       // trailing-debounce timer for the upsert
+      let lastVal = v.value;
+      const flush = () => {
+        if (pending) { clearTimeout(pending); pending = null; }
+        const patch = Object.assign({}, v, { value: lastVal });
+        window.ColorVarCache.upsert(skin, patch);
+      };
+      window.ColorPicker.attach(sw, {
+        type: 'rgba', alphaPercent: true, value: v.value,
+        onChange: (newVal) => {
+          lastVal = newVal;
+          sw.style.background = window.ColorVarsManager.swatchBackground(newVal);
+          if (!pending) pending = setTimeout(flush, 150);
+        },
+        onClose: () => { flush(); _varsEditing = null; },
+      });
+    });
+  }
+
+  // Live update: when any var changes (edited here or in the toolbar manager),
+  // repaint the rows from the fresh cache. Subscribed once per skin.
+  let _varsUnsub = null;
+  let _varsSkin = null;
+  function ensureVarsSubscription() {
+    const skin = state.get('selectedSkin');
+    if (_varsSkin === skin && _varsUnsub) return;
+    if (_varsUnsub) { _varsUnsub(); _varsUnsub = null; }
+    _varsSkin = skin;
+    if (!skin) return;
+    _varsUnsub = window.ColorVarCache.subscribe(skin, () => {
+      // Cache-only repaint (refCounts are stable in _varsCtx; values come from
+      // the cache the upsert just invalidated+refetched). No actions reload →
+      // safe to fire on every drag tick without an IPC storm.
+      if (_varsCtx) repaintVarsFromCache();
+    });
+  }
+
   function resetPreview() {
     stopPanelSequence();
     lastPreviewId = null;
+    lastPreviewHasMedia = false;
+    // Empty state has no vars section — drop the context so a later preview
+    // doesn't rehydrate a stale one.
+    _varsCtx = null;
+    _varsToken++;
     const panel = document.getElementById('preset-preview-panel');
     if (panel) {
       panel.innerHTML = emptyPreviewHtml();

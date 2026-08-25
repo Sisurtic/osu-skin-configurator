@@ -221,6 +221,7 @@
     if (!btn) return;
     if (btn.id === 'btn-lang' || btn.id === 'btn-volume'
         || btn.id === 'btn-settings' || btn.id === 'btn-apply-preset'
+        || btn.id === 'btn-vars'
         || btn.classList.contains('dd-trigger')) return;
     play('btn-click');
   }, true);

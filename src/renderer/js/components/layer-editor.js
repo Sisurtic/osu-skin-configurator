@@ -265,13 +265,22 @@
   // The swatch opens the full tint picker (rgba vs PS hue-shift) — bound in
   // bindStageHandlers, same logic as tint-editor's swatch click.
   function renderTintRow(l, k) {
-    const swatchBg = (l.mode === 'hue-shift') ? hueShiftPreviewCss(l) : colorToCss(l.color);
     const tintOn = !!l.tintEnabled;
+    const varMode = !!l.varMode;
+    // In variable mode the color is a `var:tint:name` ref — show the variable's
+    // resolved color (sync lookup; warmed by the async pass after render).
+    const swatchBg = varMode
+      ? colorToCss((ColorVarCache.resolveSync(currentSkin(), l.color) || {}).value || l.color)
+      : ((l.mode === 'hue-shift') ? hueShiftPreviewCss(l) : colorToCss(l.color));
+    const varCls = varMode ? ' layer-tint-swatch--var' : '';
+    // Mode dropdown is enabled whenever tint is on AND not in var mode. In var
+    // mode the variable owns the mode — edit it in the variable manager, not here.
+    const modeDis = (tintOn && !varMode) ? '' : ' disabled';
     return `<div class="op-row layer-row${tintOn ? ' layer-row--tinton' : ''}" data-idx="${k}">
       <div class="op-cell" data-col="file"><span class="file-thumb layer-thumb" data-path="${escapeHtml(l.source || '')}" title="${escapeHtml(i18n.t('file.clickToChange'))}" style="display:inline-flex;align-items:center;gap:6px">${thumbHtmlFor(l.source || '', pathBasename(l.source))}</span></div>
       <div class="op-cell" data-col="tint" style="display:flex;align-items:center;gap:8px;min-width:0">
-        <button type="button" class="tint-color-swatch layer-tint-swatch" data-idx="${k}"${tintOn ? '' : ' disabled'} style="width:24px;height:24px;border-radius:4px;border:1px solid var(--border);background:${swatchBg};flex:0 0 auto;cursor:${tintOn ? 'pointer' : 'default'}"></button>
-        <select class="form-input layer-tint-mode" data-idx="${k}"${tintOn ? '' : ' disabled'} style="flex:1;min-width:0">${tintModeOpts(l.mode || 'normal')}</select>
+        <button type="button" class="tint-color-swatch layer-tint-swatch${varCls}" data-idx="${k}"${tintOn ? '' : ' disabled'} style="width:24px;height:24px;border-radius:4px;border:1px solid var(--border);background:${swatchBg};flex:0 0 auto;cursor:${tintOn ? 'pointer' : 'default'}"></button>
+        <select class="form-input layer-tint-mode" data-idx="${k}"${modeDis} style="flex:1;min-width:0">${tintModeOpts(l.mode || 'normal')}</select>
       </div>
     </div>`;
   }
@@ -333,6 +342,26 @@
     bindStageHandlers();
     loadThumbnails();
     if (recompute) recomputePreview(fade !== false);
+    warmLayerVarSwatches(container);
+  }
+
+  // Repaint var-mode layer swatches once the var cache loads (cold-render
+  // fallback — renderTintRow's sync lookup returns null before the cache warms).
+  function warmLayerVarSwatches(container) {
+    const swatches = container.querySelectorAll('.layer-tint-swatch--var');
+    if (swatches.length === 0) return;
+    const skin = currentSkin();
+    ColorVarCache.getMap(skin).then(() => {
+      for (const sw of container.querySelectorAll('.layer-tint-swatch--var')) {
+        if (!sw.parentNode) continue;
+        const k = parseInt(sw.dataset.idx, 10);
+        const layer = selLayer(k);
+        if (!layer) continue;
+        const resolved = ColorVarCache.resolveSync(skin, layer.color);
+        if (!resolved) continue;
+        sw.style.background = colorToCss(resolved.value);
+      }
+    });
   }
 
   // ── Handlers ──
@@ -634,7 +663,41 @@
         if (isNaN(k)) return;
         const layer = selLayer(k);
         if (!layer || !layer.tintEnabled || sw.disabled) return;
+        // Variable mode: open the tint-variable manager instead of the palette.
+        if (layer.varMode) { openLayerVarPicker(k, sw); return; }
         attachTintPicker(k, sw);
+      });
+      // Right-click a layer tint swatch toggles variable mode for that layer
+      // (per-field persistent). The row-level contextmenu (tint on/off) ignores
+      // the swatch via TINT_INTERACTIVE, so this listener owns the swatch.
+      // Right-click toggles variable mode for this layer (normal/hue-shift
+      // picker ↔ variable manager). If a popover is open it reopens on the
+      // rebuilt swatch so the switch is live.
+      sw.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const k = parseInt(sw.dataset.idx, 10);
+        if (isNaN(k)) return;
+        const layer = selLayer(k);
+        if (!layer) return;
+        const hadOpenPopover = !!document.querySelector('.cp-popover');
+        const nowVar = !layer.varMode;
+        if (nowVar) {
+          patchLayer(k, { varMode: true });
+        } else {
+          const reset = VarRef.isVarRef(layer.color) ? { color: '255,255,255,255', mode: 'replace', hueShift: 0, satShift: 0, lightShift: 0 } : {};
+          patchLayer(k, { varMode: false, ...reset });
+        }
+        if (window.Sfx) Sfx.play(nowVar ? 'check-on' : 'check-off');
+        render(document.getElementById('tab-layer'));
+        if (hadOpenPopover) {
+          // Close the OLD popover first, then re-open on the rebuilt swatch so it
+          // reflects the new mode. closeAllForce sweeps every .cp-popover so no
+          // zombie from a prior toggle survives.
+          if (window.ColorPicker) window.ColorPicker.closeAllForce(true);
+          const freshSw = stages.querySelector(`.layer-tint-swatch[data-idx="${k}"]`);
+          if (freshSw) freshSw.click();
+        }
       });
     });
 
@@ -657,7 +720,12 @@
         // mode swaps the PS adjust picker for the rgba picker and back). Within-
         // type mode changes (multiply↔screen) leave the rgba picker valid.
         const typeChanged = (prevMode === 'hue-shift') !== (selEl.value === 'hue-shift');
-        if (typeChanged && window.ColorPicker) window.ColorPicker.closeAll();
+        if (typeChanged) {
+          // Refresh the popover to the new picker type instead of just closing.
+          if (window.ColorPicker) window.ColorPicker.closeAllForce(true);
+          const freshSw = stages.querySelector(`.layer-tint-swatch[data-idx="${k}"]`);
+          if (freshSw && !freshSw.disabled) freshSw.click();
+        }
       });
     });
 
@@ -855,6 +923,54 @@
     schedulePreview();
   }
 
+  // The selected skin name (for color-variable lookups).
+  function currentSkin() {
+    // `state` is the bare top-level const from state.js (NOT window.state).
+    return (typeof state !== 'undefined' && state && typeof state.get === 'function') ? (state.get('selectedSkin') || '') : '';
+  }
+
+  // Open the tint-variable picker on a layer swatch. Picking a tint var writes
+  // color + mode + HSL as ONE unit (the var carries all of them) and flips the
+  // field into variable mode.
+  function openLayerVarPicker(k, sw) {
+    const skin = currentSkin();
+    if (!skin) return;
+    ColorVarCache.list(skin, 'tint').then(vars => {
+      const layer = selLayer(k);
+      const selectedName = (layer && VarRef.parseVarRef(layer.color))
+        ? { kind: 'tint', name: VarRef.parseVarRef(layer.color).name } : null;
+      ColorPicker.attach(sw, {
+        variableMode: {
+          kind: 'tint',
+          vars,
+          selectedName,
+          onPickVar: (_kind, name) => {
+            const ref = VarRef.formatVarRef('tint', name);
+            const resolved = ColorVarCache.resolveSync(skin, ref);
+            // Write the var ref into color, and pull mode/HSL from the var so
+            // the live GL preview renders the resolved tint immediately.
+            const partial = { color: ref, varMode: true };
+            if (resolved) {
+              if (resolved.mode) partial.mode = resolved.mode;
+              if (resolved.hueShift != null) partial.hueShift = resolved.hueShift;
+              if (resolved.satShift != null) partial.satShift = resolved.satShift;
+              if (resolved.lightShift != null) partial.lightShift = resolved.lightShift;
+            }
+            patchLayer(k, partial);
+            render(document.getElementById('tab-layer'));
+          },
+          onAdd: async (_kind, name) => {
+            await ColorVarCache.upsert(skin, {
+              id: 0, kind: 'tint', name, value: '255,255,255,255',
+              mode: 'replace', hueShift: null, satShift: null, lightShift: null,
+            });
+            // Picker refreshes its own list in place (no reopen).
+          },
+        },
+      });
+    });
+  }
+
 
   function applyDeleteOps(indicesDesc) {
     const arr = cur();
@@ -933,7 +1049,14 @@
     for (let k = layers.length - 1; k >= 0; k--) {
       const im = imgs[k];
       if (!im) continue;
-      const l = layers[k];
+      const rawL = layers[k];
+      // In variable mode the layer's color is a `var:tint:name` reference; the
+      // tint/GL pipeline can't paint a ref string (would render black), so resolve
+      // it to the variable's concrete value for display only. The stored data
+      // (rawL.color) stays the var ref; `l` is a display-only shallow copy.
+      const l = VarRef.isVarRef(rawL.color)
+        ? { ...rawL, color: (ColorVarCache.resolveSync(currentSkin(), rawL.color) || {}).value || rawL.color }
+        : rawL;
       // Per-layer tint pre-pass: when the layer's tint is enabled, rasterise the
       // tinted source (Stage-1 solid blend or hue-shift) into a scratch canvas,
       // then composite THAT. Untinted layers take the zero-cost direct path. The

@@ -41,7 +41,8 @@
     "settingsTitle": "快捷鍵",
     "rescanTitle": "重新整理",
     "langTitle": "語言",
-    "volumeTitle": "音量"
+    "volumeTitle": "音量",
+    "varsTitle": "顏色變數"
   },
   "mode": {
     "use": "使用模式",
@@ -544,6 +545,22 @@
   "colorPicker": {
     "addColor": "將目前顏色加入預設",
     "deleteColor": "右鍵刪除該顏色"
+  },
+  "vars": {
+    "noSkin": "請先選擇皮膚",
+    "addTitle": "新增顏色變數",
+    "namePlaceholder": "名稱…",
+    "refs": "{n} 處參照",
+    "deleteConfirm": "「{name}」被參照了 {n} 次。仍要刪除嗎？參照將變為懸空，直到重新指定。",
+    "renameFailed": "重新命名失敗（名稱可能已被使用）",
+    "deleteFailed": "刪除失敗",
+    "addFailed": "新增失敗",
+    "varModeOn": "變數模式",
+    "varModeHint": "右鍵取色色塊可切換變數模式",
+    "previewHeading": "顏色變數",
+    "refCount": "引用次數",
+    "deleteAgainHint": "再次右鍵確認刪除",
+    "deleteCancelled": "已取消刪除"
   },
   "tint": {
     "heading": "圖像編輯",

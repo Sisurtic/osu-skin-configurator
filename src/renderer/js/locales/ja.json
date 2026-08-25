@@ -41,7 +41,8 @@
     "settingsTitle": "ショートカット",
     "rescanTitle": "更新",
     "langTitle": "言語",
-    "volumeTitle": "音量"
+    "volumeTitle": "音量",
+    "varsTitle": "カラー変数"
   },
   "mode": {
     "use": "使用モード",
@@ -544,6 +545,22 @@
   "colorPicker": {
     "addColor": "現在の色をプリセットに追加",
     "deleteColor": "右クリックでこの色を削除"
+  },
+  "vars": {
+    "noSkin": "先にスキンを選択してください",
+    "addTitle": "新しいカラー変数を追加",
+    "namePlaceholder": "新しい変数名…",
+    "refs": "{n} 件の参照",
+    "deleteConfirm": "「{name}」は {n} 回参照されています。削除しますか？参照は再割り当てまで放置されます。",
+    "renameFailed": "名前変更に失敗しました（名前が使用中の可能性があります）",
+    "deleteFailed": "削除に失敗しました",
+    "addFailed": "追加に失敗しました",
+    "varModeOn": "変数モード",
+    "varModeHint": "カラースウォッチを右クリックで変数モードに切替",
+    "previewHeading": "カラー変数",
+    "refCount": "参照数",
+    "deleteAgainHint": "もう一度右クリックして削除を確認",
+    "deleteCancelled": "削除をキャンセルしました"
   },
   "tint": {
     "heading": "画像編集",

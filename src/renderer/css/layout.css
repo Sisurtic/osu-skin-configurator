@@ -118,11 +118,13 @@ button#decorum-tb-close:hover {
 #vol-switch:has(.vol-switch__menu--open) .toolbar__icon {
   color: var(--accent);
 }
-/* While any modal/dialog overlay is open, color the toolbar buttons whose
-   action spawned a modal (settings, apply). body:has keeps it CSS-only — no
-   per-dialog open/close wiring needed. */
-body:has(.modal-overlay) #btn-settings .toolbar__icon,
-body:has(.modal-overlay) #btn-apply-preset .icon {
+/* While a modal/dialog overlay is open, color the toolbar button that spawned
+   it. Scoped per overlay id so only the actual trigger lights up — a generic
+   body:has(.modal-overlay) rule would light every listed button no matter which
+   dialog opened (e.g. opening the vars dialog lit the shortcuts icon). */
+body:has(#shortcuts-dialog) #btn-settings .toolbar__icon,
+body:has(#vars-dialog) #btn-vars .toolbar__icon,
+body:has(#apply-modal) #btn-apply-preset .icon {
   color: var(--accent);
 }
 /* Sprite icons (<use href="#icon-*">). Inline so they sit beside text;

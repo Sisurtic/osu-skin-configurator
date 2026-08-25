@@ -41,7 +41,8 @@
     "settingsTitle": "快捷键",
     "rescanTitle": "刷新",
     "langTitle": "语言",
-    "volumeTitle": "音量"
+    "volumeTitle": "音量",
+    "varsTitle": "颜色变量"
   },
   "mode": {
     "use": "使用模式",
@@ -332,6 +333,22 @@
   "colorPicker": {
     "addColor": "将当前颜色加入预设",
     "deleteColor": "右键删除该颜色"
+  },
+  "vars": {
+    "noSkin": "请先选择皮肤",
+    "addTitle": "新建颜色变量",
+    "namePlaceholder": "新建变量名…",
+    "refs": "{n} 处引用",
+    "deleteConfirm": "“{name}”被引用了 {n} 次。仍要删除吗？引用将变为悬空，直到重新指定。",
+    "renameFailed": "重命名失败（名称可能已被占用）",
+    "deleteFailed": "删除失败",
+    "addFailed": "添加失败",
+    "varModeOn": "变量模式",
+    "varModeHint": "右键取色色块可切换变量模式",
+    "previewHeading": "颜色变量",
+    "refCount": "引用次数",
+    "deleteAgainHint": "再次右键确认删除",
+    "deleteCancelled": "已取消删除"
   },
   "tint": {
     "heading": "图像编辑",

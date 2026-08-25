@@ -379,12 +379,22 @@
     const tileDirIcon = tileDown ? Icons.use('caret-down') : Icons.use('caret-up');
     const tileDirTitle = tileDown ? i18n.t('edit.tileDownHint') : i18n.t('edit.tileUpHint');
     const tileDirCls = t.cropTile ? ' crop-tile-dir--on' : '';
+    const varMode = !!t.varMode;
+    // In variable mode the color is a `var:tint:name` ref — show the variable's
+    // resolved color (sync lookup; warmed by the async pass after render).
+    const swatchBg = varMode
+      ? colorToCss((ColorVarCache.resolveSync(currentSkin(), t.color) || {}).value || t.color)
+      : (t.mode === 'hue-shift' ? hueShiftPreviewCss(t) : colorToCss(t.color));
+    const varCls = varMode ? ' tint-color-swatch--var' : '';
+    // Mode dropdown is enabled whenever tint is on AND not in var mode. In var
+    // mode the variable owns the mode — edit it in the variable manager, not here.
+    const modeDis = (tintOn && !varMode) ? '' : 'disabled';
     return `
       ${stageBlock('tint', tintOn, i18n.t('edit.stageTint'), `
         <div class="stage__field" style="flex:1 1 100%">
           <span class="stage__field-input" style="display:flex;align-items:center;gap:8px">
-            <button type="button" class="tint-color-swatch"${dis(tintOn)} style="width:24px;height:24px;border-radius:4px;border:1px solid var(--border);background:${t.mode === 'hue-shift' ? hueShiftPreviewCss(t) : colorToCss(t.color)};flex:0 0 auto"></button>
-            <select class="form-input tint-mode"${dis(tintOn)} style="flex:1;min-width:0">${modeOpts}</select>
+            <button type="button" class="tint-color-swatch${varCls}"${dis(tintOn)} style="width:24px;height:24px;border-radius:4px;border:1px solid var(--border);background:${swatchBg};flex:0 0 auto"></button>
+            <select class="form-input tint-mode"${modeDis} style="flex:1;min-width:0">${modeOpts}</select>
           </span>
         </div>`)}
       ${stageBlock('percy', cropOn, i18n.t('edit.stagePercy'), `
@@ -1231,6 +1241,13 @@
       previewEl.innerHTML = ''; // no source → plain black backdrop, no text
       return;
     }
+    // In variable mode the stored color is a `var:tint:name` reference. The
+    // preview/GL pipeline can't paint a ref string → it would render all black,
+    // so resolve it to the variable's concrete value for display only. The stored
+    // data (member.color) stays the var ref; `pt` is a display-only shallow copy.
+    const pt = t.varMode
+      ? { ...t, color: (ColorVarCache.resolveSync(currentSkin(), t.color) || {}).value || t.color }
+      : t;
     try {
       const img = await getSourceImg(t.source);
       if (!img) { previewEl.innerHTML = `<div class="tint-preview__empty">${i18n.t('edit.previewMissing')}</div>`; return; }
@@ -1255,7 +1272,7 @@
             const sig = tintSourceSig(img, t);
             const glTint = t.tintEnabled && window.GlPreview;
             if (glTint || liveCanvas._vpSig !== sig) {
-              liveCanvas._vpSrc = buildTintedSource(img, t, liveCanvas);
+              liveCanvas._vpSrc = buildTintedSource(img, pt, liveCanvas);
               liveCanvas._vpSig = sig;
             }
             const total = Math.max(1, Math.round(+t.cropC || 32768));
@@ -1268,7 +1285,7 @@
             TintTransform.refresh(previewEl);   // → apply → syncGuide + paintViewportFromTransform
           } else {
             // Non-virtualized: re-draw the full backing in place.
-            const outH = drawProcessed(liveCanvas, img, t, t.source);
+            const outH = drawProcessed(liveCanvas, img, pt, t.source);
             TintTransform.configure(previewEl, { virtual: false });
             if (t.cropEnabled) {
               const guide = previewEl.querySelector('.tint-guide');
@@ -1299,7 +1316,7 @@
         // Virtualized: the group's natural height = total (cropC), but the canvas
         // is only a viewport slice, re-rastered on pan/zoom by the engine. The
         // tinted source is cached on the canvas; the engine reads it via state.
-        const srcCanvas = buildTintedSource(img, t, shown);
+        const srcCanvas = buildTintedSource(img, pt, shown);
         shown._vpSrc = srcCanvas;
         shown._vpSig = tintSourceSig(img, t);
         const total = Math.max(1, Math.round(+t.cropC || 32768));
@@ -1315,7 +1332,7 @@
       } else {
         // Non-virtualized: the canvas is the full processed output (backing =
         // outW × outH), filling the group at natural size. The engine scales it.
-        const outH = drawProcessed(shown, img, t, t.source);
+        const outH = drawProcessed(shown, img, pt, t.source);
         shown.style.position = 'relative';
         shown.style.display = 'block';
         shown.style.margin = '0';
@@ -1688,6 +1705,53 @@
     applyTints(arr);
   }
 
+  // The selected skin name (for color-variable lookups).
+  function currentSkin() {
+    // `state` is the bare top-level const from state.js (NOT window.state —
+    // that's undefined; a plain <script> const isn't attached to window).
+    return (typeof state !== 'undefined' && state && typeof state.get === 'function') ? (state.get('selectedSkin') || '') : '';
+  }
+
+  // Open the tint-variable picker on the stage swatch. Picking a tint var writes
+  // color + mode + HSL as one unit (the var carries all) and flips varMode on.
+  function openTintVarPicker(sw) {
+    const skin = currentSkin();
+    if (!skin) return;
+    ColorVarCache.list(skin, 'tint').then(vars => {
+      const t = stageParams();
+      const selectedName = (t && VarRef.parseVarRef(t.color))
+        ? { kind: 'tint', name: VarRef.parseVarRef(t.color).name } : null;
+      ColorPicker.attach(sw, {
+        variableMode: {
+          kind: 'tint',
+          vars,
+          selectedName,
+          onPickVar: (_kind, name) => {
+            const ref = VarRef.formatVarRef('tint', name);
+            const resolved = ColorVarCache.resolveSync(skin, ref);
+            const partial = { color: ref, varMode: true };
+            if (resolved) {
+              if (resolved.mode) partial.mode = resolved.mode;
+              if (resolved.hueShift != null) partial.hueShift = resolved.hueShift;
+              if (resolved.satShift != null) partial.satShift = resolved.satShift;
+              if (resolved.lightShift != null) partial.lightShift = resolved.lightShift;
+            }
+            applyToTargets(partial);
+            refreshStagesLite();
+            schedulePreview(false);
+          },
+          onAdd: async (_kind, name) => {
+            await ColorVarCache.upsert(skin, {
+              id: 0, kind: 'tint', name, value: '255,255,255,255',
+              mode: 'replace', hueShift: null, satShift: null, lightShift: null,
+            });
+            // Picker refreshes its own list in place (no reopen).
+          },
+        },
+      });
+    });
+  }
+
   // Refresh the stage panel + row highlights. `recompute` controls whether the
   // (heavy) preview is rebuilt: the anchor drives the preview, so only an anchor
   // change needs it; a multi-select change re-renders stages (batch targets) +
@@ -1715,6 +1779,24 @@
     if (opSel) opSel.highlightAll();
     bindStageHandlers();
     if (recompute) recomputePreview(fade !== false);
+    warmTintVarSwatches();
+  }
+
+  // Repaint the var-mode stage swatch once the var cache loads (cold-render
+  // fallback — the builder's sync lookup returns null before the cache warms).
+  function warmTintVarSwatches() {
+    const sw = container.querySelector('.tint-color-swatch--var');
+    if (!sw) return;
+    const skin = currentSkin();
+    ColorVarCache.getMap(skin).then(() => {
+      const cur = sw.classList.contains('tint-color-swatch--var');
+      if (!cur || !sw.parentNode) return;
+      const t = stageParams();
+      if (!t) return;
+      const resolved = ColorVarCache.resolveSync(skin, t.color);
+      if (!resolved) return;
+      sw.style.background = colorToCss(resolved.value);
+    });
   }
 
   function bindHandlers() {
@@ -2231,6 +2313,8 @@
     if (sw) sw.addEventListener('click', () => {
       const t = stageParams();
       if (!t || !t.tintEnabled || sw.disabled) return; // ignore when tint stage is off
+      // Variable mode: open the tint-variable manager instead of the palette.
+      if (t.varMode) { openTintVarPicker(sw); return; }
       // hue-shift mode → PS-style adjust picker (H/S/L offsets + opacity 0..100).
       // Otherwise the normal rgba picker (opacity shown as 0..100 via alphaPercent).
       if (t.mode === 'hue-shift') {
@@ -2261,6 +2345,41 @@
         schedulePreview(false);  // final: full-quality recompute
       }});
     });
+    // Right-click the stage swatch toggles variable mode for the current
+    // targets (normal/hue-shift picker ↔ variable manager). If a popover is
+    // already open it reopens on the rebuilt swatch so the switch is live
+    // (otherwise the old popover would dangle, pointing at a detached trigger).
+    if (sw) sw.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();   // don't bubble into any parent seq-row contextmenu
+      const t = stageParams();
+      if (!t || !t.tintEnabled) return;
+      const hadOpenPopover = !!document.querySelector('.cp-popover');
+      const nowVar = !t.varMode;
+      if (nowVar) {
+        applyToTargets({ varMode: true });
+      } else {
+        // Leaving var mode: if color is still a `var:` ref, reset to a neutral
+        // literal so apply never sees a raw ref from a non-var field.
+        const reset = VarRef.isVarRef(t.color)
+          ? { color: '255,255,255,255', mode: 'multiply', hueShift: 0, satShift: 0, lightShift: 0 }
+          : {};
+        applyToTargets({ varMode: false, ...reset });
+      }
+      if (window.Sfx) Sfx.play(nowVar ? 'check-on' : 'check-off');
+      refreshStagesLite();
+      schedulePreview(false);
+      if (hadOpenPopover) {
+        // Per design: close the OLD popover, then re-open on the rebuilt swatch
+        // so the popover reflects the new mode (var manager ↔ normal/hue-shift
+        // picker). closeAllForce sweeps EVERY .cp-popover from the DOM (not just
+        // the one _activeClose tracks) so no zombie can survive a prior toggle
+        // whose close path didn't fully run.
+        if (window.ColorPicker) window.ColorPicker.closeAllForce(true);
+        const freshSw = stages.querySelector('.tint-color-swatch');
+        if (freshSw) freshSw.click();
+      }
+    });
     // Tint mode — custom dropdown (native <select> can't style dividers or
     // control popup direction). Clicking the trigger opens a popover listing
     // Tint mode — native <select> overlaid by the shared custom dropdown.
@@ -2285,7 +2404,14 @@
         // mode swaps the PS adjust picker for the rgba picker and back). Within-
         // type mode changes leave the rgba picker valid. Mirrors layer-editor.
         const typeChanged = (prevMode === 'hue-shift') !== (modeSel.value === 'hue-shift');
-        if (typeChanged && window.ColorPicker) window.ColorPicker.closeAll();
+        if (typeChanged) {
+          // Switching hue-shift ↔ solid swaps the picker type. Per design, the
+          // popover refreshes to the new type rather than vanishing: close the
+          // old one, then re-open on the current swatch (the click handler picks
+          // the right branch from the now-updated mode).
+          if (window.ColorPicker) window.ColorPicker.closeAllForce(true);
+          if (sw && !sw.disabled) sw.click();
+        }
         schedulePreview(false);
       });
     }

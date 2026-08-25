@@ -11,6 +11,10 @@
 (function () {
   function attach(el) {
     if (!el || el.tagName !== 'INPUT') return;
+    // Inputs that manage their own Enter/Escape (e.g. the color-variable
+    // manager's rename/add fields, which commit via a custom path, not via blur)
+    // opt out with this flag.
+    if (el.dataset.noInputConfirm === '1') return;
     // Remember the value at focus time — this is what ESC restores (the pre-edit
     // value, which may differ from the render-time defaultValue if a prior
     // multi-select sync updated the data without a re-render).

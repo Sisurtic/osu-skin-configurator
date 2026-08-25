@@ -814,6 +814,103 @@ fn push_warn(warnings: &mut Vec<Value>, origin: &str, msg: String) {
     warnings.push(json!({ "origin": origin, "msg": msg }));
 }
 
+/// Resolve `var:<kind>:<name>` references in the three color-bearing action
+/// lists, in place, dropping any action whose reference can't be resolved.
+/// Runs once at the top of apply_one_set so every apply entry point inherits it.
+///
+/// For ini edits: only `value` is rewritten (kind must be rgb/rgba).
+/// For tint/layer: `color` is rewritten AND `mode`/`hueShift`/`satShift`/
+/// `lightShift` are copied from the variable (overwriting the existing keys —
+/// no new field name, so the tint whitelist never sees a new site). Unresolved
+/// refs push a warning and the action is dropped (never write a literal `var:`).
+fn resolve_vars(
+    skin_path: &str,
+    skin_ini: &mut Vec<Value>,
+    tints: &mut Vec<Value>,
+    layers: &mut Vec<Value>,
+    warnings: &mut Vec<Value>,
+) {
+    let vars = match crate::preset_manager::load_color_vars_map(skin_path) {
+        Ok(m) => m,
+        Err(_) => return, // no color_vars table / unreadable → leave as-is
+    };
+    if vars.is_empty() { return; }
+
+    // ini edit: resolve value (rgb/rgba) in place; drop the edit on miss.
+    let mut i = 0;
+    while i < skin_ini.len() {
+        let val = match skin_ini[i].get("value").and_then(|v| v.as_str()) {
+            Some(s) => s.to_string(),
+            None => { i += 1; continue; } // non-string value — leave untouched
+        };
+        let Some((kind, name)) = crate::preset_manager::parse_var_ref(&val) else { i += 1; continue; };
+        let origin = skin_ini[i].get("origin").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        match vars.get(&(kind.to_string(), name.to_string())) {
+            Some(var) => {
+                if let Some(obj) = skin_ini[i].as_object_mut() {
+                    obj.insert("value".into(), Value::String(var.value.clone()));
+                }
+                i += 1;
+            }
+            None => {
+                push_warn(warnings, &origin, crate::i18n::t("warn.var_unresolved", &[("ref", &val)]));
+                skin_ini.swap_remove(i); // unordered remove is fine — order is irrelevant
+            }
+        }
+    }
+
+    // tint: resolve color + mode/HSL. Drop on miss.
+    let mut i = 0;
+    while i < tints.len() {
+        let color = match tints[i].get("color").and_then(|v| v.as_str()) {
+            Some(s) => s.to_string(),
+            None => { i += 1; continue; }
+        };
+        let Some((kind, name)) = crate::preset_manager::parse_var_ref(&color) else { i += 1; continue; };
+        let origin = tints[i].get("origin").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        match vars.get(&(kind.to_string(), name.to_string())) {
+            Some(var) => { apply_tint_var(&mut tints[i], var); i += 1; }
+            None => {
+                push_warn(warnings, &origin, crate::i18n::t("warn.var_unresolved", &[("ref", &color)]));
+                tints.swap_remove(i);
+            }
+        }
+    }
+
+    // layer: resolve each layer's tint color + mode/HSL. A layer-stack keeps
+    // its frame even if one layer's var is unresolved — only that layer's tint
+    // is left as-is (best-effort) and a warning is pushed.
+    for stack in layers.iter_mut() {
+        // Read origin BEFORE the mutable borrow of "layers" below (borrow checker).
+        let origin = stack.get("origin").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let Some(layer_arr) = stack.get_mut("layers").and_then(|v| v.as_array_mut()) else { continue; };
+        for l in layer_arr.iter_mut() {
+            let color = match l.get("color").and_then(|v| v.as_str()) {
+                Some(s) => s.to_string(),
+                None => continue,
+            };
+            let Some((kind, name)) = crate::preset_manager::parse_var_ref(&color) else { continue; };
+            let Some(var) = vars.get(&(kind.to_string(), name.to_string())) else {
+                push_warn(warnings, &origin, crate::i18n::t("warn.var_unresolved", &[("ref", &color)]));
+                continue;
+            };
+            apply_tint_var(l, var);
+        }
+    }
+}
+
+/// Overwrite a tint/layer action's color + mode + HSL offsets from a variable.
+/// Reuses the EXISTING field names (color/mode/hueShift/satShift/lightShift)
+/// so no new whitelist site is introduced.
+fn apply_tint_var(action: &mut Value, var: &crate::preset_manager::ColorVar) {
+    let Some(obj) = action.as_object_mut() else { return; };
+    obj.insert("color".into(), Value::String(var.value.clone()));
+    if let Some(mode) = &var.mode { obj.insert("mode".into(), Value::String(mode.clone())); }
+    if let Some(h) = var.hue_shift { obj.insert("hueShift".into(), json!(h)); }
+    if let Some(s) = var.sat_shift { obj.insert("satShift".into(), json!(s)); }
+    if let Some(l) = var.light_shift { obj.insert("lightShift".into(), json!(l)); }
+}
+
 
 fn apply_one_set(
     skin_path: &str,
@@ -829,6 +926,15 @@ fn apply_one_set(
     let mut files_deleted = 0i64;
     let mut files_tinted = 0i64;
     let mut files_layered = 0i64;
+
+    // Resolve `var:<kind>:<name>` references into concrete values before any
+    // section runs. The three color-bearing lists become owned Vecs (the param
+    // slices are &[Value]); unresolved refs warn + drop here. Rebind to the
+    // SAME names so the section code below is unchanged.
+    let mut skin_ini_edits: Vec<Value> = skin_ini_edits.to_vec();
+    let mut file_tints: Vec<Value> = file_tints.to_vec();
+    let mut file_layers: Vec<Value> = file_layers.to_vec();
+    resolve_vars(skin_path, &mut skin_ini_edits, &mut file_tints, &mut file_layers, &mut warnings);
 
     // skin.ini merge
     if !skin_ini_edits.is_empty() {
@@ -915,7 +1021,7 @@ fn apply_one_set(
     }
 
     // tints (recolor)
-    for tint in file_tints {
+    for tint in &file_tints {
         let origin = tint.get("origin").and_then(|v| v.as_str()).unwrap_or("");
         let source = tint.get("source").and_then(|v| v.as_str()).unwrap_or("");
         let source_name = Path::new(source).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -986,7 +1092,7 @@ fn apply_one_set(
 
     // Layer compositing (file_layers): each entry is a layer stack → one output
     // PNG. Delegated to apply_layers (multi-source over-composite).
-    for stack in file_layers {
+    for stack in &file_layers {
         let origin = stack.get("origin").and_then(|v| v.as_str()).unwrap_or("");
         match apply_layers(skin_path, stack) {
             Ok(()) => files_layered += 1,
@@ -1717,5 +1823,124 @@ mod blend_drift_tests {
         std::fs::write(&path, out)
             .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
         eprintln!("regenerated {} cases → {}", cases.len(), path.display());
+    }
+}
+
+// resolve_vars rewrites `var:<kind>:<name>` references into concrete values
+// before apply. These tests cover the three branches (ini/tint/layer), the
+// "drop unresolved + warn" contract, tint pulling mode+HSL, and the no-table /
+// empty-table no-op. They build a real fresh DB so the resolver reads through
+// load_color_vars_map exactly as apply_one_set does.
+#[cfg(test)]
+mod resolve_vars_tests {
+    use super::resolve_vars;
+    use crate::preset_manager::{fresh_test_skin, upsert_color_var, ColorVar};
+    use serde_json::json;
+
+    fn rgb_var(sp: &str, name: &str, value: &str) {
+        upsert_color_var(sp, &ColorVar {
+            id: 0, kind: "rgb".into(), name: name.into(), value: value.into(),
+            mode: None, hue_shift: None, sat_shift: None, light_shift: None,
+        }).unwrap();
+    }
+
+    fn tint_var(sp: &str, name: &str, value: &str, mode: &str, h: f64, s: f64, l: f64) {
+        upsert_color_var(sp, &ColorVar {
+            id: 0, kind: "tint".into(), name: name.into(), value: value.into(),
+            mode: Some(mode.into()), hue_shift: Some(h), sat_shift: Some(s), light_shift: Some(l),
+        }).unwrap();
+    }
+
+    #[test]
+    fn resolves_ini_tint_and_layer_refs() {
+        let (_dir, sp) = fresh_test_skin();
+        let sp = sp.as_str();
+        rgb_var(sp, "brand", "10,20,30");
+        tint_var(sp, "warm", "200,100,50,255", "multiply", 12.0, -8.0, 5.0);
+
+        let mut ini = vec![json!({ "value": "var:rgb:brand" })];
+        let mut tints = vec![json!({
+            "color": "var:tint:warm", "mode": "replace", "hueShift": 0, "satShift": 0, "lightShift": 0
+        })];
+        let mut layers = vec![json!({
+            "origin": "cursor.png",
+            "layers": [ { "color": "var:tint:warm", "mode": "screen" } ]
+        })];
+        let mut warns = Vec::new();
+        resolve_vars(sp, &mut ini, &mut tints, &mut layers, &mut warns);
+
+        assert_eq!(ini[0]["value"], "10,20,30", "ini ref → concrete value");
+        assert!(warns.is_empty(), "no warnings for resolved refs");
+        // tint ref overwrites the EXISTING keys (color/mode/hueShift/satShift/lightShift)
+        assert_eq!(tints[0]["color"], "200,100,50,255");
+        assert_eq!(tints[0]["mode"], "multiply");
+        assert_eq!(tints[0]["hueShift"], 12.0);
+        assert_eq!(tints[0]["satShift"], -8.0);
+        assert_eq!(tints[0]["lightShift"], 5.0);
+        // layer: same overwrite on the inner layer object; stack frame preserved.
+        assert_eq!(layers[0]["layers"][0]["color"], "200,100,50,255");
+        assert_eq!(layers[0]["layers"][0]["mode"], "multiply");
+        assert_eq!(layers[0]["layers"][0]["hueShift"], 12.0);
+    }
+
+    #[test]
+    fn unresolved_ref_drops_and_warns() {
+        let (_dir, sp) = fresh_test_skin();
+        let sp = sp.as_str();
+        // Define ONE unrelated var so the resolver's map is non-empty (an empty
+        // map short-circuits the whole resolver — see no_table_or_empty_is_noop).
+        // The refs below target names that DON'T exist → they're unresolved.
+        rgb_var(sp, "exists", "9,9,9");
+
+        let mut ini = vec![
+            json!({ "value": "var:rgb:missing", "origin": "ComboColour" }),
+            json!({ "value": "1,2,3" }), // literal, untouched
+        ];
+        let mut tints = vec![json!({ "color": "var:tint:ghost", "origin": "cursor.png" })];
+        // A layer stack with TWO layers: first unresolved, second literal.
+        // The unresolved layer's tint is left as-is + warned; the stack stays.
+        let mut layers = vec![json!({
+            "origin": "hitcircle.png",
+            "layers": [
+                { "color": "var:tint:ghost" },
+                { "color": "5,6,7,255" }
+            ]
+        })];
+        let mut warns = Vec::new();
+        resolve_vars(sp, &mut ini, &mut tints, &mut layers, &mut warns);
+
+        // ini: unresolved entry dropped; literal kept.
+        assert_eq!(ini.len(), 1);
+        assert_eq!(ini[0]["value"], "1,2,3");
+        // tint: unresolved → whole action dropped.
+        assert!(tints.is_empty());
+        // layer: stack survives with both layers; the unresolved one's color
+        // stays as the raw ref string (best-effort), the literal is intact.
+        assert_eq!(layers.len(), 1, "layer stack not dropped on per-layer miss");
+        assert_eq!(layers[0]["layers"].as_array().unwrap().len(), 2);
+
+        // 3 warnings total: 1 ini + 1 tint + 1 layer. Each carries the origin
+        // and a localized message that includes the raw ref.
+        assert_eq!(warns.len(), 3, "one warning per unresolved ref");
+        let ini_w = warns.iter().find(|w| w["origin"] == "ComboColour").unwrap();
+        assert!(ini_w["msg"].as_str().unwrap().contains("var:rgb:missing"));
+        let layer_w = warns.iter().find(|w| w["origin"] == "hitcircle.png").unwrap();
+        assert!(layer_w["msg"].as_str().unwrap().contains("var:tint:ghost"));
+    }
+
+    #[test]
+    fn no_table_or_empty_is_noop() {
+        // fresh_test_skin builds a DB with the color_vars table but zero rows.
+        let (_dir, sp) = fresh_test_skin();
+        let sp = sp.as_str();
+        let mut ini = vec![json!({ "value": "var:rgb:x" })];
+        let mut tints = vec![json!({ "color": "var:tint:y" })];
+        let mut layers = vec![json!({ "layers": [ { "color": "var:tint:y" } ] })];
+        let mut warns = Vec::new();
+        resolve_vars(sp, &mut ini, &mut tints, &mut layers, &mut warns);
+        // Empty vars map → resolver returns early: nothing dropped, no warnings.
+        assert_eq!(ini.len(), 1);
+        assert!(!tints.is_empty());
+        assert!(warns.is_empty());
     }
 }

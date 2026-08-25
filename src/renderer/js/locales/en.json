@@ -41,7 +41,8 @@
     "settingsTitle": "Shortcuts",
     "rescanTitle": "Refresh",
     "langTitle": "Language",
-    "volumeTitle": "Volume"
+    "volumeTitle": "Volume",
+    "varsTitle": "Color variables"
   },
   "mode": {
     "use": "Use",
@@ -319,6 +320,22 @@
   "colorPicker": {
     "addColor": "Add the current color to presets",
     "deleteColor": "Right-click to remove this color"
+  },
+  "vars": {
+    "noSkin": "Select a skin first",
+    "addTitle": "Add a new color variable",
+    "namePlaceholder": "New variable name...",
+    "refs": "{n} refs",
+    "deleteConfirm": "\"{name}\" is referenced {n} time(s). Delete anyway? References will be left dangling until reassigned.",
+    "renameFailed": "Rename failed (name may already be in use)",
+    "deleteFailed": "Delete failed",
+    "addFailed": "Add failed",
+    "varModeOn": "Variable mode",
+    "varModeHint": "Right-click a color swatch to toggle variable mode",
+    "previewHeading": "Color variables",
+    "refCount": "Number of references",
+    "deleteAgainHint": "Right-click again to confirm delete",
+    "deleteCancelled": "Delete cancelled"
   },
   "tint": {
     "heading": "Image edit",

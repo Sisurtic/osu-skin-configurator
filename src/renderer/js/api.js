@@ -45,6 +45,13 @@ const api = {
   // activations buckets under the new root gids, remapping old→new ids.
   cloneTableStateForGroups: (skinName, srcRootGids, dstRootGids, gidMap, pidMap) => window.tauriAPI.cloneTableStateForGroups(skinName, srcRootGids, dstRootGids, gidMap, pidMap),
 
+  // --- color variables (per-skin) ---
+  listColorVars: (skinName) => window.tauriAPI.listColorVars(skinName),
+  colorVarsRefCounts: (skinName) => window.tauriAPI.colorVarsRefCounts(skinName),
+  upsertColorVar: (skinName, varObj) => window.tauriAPI.upsertColorVar(skinName, varObj),
+  renameColorVar: (skinName, kind, oldName, newName) => window.tauriAPI.renameColorVar(skinName, kind, oldName, newName),
+  deleteColorVar: (skinName, id) => window.tauriAPI.deleteColorVar(skinName, id),
+
   // --- images / files ---
   getPreviewDataUrl: (imagePath) => window.tauriAPI.getPreviewDataUrl(imagePath),
 

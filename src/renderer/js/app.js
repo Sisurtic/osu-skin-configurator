@@ -2,6 +2,7 @@
 (function () {
   const toolbarPath = document.getElementById('toolbar-path');
   const btnSettings = document.getElementById('btn-settings');
+  const btnVars = document.getElementById('btn-vars');
   const btnRescan = document.getElementById('btn-rescan');
 
   const btnApplyPreset = document.getElementById('btn-apply-preset');
@@ -19,6 +20,49 @@
     if (window.Sfx) Sfx.play(ok ? 'notify-success' : 'notify-error');
   }
   window.playApplySound = playApplySound;
+
+  // ── Color-variable reference counts ──
+  // Module-scope per-skin cache for the `color_vars_ref_counts` IPC (one backend
+  // pass over every preset's + group's actions). Mirrors ColorVarCache's pattern:
+  // per-skin, invalidated on any change that rewrites preset/group blobs.
+  //
+  // Why module scope: it's read by BOTH the toolbar manager (showVarsDialog) and
+  // warmed eagerly at skin load. Keeping it in the dialog closure meant (a) the
+  // warmup couldn't populate it, and (b) save-preset / duplicate / delete /
+  // in-picker rename+delete — which change ref counts from other components —
+  // could never invalidate it. Centralized invalidation (state.on('presets') +
+  // ColorVarCache.subscribe) covers all mutation paths from one place.
+  let _refCountsCache = null;   // { skin: string, map: Map<"kind:name", number> } | null
+  // One active ColorVarCache subscription per skin (var CRUD → invalidate). Held
+  // module-scope so switching skins unsubscribes the previous skin's listener.
+  let _refCountsUnsub = null;
+  let _refCountsSkin = null;
+
+  async function buildRefCounts() {
+    const skin = state.get('selectedSkin');
+    if (_refCountsCache && _refCountsCache.skin === skin) return _refCountsCache.map;
+    if (!skin) return new Map();
+    const r = await api.colorVarsRefCounts(skin);
+    const obj = (r && r.success && r.data && typeof r.data === 'object') ? r.data : {};
+    const m = new Map();
+    for (const k of Object.keys(obj)) m.set(k, obj[k]);
+    _refCountsCache = { skin, map: m };
+    return m;
+  }
+
+  function invalidateRefCounts(skin) {
+    if (!skin || (_refCountsCache && _refCountsCache.skin === skin)) _refCountsCache = null;
+  }
+
+  // Eagerly warm the variable list + ref-count map right after a skin's presets
+  // load, so the toolbar manager and the use-mode preview editor are both
+  // instant on first open. Fire-and-forget — the scan + enter animation occupy
+  // this moment; this hides the one-time cost here instead of on first access.
+  function warmColorVars(skin) {
+    if (!skin) return;
+    window.ColorVarCache.getMap(skin);   // populates the var-list cache
+    buildRefCounts();                    // populates the ref-count map
+  }
 
   function switchView(viewId) {
     [viewWelcome, viewEditor, viewSelector].forEach(v => {
@@ -397,6 +441,15 @@
             },
           });
           if (typeof window.applyAccent === 'function') window.applyAccent(presetsResult.data.accentHue ?? null);
+          // Initial load mirrors the selectedSkin listener: subscribe this
+          // skin's var-CRUD → ref-counts invalidation, then warm the shared
+          // color-var resources so the first open is instant.
+          if (_refCountsUnsub) { _refCountsUnsub(); _refCountsUnsub = null; }
+          _refCountsSkin = skin;
+          _refCountsUnsub = window.ColorVarCache.subscribe(skin, () => {
+            invalidateRefCounts(skin);
+          });
+          warmColorVars(skin);
         }
       }
     } catch (err) {
@@ -706,6 +759,14 @@
     });
   }
 
+  // Invalidate the ref-counts cache whenever the preset summary list is reloaded
+  // — every structural mutation (save-preset, duplicate, delete, move via
+  // refreshSkinData) re-scans and sets 'presets', so this is the catch-all for
+  // preset/group blob changes. Var CRUD (rename/delete, including the in-picker
+  // paths that skip the re-scan) is covered by the ColorVarCache subscribe wired
+  // in the selectedSkin listener below.
+  state.on('presets', () => { invalidateRefCounts(state.get('selectedSkin')); });
+
   state.on('selectedSkin', async (skinName) => {
     if (window.ColorPicker) window.ColorPicker.closeAll();
     // Different skins can share the same relative image paths (e.g. cursor.png)
@@ -716,6 +777,10 @@
       state.set('groups', []);
       state.set('rootChildren', []);
       state.set('activePresets', {});
+      // Drop this skin's ref-counts cache + var-CRUD subscription.
+      invalidateRefCounts(null);
+      if (_refCountsUnsub) { _refCountsUnsub(); _refCountsUnsub = null; }
+      _refCountsSkin = null;
     state.set('activeTableGroups', {});
     state.set('tableExpandedChildren', {});
     state.set('tableRowSelection', {});
@@ -767,6 +832,17 @@
         // previous skin's data (a stale anchor indexes the wrong row after the
         // data swap, leaving the preview blank until a manual click).
         clearAllEditorSelections();
+        // Subscribe this skin's var-CRUD → ref-counts invalidation (covers the
+        // in-picker rename/delete paths that skip the preset re-scan). Re-sub on
+        // each skin swap: drop the previous skin's listener first.
+        if (_refCountsUnsub) { _refCountsUnsub(); _refCountsUnsub = null; }
+        _refCountsSkin = skinName;
+        _refCountsUnsub = window.ColorVarCache.subscribe(skinName, () => {
+          invalidateRefCounts(skinName);
+        });
+        // Warm both shared color-var resources now (var list + ref counts) so
+        // the toolbar manager and use-mode preview editor open instantly later.
+        warmColorVars(skinName);
       }
       if (main) main.classList.remove('main-content--exit');
       playEnterAnim(main, 'main-content--enter');
@@ -841,6 +917,11 @@
   btnSettings.addEventListener('click', () => {
     showShortcutsDialog();
     btnSettings.blur();
+  });
+
+  btnVars.addEventListener('click', () => {
+    showVarsDialog();
+    btnVars.blur();
   });
 
   // ── Language switcher ──
@@ -1322,6 +1403,131 @@
     return div.innerHTML;
   }
 
+  // ── Color variables dialog ──
+  // Toolbar entry point for managing all three kinds of color variables for the
+  // current skin. CRUD goes through api.listColorVars/upsert/rename/delete; the
+  // manager widget (color-vars-manager.js) owns the row UX. onSelect opens an
+  // inline ColorPicker so the variable's value can be adjusted directly.
+  function defaultVarValue(kind) {
+    if (kind === 'tint') return '255,255,255,255';
+    if (kind === 'rgba') return '255,255,255,255';
+    return '255,255,255'; // rgb
+  }
+
+  async function showVarsDialog() {
+    if (document.querySelector('.modal-overlay')) return;
+    const skin = state.get('selectedSkin');
+    if (!skin) { if (window.Toast) Toast.warning(i18n.t('vars.noSkin')); return; }
+
+    const overlay = document.createElement('div');
+    ModalUtils.showOverlay(overlay);
+    overlay.id = 'vars-dialog';
+    overlay.innerHTML = `
+      <div class="modal" style="min-width:340px;max-width:460px">
+        <div class="modal__title">${i18n.t('toolbar.varsTitle')}</div>
+        <div class="modal__body"><div id="vars-host"></div></div>
+        <div class="modal__actions">
+          <button class="btn btn--primary" id="vars-close">${i18n.t('dialog.close')}</button>
+        </div>
+      </div>`;
+
+    const close = () => {
+      if (window.ColorPicker) ColorPicker.closeAll();
+      document.removeEventListener('keydown', onKey);
+      ModalUtils.fadeOutOverlay(overlay, () => overlay.remove());
+    };
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+    document.addEventListener('keydown', onKey);
+
+    document.body.appendChild(overlay);
+
+    const host = overlay.querySelector('#vars-host');
+    const body = overlay.querySelector('.modal__body');
+    let controller = null; // { refresh }
+
+    async function reload(focusAfter) {
+      const vars = await window.ColorVarCache.list(skin);
+      const refCounts = await buildRefCounts();
+      controller = ColorVarsManager.renderInto(host, {
+        scope: 'all',
+        vars,
+        refCounts,
+        // Swatch click → adjust this var's value (color picker on the swatch).
+        // Row click → no-op select (the toolbar manager has no per-row
+        // selection state; the swatch is the only actionable target).
+        onSwatchClick: (v) => openValueEditor(v),
+        onRename: async (v, newName) => {
+          const r = await window.ColorVarCache.rename(skin, v.kind, v.name, newName);
+          if (!r || !r.success) {
+            if (window.Toast) Toast.error(i18n.t('vars.renameFailed'));
+          }
+          // Centralized invalidation handles the ref-count cache (the rename
+          // fires ColorVarCache.subscribe + this dialog's reload re-reads).
+          reload();
+        },
+        onDelete: async (v) => {
+          // The two-step confirm (red underline + bottom hint) is handled in the
+          // manager; by the time this fires the user has right-clicked twice, so
+          // delete directly. No modal dialog.
+          const r = await window.ColorVarCache.remove(skin, v.id);
+          if (!r || !r.success) { if (window.Toast) Toast.error(i18n.t('vars.deleteFailed')); }
+          reload();
+        },
+        onModeChange: async (v, mode) => {
+          // Tint blend mode edit (multiply/replace/hue-shift/…). Persists via
+          // upsert, preserving the other fields; reload refreshes the swatch +
+          // ref badges. (The picker re-reads mode from the cache via resolveSync.)
+          const r = await window.ColorVarCache.upsert(skin, {
+            id: v.id, kind: v.kind, name: v.name, value: v.value,
+            mode, hueShift: v.hueShift, satShift: v.satShift, lightShift: v.lightShift,
+          });
+          if (!r || !r.success) { if (window.Toast) Toast.error(i18n.t('skinMeta.saveFailed')); }
+          reload();
+        },
+        onAdd: async (kind, name) => {
+          const r = await window.ColorVarCache.upsert(skin, {
+            id: 0, kind, name, value: defaultVarValue(kind),
+            mode: kind === 'tint' ? 'replace' : null,
+            hueShift: null, satShift: null, lightShift: null,
+          });
+          if (!r || !r.success) { if (window.Toast) Toast.error(i18n.t('vars.addFailed')); }
+          reload();
+        },
+      });
+    }
+
+    // Inline value editor: open a ColorPicker anchored to the row's swatch so the
+    // user can adjust the variable's concrete value. The change persists via
+    // upsert on every onChange (debounced by the picker's own commit model).
+    function openValueEditor(v) {
+      if (!window.ColorPicker) return;
+      const row = host.querySelector(`.cvm__row[data-kind="${v.kind}"][data-name="${CSS.escape(v.name)}"]`);
+      const anchor = row ? row.querySelector('.cvm__swatch') : null;
+      const isTint = v.kind === 'tint';
+      const type = (v.kind === 'rgba' || isTint) ? 'rgba' : 'rgb';
+      ColorPicker.attach(anchor, {
+        type,
+        value: v.value,
+        alphaPercent: isTint,
+        onChange: async (out) => {
+          const val = typeof out === 'string' ? out : (out && out.str);
+          if (!val) return;
+          await window.ColorVarCache.upsert(skin, {
+            id: v.id, kind: v.kind, name: v.name, value: val,
+            mode: v.mode, hueShift: v.hueShift, satShift: v.satShift, lightShift: v.lightShift,
+          });
+          // reflect the new swatch color immediately + refresh ref badges later.
+          if (anchor) anchor.style.background = ColorVarsManager.swatchBackground(val);
+        },
+        onClose: () => reload(),
+      });
+    }
+
+    overlay.querySelector('#vars-close').addEventListener('click', close);
+    ModalUtils.bindOverlayDismiss(overlay, close);
+    reload();
+  }
+
   // ── Keyboard shortcuts dialog ──
   // Two views: 'program' (in-app shortcuts) and 'global' (OS-level per-preset
   // shortcuts for the current skin). Clicking the title toggles between them.
@@ -1366,7 +1572,11 @@
         const cr = fadeHost.getBoundingClientRect();
         if (r.height === 0) { fadeTop.style.opacity = '0'; fadeBot.style.opacity = '0'; return; }
         fadeTop.style.top = (r.top - cr.top) + 'px';
-        fadeBot.style.bottom = (cr.bottom - r.bottom) + 'px';
+        // -1: `bottom` resolves against the modal's PADDING box, but cr is the
+        // border-box rect (1px border) — the raw offset leaves the fade 1px
+        // high, exactly exposing the table-wrap's bottom border line. Extend
+        // one pixel lower so the fade's solid edge covers it.
+        fadeBot.style.bottom = (cr.bottom - r.bottom - 1) + 'px';
         const canScroll = scrollEl.scrollHeight > scrollEl.clientHeight + 2;
         fadeTop.style.opacity = (canScroll && scrollEl.scrollTop > 2) ? '1' : '0';
         fadeBot.style.opacity = (canScroll && scrollEl.scrollTop + scrollEl.clientHeight < scrollEl.scrollHeight - 2) ? '1' : '0';
@@ -1964,12 +2174,6 @@
     if (e.key !== 'Escape' && e.key !== 'Enter') return;
     const isModal = !!document.querySelector('.modal-overlay') || !document.getElementById('info-overlay')?.hidden;
     if (isModal) return;
-    // Color picker popover: close on ESC/Enter regardless of focus.
-    if (document.querySelector('.cp-popover')) {
-      e.preventDefault(); e.stopImmediatePropagation();
-      if (window.ColorPicker && typeof window.ColorPicker.closeAll === 'function') window.ColorPicker.closeAll();
-      return;
-    }
     const activeEl = document.activeElement;
     if (!activeEl || activeEl === document.body) return;
     if (e.key === 'Enter') {

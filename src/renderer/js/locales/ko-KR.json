@@ -41,7 +41,8 @@
     "settingsTitle": "단축키",
     "rescanTitle": "새로고침",
     "langTitle": "언어",
-    "volumeTitle": "볼륨"
+    "volumeTitle": "볼륨",
+    "varsTitle": "색상 변수"
   },
   "mode": {
     "use": "사용 모드",
@@ -544,6 +545,22 @@
   "colorPicker": {
     "addColor": "현재 색상을 프리셋에 추가",
     "deleteColor": "우클릭으로 이 색상 삭제"
+  },
+  "vars": {
+    "noSkin": "먼저 스킨을 선택하세요",
+    "addTitle": "새 색상 변수 추가",
+    "namePlaceholder": "이름…",
+    "refs": "{n}회 참조",
+    "deleteConfirm": "“{name}”이(가) {n}회 참조됩니다. 그래도 삭제하시겠습니까? 참조는 다시 지정하기 전까지 비어 있게 됩니다.",
+    "renameFailed": "이름 변경 실패 (이름이 이미 사용 중일 수 있음)",
+    "deleteFailed": "삭제 실패",
+    "addFailed": "추가 실패",
+    "varModeOn": "변수 모드",
+    "varModeHint": "색상 견본을 우클릭하여 변수 모드 전환",
+    "previewHeading": "색상 변수",
+    "refCount": "참조 수",
+    "deleteAgainHint": "다시 우클릭하여 삭제 확인",
+    "deleteCancelled": "삭제 취소됨"
   },
   "tint": {
     "heading": "이미지 편집",

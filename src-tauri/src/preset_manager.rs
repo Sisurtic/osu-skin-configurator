@@ -62,6 +62,27 @@ pub struct Group {
     pub actions: Option<Value>,
 }
 
+/// A named, reusable color variable. Three kinds are stored separately:
+/// "rgb" (R,G,B), "rgba" (R,G,B,A), and "tint" (R,G,B,A + a tint mode, with
+/// optional HSL offsets for hue-shift). Fields reference a variable via the
+/// `var:<kind>:<name>` token; apply resolves it to `value` (+ mode/HSL for tint).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorVar {
+    pub id: i64,
+    pub kind: String,             // "rgb" | "rgba" | "tint"
+    pub name: String,
+    pub value: String,            // "R,G,B" | "R,G,B,A"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,     // tint mode; None for rgb/rgba
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hue_shift: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sat_shift: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light_shift: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(rename = "nextPresetId", default = "d1")]
@@ -151,7 +172,12 @@ fn apply_schema(conn: &Connection) -> Result<(), String> {
              parent_id INTEGER, position INTEGER NOT NULL,\
              kind TEXT NOT NULL, child_id INTEGER NOT NULL);\
          CREATE INDEX IF NOT EXISTS idx_children_parent ON children(parent_id, position);\
-         CREATE TABLE IF NOT EXISTS table_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+         CREATE TABLE IF NOT EXISTS table_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);\
+         CREATE TABLE IF NOT EXISTS color_vars (\
+             id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL,\
+             value TEXT NOT NULL, mode TEXT,\
+             hue_shift REAL, sat_shift REAL, light_shift REAL,\
+             UNIQUE(kind, name));",
     ).map_err(|e| format!("schema: {}", e))?;
     // Stamp the version. PRAGMA user_version cannot be parameterized, so we read
     // first and only set it on a brand-new DB (0) to avoid clobbering a higher
@@ -395,6 +421,51 @@ fn save_sqlite_config(p: &Path, cfg: &Config) -> Result<(), String> {
         put_blob("activations", &cfg.table_activations)?;
 
         tx.commit().map_err(|e| format!("commit: {}", e))?;
+
+        // The temp DB is rebuilt from the Config struct alone, which does NOT
+        // cover tables that live outside it (color_vars — managed by their own
+        // CRUD commands via direct UPDATEs). Copy those rows from the existing
+        // target DB so the atomic rename doesn't silently drop them. The target
+        // may not exist yet (first save) or have no color_vars table (very old
+        // DB opened before apply_schema added it) — both are no-ops here.
+        if p.exists() {
+            if let Ok(src) = Connection::open(p) {
+                // apply_schema on src is a no-op if the table already exists.
+                let _ = apply_schema(&src);
+                // Read every color_vars row from the live target, then re-insert
+                // into the temp DB (parameterized — no ATTACH, so no Windows
+                // cross-file lock surface). A missing table yields no rows.
+                let mut migrated: Vec<(String, String, String, Option<String>, Option<f64>, Option<f64>, Option<f64>)> = Vec::new();
+                {
+                    if let Ok(mut q) = src.prepare(
+                        "SELECT kind, name, value, mode, hue_shift, sat_shift, light_shift FROM color_vars"
+                    ) {
+                        if let Ok(rows) = q.query_map([], |r| Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                            r.get::<_, Option<f64>>(4)?,
+                            r.get::<_, Option<f64>>(5)?,
+                            r.get::<_, Option<f64>>(6)?,
+                        ))) {
+                            migrated.extend(rows.flatten());
+                        }
+                    }
+                } // drop the borrowed statement before we drop src
+                drop(src);
+                for (kind, name, value, mode, h, s, l) in migrated {
+                    if let Err(e) = conn.execute(
+                        "INSERT INTO color_vars(kind, name, value, mode, hue_shift, sat_shift, light_shift) \
+                         VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                        rusqlite::params![kind, name, value, mode, h, s, l],
+                    ) {
+                        return Err(format!("migrate color_vars: {}", e));
+                    }
+                }
+            }
+        }
+
         // Explicit drop before rename so the connection closes (DELETE journal
         // mode removes the journal on close) and the file is quiescent on disk.
         drop(conn);
@@ -1250,6 +1321,241 @@ pub fn set_table_state(skin_path: &str, expanded: &Value, row_selection: &Value,
     cfg.table_row_selection = row_selection.clone();
     cfg.table_activations = activations.clone();
     save_config(skin_path, &cfg)
+}
+
+// ── Color variables ──
+// Stored in a dedicated `color_vars` table (created by apply_schema, so it
+// exists on every DB — modern or freshly-migrated — with no column migration).
+// Independent of the Config struct: CRUD opens the DB directly via open_db,
+// which applies the schema (creating the table on first touch for a legacy
+// file that was just migrated). Fields reference a variable with the
+// `var:<kind>:<name>` token; apply (preset_applier::resolve_vars) resolves it.
+
+/// Regex shape of a stored color-variable reference. The SAME shape lives in
+/// the frontend (utils/var-ref.js) — this is the cross-IPC contract, not
+/// duplicated logic (per the no-duplicate-frontend-backend-logic rule).
+pub const VAR_REF_PREFIX: &str = "var:";
+
+/// Parse `var:<kind>:<name>` → (kind, name). Returns None for any other string.
+#[allow(dead_code)] // used by preset_applier::resolve_vars (Phase 2)
+pub fn parse_var_ref(s: &str) -> Option<(&str, &str)> {
+    let rest = s.strip_prefix(VAR_REF_PREFIX)?;
+    let sep = rest.find(':')?;
+    let kind = &rest[..sep];
+    if !matches!(kind, "rgb" | "rgba" | "tint") { return None; }
+    let name = &rest[sep + 1..];
+    if name.is_empty() { return None; }
+    Some((kind, name))
+}
+
+fn row_to_color_var(row: &rusqlite::Row) -> rusqlite::Result<ColorVar> {
+    Ok(ColorVar {
+        id: row.get("id")?,
+        kind: row.get("kind")?,
+        name: row.get("name")?,
+        value: row.get("value")?,
+        mode: row.get("mode")?,
+        hue_shift: row.get("hue_shift")?,
+        sat_shift: row.get("sat_shift")?,
+        light_shift: row.get("light_shift")?,
+    })
+}
+
+/// List all color variables (all kinds), ordered by kind then name.
+pub fn list_color_vars(skin_path: &str) -> Result<Vec<ColorVar>, String> {
+    let conn = open_db(&config_path(skin_path))?;
+    let mut stmt = conn.prepare(
+        "SELECT id, kind, name, value, mode, hue_shift, sat_shift, light_shift \
+         FROM color_vars ORDER BY kind, name"
+    ).map_err(|e| format!("prepare color_vars: {}", e))?;
+    let rows = stmt.query_map([], row_to_color_var)
+        .map_err(|e| format!("query color_vars: {}", e))?;
+    let mut out = Vec::new();
+    for r in rows { out.push(r.map_err(|e| format!("row color_vars: {}", e))?); }
+    Ok(out)
+}
+
+/// Count how many times each `var:<kind>:<name>` reference appears across EVERY
+/// preset's + group's actions, in a single load_config pass. Returns a map keyed
+/// `"<kind>:<name>"` → count. Used by the toolbar manager's "N refs" badges and
+/// the delete-confirmation guard.
+///
+/// Why this exists: the old frontend path called loadPreset once per preset (122
+/// times for a big skin), and each loadPreset re-opened the DB + read the whole
+/// presets table + deserialized all blobs just to return one. That was seconds
+/// of work and froze the UI. This does the same traversal once, in-process, on a
+/// single loaded Config — same ground truth the applier sees.
+pub fn color_vars_ref_counts(skin_path: &str) -> Result<std::collections::HashMap<String, i64>, String> {
+    let cfg = load_config(skin_path);
+    let mut counts: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    // Walk one actions blob, counting var: refs in the three color-bearing slots.
+    // Mirrors collectVarRefs (JS) exactly — same slots, same key shape.
+    let walk = |actions: &Value, counts: &mut std::collections::HashMap<String, i64>| {
+        let slot = |val: &Value, counts: &mut std::collections::HashMap<String, i64>| {
+            if let Some(s) = val.as_str() {
+                if let Some((k, n)) = parse_var_ref(s) {
+                    *counts.entry(format!("{}:{}", k, n)).or_insert(0) += 1;
+                }
+            }
+        };
+        // skinIni[].value
+        if let Some(arr) = actions.get("skinIni").and_then(|v| v.as_array()) {
+            for e in arr { if let Some(v) = e.get("value") { slot(v, counts); } }
+        }
+        // fileTints[].color
+        if let Some(arr) = actions.get("fileTints").and_then(|v| v.as_array()) {
+            for e in arr { if let Some(v) = e.get("color") { slot(v, counts); } }
+        }
+        // fileLayers[].layers[].color
+        if let Some(stacks) = actions.get("fileLayers").and_then(|v| v.as_array()) {
+            for stack in stacks {
+                if let Some(layers) = stack.get("layers").and_then(|v| v.as_array()) {
+                    for l in layers { if let Some(v) = l.get("color") { slot(v, counts); } }
+                }
+            }
+        }
+    };
+    for p in &cfg.presets {
+        if let Some(actions) = p.get("actions") {
+            walk(actions, &mut counts);
+        }
+    }
+    for g in &cfg.groups {
+        if let Some(actions) = &g.actions {
+            walk(actions, &mut counts);
+        }
+    }
+    Ok(counts)
+}
+
+/// Load the whole table as a (kind, name) → ColorVar map. Used by the applier
+/// to resolve `var:` references in one pass.
+#[allow(dead_code)] // used by preset_applier::resolve_vars (Phase 2)
+pub fn load_color_vars_map(skin_path: &str) -> Result<HashMap<(String, String), ColorVar>, String> {
+    let vars = list_color_vars(skin_path)?;
+    Ok(vars.into_iter().map(|v| ((v.kind.clone(), v.name.clone()), v)).collect())
+}
+
+/// Insert or update a variable by (kind, name). Returns the row id.
+pub fn upsert_color_var(skin_path: &str, v: &ColorVar) -> Result<i64, String> {
+    if !matches!(v.kind.as_str(), "rgb" | "rgba" | "tint") {
+        return Err(format!("invalid kind: {}", v.kind));
+    }
+    let conn = open_db(&config_path(skin_path))?;
+    // INSERT … ON CONFLICT(kind,name) DO UPDATE — the UNIQUE constraint is the
+    // identity; id auto-increments on insert, stays on update.
+    conn.execute(
+        "INSERT INTO color_vars(kind, name, value, mode, hue_shift, sat_shift, light_shift) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7) \
+         ON CONFLICT(kind, name) DO UPDATE SET \
+         value=excluded.value, mode=excluded.mode, hue_shift=excluded.hue_shift, \
+         sat_shift=excluded.sat_shift, light_shift=excluded.light_shift",
+        rusqlite::params![v.kind, v.name, v.value, v.mode, v.hue_shift, v.sat_shift, v.light_shift],
+    ).map_err(|e| format!("upsert color_vars: {}", e))?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Delete a variable by id. References are left dangling (apply warns + skips
+/// unresolved refs) — deletion does NOT rewrite preset/group blobs.
+pub fn delete_color_var(skin_path: &str, id: i64) -> Result<(), String> {
+    let conn = open_db(&config_path(skin_path))?;
+    conn.execute("DELETE FROM color_vars WHERE id=?1", rusqlite::params![id])
+        .map_err(|e| format!("delete color_vars {}: {}", id, e))?;
+    Ok(())
+}
+
+/// Rewrite `var:<kind>:<old>` → `var:<kind>:<new>` in the known color-value
+/// slots of an actions blob (in place). Only touches skinIni[].value,
+/// fileTints[].color, fileLayers[].layers[].color — the same slots apply reads.
+fn rewrite_var_refs(actions: &mut Value, kind: &str, old: &str, new: &str) {
+    let from = format!("{}{}:{}", VAR_REF_PREFIX, kind, old);
+    let to = format!("{}{}:{}", VAR_REF_PREFIX, kind, new);
+    let rewrite_str = |s: &mut String| { if s == &from { *s = to.clone(); } };
+    let rewrite_slot = |slot: &mut Value| {
+        if let Some(s) = slot.as_str() {
+            if s == from { *slot = Value::String(to.clone()); }
+        }
+    };
+    let Some(obj) = actions.as_object_mut() else { return };
+    // skinIni[].value
+    if let Some(arr) = obj.get_mut("skinIni").and_then(|v| v.as_array_mut()) {
+        for e in arr.iter_mut() {
+            if let Some(v) = e.get_mut("value") { rewrite_slot(v); }
+        }
+    }
+    // fileTints[].color
+    if let Some(arr) = obj.get_mut("fileTints").and_then(|v| v.as_array_mut()) {
+        for e in arr.iter_mut() {
+            if let Some(c) = e.get_mut("color") { rewrite_slot(c); }
+        }
+    }
+    // fileLayers[].layers[].color
+    if let Some(arr) = obj.get_mut("fileLayers").and_then(|v| v.as_array_mut()) {
+        for stack in arr.iter_mut() {
+            if let Some(layers) = stack.get_mut("layers").and_then(|v| v.as_array_mut()) {
+                for l in layers.iter_mut() {
+                    if let Some(c) = l.get_mut("color") { rewrite_slot(c); }
+                }
+            }
+        }
+    }
+    // (rewrite_str is retained for clarity of intent; the slot path above is
+    // the precise replacement. Suppress unused warning.)
+    let _ = rewrite_str;
+}
+
+/// Rename a variable (kind, old_name) → new_name in ONE transaction: update the
+/// color_vars row, then rewrite every preset blob and every group actions blob
+/// that references it. A reference can never point at a missing name mid-rename.
+pub fn rename_color_var(skin_path: &str, kind: &str, old_name: &str, new_name: &str) -> Result<(), String> {
+    if !matches!(kind, "rgb" | "rgba" | "tint") {
+        return Err(format!("invalid kind: {}", kind));
+    }
+    if new_name.is_empty() {
+        return Err("empty name".into());
+    }
+    let mut conn = open_db(&config_path(skin_path))?;
+    let tx = conn.transaction().map_err(|e| format!("begin: {}", e))?;
+    // 1. Rename the row. Reject if (kind, new_name) already exists (would
+    //    collapse two variables); no-row-touched = nothing to rename.
+    let renamed = tx.execute(
+        "UPDATE color_vars SET name=?1 WHERE kind=?2 AND name=?3 AND NOT EXISTS (SELECT 1 FROM color_vars WHERE kind=?2 AND name=?1)",
+        rusqlite::params![new_name, kind, old_name],
+    ).map_err(|e| format!("rename color_vars: {}", e))?;
+    if renamed == 0 {
+        // Either old doesn't exist or new already does — signal either way.
+        return Err("rename target missing or name already in use".into());
+    }
+    // 2. Rewrite every preset blob.
+    let mut stmt = tx.prepare("SELECT id, data FROM presets").map_err(|e| format!("prepare presets: {}", e))?;
+    let preset_rows: Vec<(i64, String)> = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| format!("query presets: {}", e))?.filter_map(|r| r.ok()).collect();
+    drop(stmt);
+    for (id, data) in preset_rows {
+        if let Ok(mut v) = serde_json::from_str::<Value>(&data) {
+            if let Some(actions) = v.get_mut("actions") {
+                rewrite_var_refs(actions, kind, old_name, new_name);
+                let s = serde_json::to_string(&v).map_err(|e| format!("serialize preset {}: {}", id, e))?;
+                tx.execute("UPDATE presets SET data=?1 WHERE id=?2", rusqlite::params![s, id])
+                    .map_err(|e| format!("update preset {}: {}", id, e))?;
+            }
+        }
+    }
+    // 3. Rewrite every group actions blob.
+    let mut stmt = tx.prepare("SELECT id, actions FROM groups WHERE actions IS NOT NULL").map_err(|e| format!("prepare groups: {}", e))?;
+    let group_rows: Vec<(i64, String)> = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| format!("query groups: {}", e))?.filter_map(|r| r.ok()).collect();
+    drop(stmt);
+    for (id, data) in group_rows {
+        if let Ok(mut a) = serde_json::from_str::<Value>(&data) {
+            rewrite_var_refs(&mut a, kind, old_name, new_name);
+            let s = serde_json::to_string(&a).map_err(|e| format!("serialize group {}: {}", id, e))?;
+            tx.execute("UPDATE groups SET actions=?1 WHERE id=?2", rusqlite::params![s, id])
+                .map_err(|e| format!("update group {}: {}", id, e))?;
+        }
+    }
+    tx.commit().map_err(|e| format!("commit: {}", e))?;
+    Ok(())
 }
 
 /// Persist per-skin metadata: accent hue (0..360 or None for default), two
@@ -2472,5 +2778,119 @@ mod phase_b_tests {
         assert_eq!(cfg.next_group_id, 2);
         assert_eq!(cfg.next_preset_id, 3);
         assert!(cfg.presets.iter().enumerate().all(|(i, p)| p["id"] == (i + 1) as i64));
+    }
+}
+
+/// Build an empty fresh skin DB (config.osp with the full schema, including the
+/// color_vars table) in a temp dir. Shared across this module's tests AND the
+/// cross-module resolve_vars tests in preset_applier — `pub` so the applier's
+/// test module can reuse the exact same setup without reaching at private
+/// save_config/Config::empty.
+#[cfg(test)]
+pub fn fresh_test_skin() -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let sp = dir.path().to_str().unwrap().to_string();
+    // save_config creates config.osp + applies the schema (color_vars table).
+    save_config(&sp, &Config::empty()).unwrap();
+    (dir, sp)
+}
+
+#[cfg(test)]
+mod color_vars_tests {
+    use super::*;
+
+    fn fresh_skin() -> (tempfile::TempDir, String) {
+        fresh_test_skin()
+    }
+
+    #[test]
+    fn upsert_list_delete_round_trip() {
+        let (_dir, sp) = fresh_skin();
+        let sp: &str = sp.as_str();
+        let id = upsert_color_var(sp, &ColorVar {
+            id: 0, kind: "rgb".into(), name: "red".into(), value: "255,0,0".into(),
+            mode: None, hue_shift: None, sat_shift: None, light_shift: None,
+        }).unwrap();
+        assert!(id > 0);
+        // Update via upsert on same (kind,name) — no new row.
+        upsert_color_var(sp, &ColorVar {
+            id: 0, kind: "rgb".into(), name: "red".into(), value: "250,0,0".into(),
+            mode: None, hue_shift: None, sat_shift: None, light_shift: None,
+        }).unwrap();
+        let vars = list_color_vars(sp).unwrap();
+        assert_eq!(vars.len(), 1, "upsert updated, not inserted");
+        assert_eq!(vars[0].value, "250,0,0");
+        // A different kind with the same name is a SEPARATE variable.
+        upsert_color_var(sp, &ColorVar {
+            id: 0, kind: "tint".into(), name: "red".into(), value: "255,0,0,255".into(),
+            mode: Some("multiply".into()), hue_shift: None, sat_shift: None, light_shift: None,
+        }).unwrap();
+        assert_eq!(list_color_vars(sp).unwrap().len(), 2);
+        delete_color_var(sp, id).unwrap();
+        assert_eq!(list_color_vars(sp).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rename_rewrites_preset_and_group_refs() {
+        let (_dir, sp) = fresh_skin();
+        let sp: &str = sp.as_str();
+        upsert_color_var(sp, &ColorVar {
+            id: 0, kind: "rgb".into(), name: "old".into(), value: "1,2,3".into(),
+            mode: None, hue_shift: None, sat_shift: None, light_shift: None,
+        }).unwrap();
+        // Seed a preset blob referencing var:rgb:old in skinIni + a tint ref,
+        // and a group actions blob referencing it.
+        let preset = json!({
+            "id": 1, "meta": { "name": "P", "description": "", "previewPath": "" },
+            "actions": {
+                "skinIni": [{ "value": "var:rgb:old" }],
+                "fileCopies": [], "fileDeletes": [],
+                "fileTints": [{ "color": "var:tint:other" }],
+                "fileLayers": [{ "layers": [{ "color": "var:rgb:old" }] }],
+            }
+        });
+        save_preset(sp, Some(1), &preset).unwrap();
+        let mut cfg = load_config(sp);
+        cfg.groups.push(Group {
+            id: 5, name: "G".into(), collapsed: false, children: vec![],
+            kind: "table".into(), shortcut: None, description: None,
+            preview_path: None, preview_kind: None, preview_frames: None, preview_fps: None,
+            actions: Some(json!({ "skinIni": [{ "value": "var:rgb:old" }], "fileCopies": [], "fileDeletes": [], "fileTints": [], "fileLayers": [] })),
+        });
+        save_config(sp, &cfg).unwrap();
+
+        rename_color_var(sp, "rgb", "old", "new").unwrap();
+        let p = load_preset(sp, 1).unwrap();
+        assert_eq!(p["actions"]["skinIni"][0]["value"], "var:rgb:new", "preset ini ref rewritten");
+        assert_eq!(p["actions"]["fileLayers"][0]["layers"][0]["color"], "var:rgb:new", "preset layer ref rewritten");
+        assert_eq!(p["actions"]["fileTints"][0]["color"], "var:tint:other", "other-kind ref untouched");
+        let g2 = load_config(sp).groups.into_iter().find(|g| g.id == 5).unwrap();
+        assert_eq!(g2.actions.unwrap()["skinIni"][0]["value"], "var:rgb:new", "group ref rewritten");
+    }
+
+    #[test]
+    fn rename_rejects_name_collision() {
+        let (_dir, sp) = fresh_skin();
+        let sp: &str = sp.as_str();
+        for name in &["a", "b"] {
+            upsert_color_var(sp, &ColorVar {
+                id: 0, kind: "rgb".into(), name: (*name).into(), value: "1,1,1".into(),
+                mode: None, hue_shift: None, sat_shift: None, light_shift: None,
+            }).unwrap();
+        }
+        // Rename a→b collides with existing b.
+        assert!(rename_color_var(sp, "rgb", "a", "b").is_err());
+        // Rename to a missing old name also fails.
+        assert!(rename_color_var(sp, "rgb", "missing", "c").is_err());
+    }
+
+    #[test]
+    fn parse_var_ref_shape() {
+        assert_eq!(parse_var_ref("var:rgb:red"), Some(("rgb", "red")));
+        assert_eq!(parse_var_ref("var:rgba:a1"), Some(("rgba", "a1")));
+        assert_eq!(parse_var_ref("var:tint:my/var"), Some(("tint", "my/var")));
+        assert_eq!(parse_var_ref("255,0,0"), None);
+        assert_eq!(parse_var_ref("var:bad:x"), None, "unknown kind rejected");
+        assert_eq!(parse_var_ref("var:rgb:"), None, "empty name rejected");
     }
 }

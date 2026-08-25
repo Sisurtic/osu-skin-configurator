@@ -61,6 +61,7 @@
       darkenEnabled: !!t.cropEnabled && (+t.darkenOpacity || 0) > 0,
       darkenD: +t.darkenD || 0, darkenOpacity: +t.darkenOpacity || 0,
       hueShift: +t.hueShift || 0, satShift: +t.satShift || 0, lightShift: +t.lightShift || 0,
+      ...(t.varMode ? { varMode: true } : {}), // per-field variable-mode flag
     };
   }
   // Fill in default fields for a layer-stack op loaded from config.osp.
@@ -91,6 +92,7 @@
         hueShift: +l.hueShift || 0,
         satShift: +l.satShift || 0,
         lightShift: +l.lightShift || 0,
+        ...(l.varMode ? { varMode: true } : {}), // per-field variable-mode flag
       })),
     };
   }
@@ -110,7 +112,11 @@
       if (l.tintEnabled) {
         lo.tintEnabled = true;
         lo.mode = l.mode || 'normal';
-        if (lo.mode === 'hue-shift') {
+        // variable-mode: persist the flag + the var ref (color holds var:tint:name).
+        if (l.varMode) lo.varMode = true;
+        if (l.varMode) {
+          lo.color = l.color || '255,255,255,255';
+        } else if (lo.mode === 'hue-shift') {
           lo.color = l.color || '255,255,255,255';
           lo.hueShift = +l.hueShift || 0;
           lo.satShift = +l.satShift || 0;
@@ -928,6 +934,7 @@
         section: e.section, maniaKeys: e.maniaKeys, key: e.key, value: e.value,
         ...(e._cn ? { _cn: e._cn } : {}),
         ...(e._delete ? { _delete: true } : {}),
+        ...(e.varMode ? { varMode: true } : {}),
       })),
       fileCopies: (editData.actions.fileCopies || []).map(c => ({
         source: c.source, destination: c.destination || '', exact: !!c.exact,
@@ -940,9 +947,14 @@
         if (t.tintEnabled) {
           o.tintEnabled = true;
           o.mode = t.mode || 'replace';
-          // Persist only the fields the active mode reads, so switching modes
-          // can't leave the other mode's dead values in the file.
-          if (o.mode === 'hue-shift') {
+          // variable-mode: color holds a `var:tint:name` reference (resolved by
+          // the backend at apply). Persist the flag + raw ref, skip mode math.
+          if (t.varMode) {
+            o.varMode = true;
+            o.color = t.color || '255,255,255,255';
+          } else if (o.mode === 'hue-shift') {
+            // Persist only the fields the active mode reads, so switching modes
+            // can't leave the other mode's dead values in the file.
             // alpha rides in color's 4th component; rgb is unused → neutral 255.
             const a = (t.color || '').split(',').map(n => parseInt(n.trim(), 10));
             o.color = `255,255,255,${a[3] != null ? a[3] : 255}`;
@@ -1038,6 +1050,7 @@
         section: e.section, maniaKeys: e.maniaKeys, key: e.key, value: e.value,
         ...(e._cn ? { _cn: e._cn } : {}),
         ...(e._delete ? { _delete: true } : {}),
+        ...(e.varMode ? { varMode: true } : {}),
       })),
         fileCopies: (editData.actions.fileCopies || []).map(c => ({
           source: c.source, destination: c.destination || '', exact: !!c.exact,
@@ -1053,7 +1066,10 @@
           if (t.tintEnabled) {
             o.tintEnabled = true;
             o.mode = t.mode || 'replace';
-            if (o.mode === 'hue-shift') {
+            if (t.varMode) {
+              o.varMode = true;
+              o.color = t.color || '255,255,255,255';
+            } else if (o.mode === 'hue-shift') {
               const a = (t.color || '').split(',').map(n => parseInt(n.trim(), 10));
               o.color = `255,255,255,${a[3] != null ? a[3] : 255}`;
               o.hueShift = +t.hueShift || 0;
