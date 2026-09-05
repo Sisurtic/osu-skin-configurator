@@ -57,6 +57,14 @@
   const layerGLHosts = [];   // index k → host object (_tintGL entry cached on it)
   const layerCurSig = [];    // index k → current cache signature (for eviction)
   const FADE = 'layer-preview--fade';
+  // True while the composite rendered a var-mode layer whose ref could not be
+  // resolved (cold/invalidated var cache). warmLayerVarSwatches uses it to redo
+  // the PREVIEW once the cache warms — not just the row swatches.
+  let _previewVarUnresolved = false;
+  // Live var-edit propagation: subscription to ColorVarCache change
+  // notifications for the current skin (toolbar manager / picker edits fire
+  // after every upsert/rename/remove). Rebound per skin; see ensureVarSubscription.
+  let _varUnsub = null, _varSubSkin = '';
 
   function isImagePath(p) { return IMG_EXTS.has((p.match(/\.[^.]+$/) || [''])[0].toLowerCase()); }
   function has2x(src) { return /@2x\.[^.]+$/i.test(src || ''); }
@@ -92,6 +100,7 @@
   // ── Render ──
   function render(parent) {
     container = parent;
+    ensureVarSubscription();
     const stacks = cur();
     if (!opSel) {
       opSel = OpTable.create({
@@ -361,6 +370,52 @@
         if (!resolved) continue;
         sw.style.background = colorToCss(resolved.value);
       }
+      // If the composite rendered before the cache warmed, it painted the raw
+      // `var:` ref string (wrong color). Redo it now that resolution works —
+      // guarded by _previewVarUnresolved so an already-correct preview isn't
+      // rebuilt needlessly.
+      if (_previewVarUnresolved) {
+        _previewVarUnresolved = false;
+        schedulePreview(false);
+      }
+    });
+  }
+
+  // Bind (once per skin) the ColorVarCache change listener that propagates
+  // variable edits — from the toolbar manager or any picker — to the open
+  // row swatches + composite preview. The notify fires AFTER the cache is
+  // invalidated, so the handler must await getMap before re-resolving; a
+  // synchronous recompute there would read a cold cache and paint the raw
+  // `var:` ref string (and, pre-fix, cache that bad raster).
+  function ensureVarSubscription() {
+    const skin = currentSkin();
+    if (!skin || skin === _varSubSkin) return;
+    if (_varUnsub) _varUnsub();
+    _varSubSkin = skin;
+    _varUnsub = ColorVarCache.subscribe(skin, async (info) => {
+      await ColorVarCache.getMap(skin);
+      if (!container || !container.isConnected) return;
+      if (!container.querySelector('#layer-preview')) return; // no selection → nothing to refresh
+      // A rename rewrote the DB blobs, but the editor's in-memory stacks still
+      // hold the OLD ref — rewrite them (and persist) so the layer keeps its
+      // binding and a later save can't overwrite the backend's rewrite.
+      if (info && info.type === 'rename') {
+        const from = `var:${info.kind}:${info.oldName}`;
+        const to = `var:${info.kind}:${info.newName}`;
+        const arr = cur();
+        let changed = false;
+        for (const stack of arr) {
+          for (const l of (stack && stack.layers) || []) {
+            if (l && l.color === from) { l.color = to; changed = true; }
+          }
+        }
+        if (changed) applyLayersData(arr);
+      }
+      warmLayerVarSwatches(container);
+      // LIVE path (rAF-coalesced) so a burst of var edits updates as smoothly
+      // as a direct color drag — layer's recompute is full-quality either way,
+      // unlike tint's downsampled live fast path, so no trailing flush needed.
+      schedulePreview(true);
     });
   }
 
@@ -1048,6 +1103,10 @@
     // drawn first, layers[0] (list top = highest) last, so layers[0] ends up on
     // top — matching the visual list order.
     const layers = stack.layers || [];
+    // Accumulated across the layer loop, then folded into the module flag at the
+    // end — a per-layer ASSIGNMENT would let a later non-var layer reset a miss
+    // from an earlier var layer.
+    let anyVarUnresolved = false;
     for (let k = layers.length - 1; k >= 0; k--) {
       const im = imgs[k];
       if (!im) continue;
@@ -1056,8 +1115,19 @@
       // tint/GL pipeline can't paint a ref string (would render black), so resolve
       // it to the variable's concrete value for display only. The stored data
       // (rawL.color) stays the var ref; `l` is a display-only shallow copy.
-      const l = VarRef.isVarRef(rawL.color)
-        ? { ...rawL, color: (ColorVarCache.resolveSync(currentSkin(), rawL.color) || {}).value || rawL.color }
+      // The var carries mode + HSL too — the layer only holds a pick-time
+      // snapshot, so resolve THOSE at display time as well: an edit to the var
+      // (toolbar manager / picker) must show up here without re-picking.
+      const varRef = VarRef.isVarRef(rawL.color) ? rawL.color : null;
+      const rv = varRef ? ColorVarCache.resolveSync(currentSkin(), varRef) : null;
+      if (varRef && !rv) anyVarUnresolved = true;
+      const l = (varRef && rv)
+        ? { ...rawL,
+            color: rv.value,
+            mode: rv.mode || rawL.mode,
+            hueShift: rv.hueShift != null ? rv.hueShift : rawL.hueShift,
+            satShift: rv.satShift != null ? rv.satShift : rawL.satShift,
+            lightShift: rv.lightShift != null ? rv.lightShift : rawL.lightShift }
         : rawL;
       // Per-layer tint pre-pass: when the layer's tint is enabled, rasterise the
       // tinted source (Stage-1 solid blend or hue-shift) into a scratch canvas,
@@ -1077,12 +1147,17 @@
           + (+l.hueShift || 0) + '|' + (+l.satShift || 0) + '|' + (+l.lightShift || 0);
         let cached = layerTintCache.get(sig);
         if (!cached) {
+          // An unresolved var ref produces a WRONG raster (the ref string is not
+          // a color) — don't cache it, and don't let its bogus sig evict this
+          // layer's good entry. Once the cache warms the resolved sig differs,
+          // so the next composite rebuilds correctly.
+          const cacheable = !varRef || !!rv;
           // Evict THIS layer's previous signature from the cache so a live color
           // drag (whose sig changes every frame) can't accumulate hundreds of
           // stale canvases. Tracked by index k (stable across patchLayer).
           const prevSig = layerCurSig[k];
-          if (prevSig && prevSig !== sig) layerTintCache.delete(prevSig);
-          layerCurSig[k] = sig;
+          if (cacheable && prevSig && prevSig !== sig) layerTintCache.delete(prevSig);
+          if (cacheable) layerCurSig[k] = sig;
           // GPU path first (capped pool — overflow layers fall back to canvas2D).
           if (k < MAX_GL_LAYERS) {
             if (!layerGLHosts[k]) layerGLHosts[k] = {};
@@ -1096,7 +1171,7 @@
             cached.getContext('2d').drawImage(im, 0, 0);
             cached = tintCanvas(cached, l.color, l.mode || 'normal', l);
           }
-          layerTintCache.set(sig, cached);
+          if (cacheable) layerTintCache.set(sig, cached);
         }
         src = cached;
       }
@@ -1106,6 +1181,9 @@
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
+    // Assignment (not |=) so a fully-resolved render RESETS the flag — the warm
+    // pass only re-renders when the last render actually had a miss.
+    _previewVarUnresolved = anyVarUnresolved;
   }
   // PS blend name → canvas2D globalCompositeOperation.
   function blendToComposite(mode) {

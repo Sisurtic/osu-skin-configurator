@@ -67,6 +67,34 @@
   // Snapshot of FOLDED group-header destination + exact, taken at render start
   // so a rebuild preserves an in-flight header edit. Keyed by per-instance gid.
   let _headerDestSnapshot = {};
+  // True while the preview rendered a var-mode action whose ref could not be
+  // resolved (cold/invalidated var cache). warmTintVarSwatches uses it to redo
+  // the PREVIEW once the cache warms — not just the stage swatch.
+  let _previewVarUnresolved = false;
+  // Live var-edit propagation: subscription to ColorVarCache change
+  // notifications for the current skin (toolbar manager / picker edits fire
+  // after every upsert/rename/remove). Rebound per skin; see ensureVarSubscription.
+  let _varUnsub = null, _varSubSkin = '';
+  // Trailing full-quality flush for var-driven updates. The notify handler
+  // responds with the cheap LIVE path (uniform update, no DOM teardown, keeps
+  // pan/zoom) so a burst of var edits feels as smooth as a direct color drag.
+  // The flush (full recompute + stage refresh) is only needed when the var's
+  // SIG-BAKED fields (mode/HSL — excluded from the live source sig) changed;
+  // a color-only change is a paint-time uniform in the live path, and a full
+  // rebuild there would reset pan/zoom and flash mid-adjust.
+  let _varFlushTimer = null;
+  let _lastVarBaked = null;
+  function scheduleVarPreview(bakedFields) {
+    schedulePreview(true);
+    if (bakedFields === _lastVarBaked) return;   // color-only → live path suffices
+    _lastVarBaked = bakedFields;
+    clearTimeout(_varFlushTimer);
+    _varFlushTimer = setTimeout(() => {
+      _varFlushTimer = null;
+      refreshStagesLite();
+      schedulePreview(false);
+    }, 350);
+  }
   function pathBasename(p) { return OpTable.pathBasename(p); }
   function escapeHtml(s) { return OpTable.escapeHtml(s); }
   function blockUI() { document.body.style.cursor = 'wait'; }
@@ -122,6 +150,7 @@
   // ── Render ──
   function render(parent) {
     container = parent;
+    ensureVarSubscription();
     const tints = cur();
     // Snapshot FOLDED group-header destination + exact from the live DOM before
     // rebuilding, so renderGroup can preserve an in-flight header edit (matches
@@ -1245,8 +1274,21 @@
     // preview/GL pipeline can't paint a ref string → it would render all black,
     // so resolve it to the variable's concrete value for display only. The stored
     // data (member.color) stays the var ref; `pt` is a display-only shallow copy.
-    const pt = t.varMode
-      ? { ...t, color: (ColorVarCache.resolveSync(currentSkin(), t.color) || {}).value || t.color }
+    // The var carries mode + HSL too — the member only holds a pick-time
+    // snapshot, so resolve THOSE at display time as well: an edit to the var
+    // (toolbar manager / picker) must show up here without re-picking.
+    const rv = t.varMode ? ColorVarCache.resolveSync(currentSkin(), t.color) : null;
+    // Cold/invalidated cache → the ref string can't be resolved yet. Remember it
+    // so warmTintVarSwatches (which runs once the cache loads) knows to redo the
+    // preview, not just the little swatch.
+    _previewVarUnresolved = !!t.varMode && !rv;
+    const pt = rv
+      ? { ...t,
+          color: rv.value,
+          mode: rv.mode || t.mode,
+          hueShift: rv.hueShift != null ? rv.hueShift : t.hueShift,
+          satShift: rv.satShift != null ? rv.satShift : t.satShift,
+          lightShift: rv.lightShift != null ? rv.lightShift : t.lightShift }
       : t;
     try {
       const img = await getSourceImg(t.source);
@@ -1706,6 +1748,42 @@
     applyTints(arr);
   }
 
+  // Bind (once per skin) the ColorVarCache change listener that propagates
+  // variable edits — from the toolbar manager or any picker — to the open
+  // stage + preview. The notify fires AFTER the cache is invalidated, so the
+  // handler must await getMap before re-resolving; a synchronous recompute
+  // there would read a cold cache and paint the raw `var:` ref string.
+  function ensureVarSubscription() {
+    const skin = currentSkin();
+    if (!skin || skin === _varSubSkin) return;
+    if (_varUnsub) _varUnsub();
+    _varSubSkin = skin;
+    _varUnsub = ColorVarCache.subscribe(skin, async (info) => {
+      await ColorVarCache.getMap(skin);
+      if (!container || !container.isConnected) return;
+      if (!container.querySelector('#tint-preview')) return; // no selection → nothing to refresh
+      // A rename rewrote the DB blobs, but the editor's in-memory actions still
+      // hold the OLD ref — rewrite them (and persist) so the field keeps its
+      // binding and a later save can't overwrite the backend's rewrite.
+      if (info && info.type === 'rename') {
+        const from = `var:${info.kind}:${info.oldName}`;
+        const to = `var:${info.kind}:${info.newName}`;
+        const a = cur();
+        let changed = false;
+        for (const t of a) {
+          if (t && t.color === from) { t.color = to; changed = true; }
+        }
+        if (changed) applyTints(a);
+      }
+      warmTintVarSwatches();
+      // Sig-baked fields of the selected var-mode action: a change here needs
+      // the full flush; a color-only change stays on the live uniform path.
+      const t = sel();
+      const r = (t && t.varMode) ? ColorVarCache.resolveSync(skin, t.color) : null;
+      scheduleVarPreview(r ? `${r.mode}|${r.hueShift}|${r.satShift}|${r.lightShift}` : null);
+    });
+  }
+
   // The selected skin name (for color-variable lookups).
   function currentSkin() {
     // `state` is the bare top-level const from state.js (NOT window.state —
@@ -1797,6 +1875,14 @@
       const resolved = ColorVarCache.resolveSync(skin, t.color);
       if (!resolved) return;
       sw.style.background = colorToCss(resolved.value);
+      // If the PREVIEW rendered before the cache warmed, it painted the raw
+      // `var:` ref string (all black). Redo it now that resolution works —
+      // guarded by _previewVarUnresolved so an already-correct preview isn't
+      // rebuilt (a full rebuild resets the user's pan/zoom).
+      if (_previewVarUnresolved) {
+        _previewVarUnresolved = false;
+        schedulePreview(false);
+      }
     });
   }
 

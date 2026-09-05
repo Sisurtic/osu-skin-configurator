@@ -25,9 +25,9 @@
     listeners.get(skin).add(fn);
     return () => { const s = listeners.get(skin); if (s) { s.delete(fn); if (!s.size) listeners.delete(skin); } };
   }
-  function _notify(skin) {
+  function _notify(skin, info) {
     const s = listeners.get(skin);
-    if (s) for (const fn of s) { try { fn(); } catch (_) { /* listener fault must not break CRUD */ } }
+    if (s) for (const fn of s) { try { fn(info); } catch (_) { /* listener fault must not break CRUD */ } }
   }
 
   async function _load(skin) {
@@ -58,6 +58,22 @@
   function invalidate(skin) {
     if (!skin) { cache.clear(); loading.clear(); return; }
     cache.delete(skin);
+  }
+
+  /** Live-preview a var VALUE change without persisting: mutate the cached
+   *  entry in place and notify — no IPC, no invalidation. This is the var-mode
+   *  equivalent of a direct color picker's per-tick local write: referencing
+   *  previews repaint instantly via the subscribe listeners while the caller
+   *  trails the real upsert behind a debounce/throttle. The previewed value is
+   *  in-memory only: the caller MUST still flush the persisted upsert (which
+   *  invalidates + re-notifies) when edits settle. */
+  function previewValue(skin, kind, name, value) {
+    const m = cache.get(skin);
+    if (!m) return;
+    const v = m.get(`${kind}:${name}`);
+    if (!v || v.value === value) return;
+    v.value = value;
+    _notify(skin);
   }
 
   /** Look up a single resolved ColorVar for a `var:<kind>:<name>` reference,
@@ -98,7 +114,9 @@
   async function rename(skin, kind, oldName, newName) {
     const r = await api.renameColorVar(skin, kind, oldName, newName);
     invalidate(skin);
-    _notify(skin);
+    // Payload: editors rewrite their IN-MEMORY action refs (old → new) so a
+    // later save doesn't overwrite the backend's blob rewrite with stale refs.
+    _notify(skin, { type: 'rename', kind, oldName, newName });
     return r;
   }
   async function remove(skin, id) {
@@ -108,5 +126,5 @@
     return r;
   }
 
-  window.ColorVarCache = { getMap, invalidate, resolve, resolveSync, list, upsert, rename, remove, subscribe };
+  window.ColorVarCache = { getMap, invalidate, resolve, resolveSync, list, upsert, rename, remove, previewValue, subscribe };
 })();

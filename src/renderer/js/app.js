@@ -1445,18 +1445,50 @@
     const body = overlay.querySelector('.modal__body');
     let controller = null; // { refresh }
 
+    // Vars used by the edit-mode preview (the selected tint action / layer
+    // stack), so the toolbar manager can highlight their rows on open. Reads
+    // whichever editor currently has a selection; non-var colors parse to null
+    // and drop out. Mirrors ColorVarsManager.collectVarRefs' slot shape.
+    function previewVarRefs() {
+      const refs = [];
+      const push = (val) => {
+        const r = window.VarRef && window.VarRef.parseVarRef(val);
+        if (r) refs.push({ kind: r.kind, name: r.name });
+      };
+      try {
+        if (window.TintEditor && typeof TintEditor.getSelectedActions === 'function' && TintEditor.hasSelection()) {
+          for (const a of (TintEditor.getSelectedActions() || [])) push(a.color);
+        } else if (window.LayerEditor && typeof LayerEditor.getSelectedActions === 'function' && LayerEditor.hasSelection()) {
+          for (const s of (LayerEditor.getSelectedActions() || [])) {
+            for (const l of (s.layers || [])) push(l.color);
+          }
+        }
+      } catch (_) { /* editors not in a previewable state → no highlight */ }
+      return refs;
+    }
+
+    // Pending value-edit flush of the inline value editor. Every CRUD handler
+    // awaits it FIRST: an in-flight upsert targeting (kind, OLD name) that
+    // lands after a rename/delete would resurrect the row as a duplicate
+    // (upsert identity is kind+name), and reload() racing the flush would
+    // re-read the STALE cache — every edited value visibly "resetting".
+    let pendingFlush = null;
+
     async function reload(focusAfter) {
+      if (pendingFlush) { await pendingFlush(); pendingFlush = null; }
       const vars = await window.ColorVarCache.list(skin);
       const refCounts = await buildRefCounts();
       controller = ColorVarsManager.renderInto(host, {
         scope: 'all',
         vars,
         refCounts,
+        selectedNames: previewVarRefs(),
         // Swatch click → adjust this var's value (color picker on the swatch).
         // Row click → no-op select (the toolbar manager has no per-row
         // selection state; the swatch is the only actionable target).
         onSwatchClick: (v) => openValueEditor(v),
         onRename: async (v, newName) => {
+          if (pendingFlush) { await pendingFlush(); pendingFlush = null; }
           const r = await window.ColorVarCache.rename(skin, v.kind, v.name, newName);
           if (!r || !r.success) {
             if (window.Toast) Toast.error(i18n.t('vars.renameFailed'));
@@ -1466,6 +1498,7 @@
           reload();
         },
         onDelete: async (v) => {
+          if (pendingFlush) { await pendingFlush(); pendingFlush = null; }
           // The two-step confirm (red underline + bottom hint) is handled in the
           // manager; by the time this fires the user has right-clicked twice, so
           // delete directly. No modal dialog.
@@ -1474,6 +1507,7 @@
           reload();
         },
         onModeChange: async (v, mode) => {
+          if (pendingFlush) { await pendingFlush(); pendingFlush = null; }
           // Tint blend mode edit (multiply/replace/hue-shift/…). Persists via
           // upsert, preserving the other fields; reload refreshes the swatch +
           // ref badges. (The picker re-reads mode from the cache via resolveSync.)
@@ -1485,6 +1519,7 @@
           reload();
         },
         onAdd: async (kind, name) => {
+          if (pendingFlush) { await pendingFlush(); pendingFlush = null; }
           const r = await window.ColorVarCache.upsert(skin, {
             id: 0, kind, name, value: defaultVarValue(kind),
             mode: kind === 'tint' ? 'replace' : null,
@@ -1497,29 +1532,58 @@
     }
 
     // Inline value editor: open a ColorPicker anchored to the row's swatch so the
-    // user can adjust the variable's concrete value. The change persists via
-    // upsert on every onChange (debounced by the picker's own commit model).
+    // user can adjust the variable's concrete value. Mirrors the direct color
+    // picker's per-tick local model: every onChange tick previews the value via
+    // ColorVarCache.previewValue (in-memory + notify, no IPC) so referencing
+    // previews repaint instantly; the PERSISTED upsert trails behind a
+    // throttle — a pure trailing debounce would starve during a continuous
+    // drag (timer reset per tick → nothing saves until release).
     function openValueEditor(v) {
       if (!window.ColorPicker) return;
       const row = host.querySelector(`.cvm__row[data-kind="${v.kind}"][data-name="${CSS.escape(v.name)}"]`);
       const anchor = row ? row.querySelector('.cvm__swatch') : null;
       const isTint = v.kind === 'tint';
       const type = (v.kind === 'rgba' || isTint) ? 'rgba' : 'rgb';
+      let pending = null;
+      let lastVal = v.value;
+      // Persisted snapshot: v is the CACHE object — previewValue mutates v.value
+      // in place on every tick, so comparing lastVal against v.value would
+      // always match and the upsert would NEVER fire. Compare against what was
+      // actually persisted instead.
+      let persisted = v.value;
+      // flush RETURNS the upsert promise and registers itself as the dialog's
+      // pendingFlush, so reload()/CRUD await it instead of racing (see above).
+      const flush = () => {
+        if (pending) { clearTimeout(pending); pending = null; }
+        if (lastVal === persisted) { pendingFlush = null; return Promise.resolve(); }
+        persisted = lastVal;
+        v.value = lastVal;
+        const p = window.ColorVarCache.upsert(skin, {
+          id: v.id, kind: v.kind, name: v.name, value: lastVal,
+          mode: v.mode, hueShift: v.hueShift, satShift: v.satShift, lightShift: v.lightShift,
+        }).then(() => { if (pendingFlush === flush) pendingFlush = null; });
+        pendingFlush = flush;
+        return p;
+      };
+      pendingFlush = flush;
       ColorPicker.attach(anchor, {
         type,
         value: v.value,
         alphaPercent: isTint,
-        onChange: async (out) => {
+        onChange: (out) => {
           const val = typeof out === 'string' ? out : (out && out.str);
           if (!val) return;
-          await window.ColorVarCache.upsert(skin, {
-            id: v.id, kind: v.kind, name: v.name, value: val,
-            mode: v.mode, hueShift: v.hueShift, satShift: v.satShift, lightShift: v.lightShift,
-          });
-          // reflect the new swatch color immediately + refresh ref badges later.
+          lastVal = val;
+          // reflect the new swatch color immediately (local, no IPC).
           if (anchor) anchor.style.background = ColorVarsManager.swatchBackground(val);
+          // Instant preview for every referencing editor (no IPC, no invalidation).
+          window.ColorVarCache.previewValue(skin, v.kind, v.name, val);
+          // `if (!pending)` → periodic: during a drag the persist runs every
+          // 150ms (aligned with the editors' nested var picker) instead of
+          // being starved to release.
+          if (!pending) pending = setTimeout(flush, 150);
         },
-        onClose: () => reload(),
+        onClose: () => { flush().then(() => reload()); },
       });
     }
 
