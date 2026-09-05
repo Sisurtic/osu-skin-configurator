@@ -1586,6 +1586,7 @@
       }
     }
     applyTints(arr);
+    Toast.info(i18n.t('tint.deleted', { n: indicesDesc.length }));
     // Re-render FIRST, then re-anchor to a valid row AFTER render so the row
     // exists when setSelected auto-highlights it. preset-editor may have rebuilt
     // #tab-tint since opSel was created, so look up the live node.

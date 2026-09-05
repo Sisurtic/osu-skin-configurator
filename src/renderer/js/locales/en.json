@@ -281,7 +281,7 @@
     "resrcGroupTitle": "Re-pick the group's source image (regenerates members by index)",
     "resrcNotFrame": "The picked file is not an animation frame; can't regenerate by index",
     "center": "# Center",
-    "centerTitle": "Center ColumnStart",
+    "centerTitle": "Center columns",
     "centerPrompt": "Confirm the values for centering. Existing values are read-only. Track fields accept a comma list or a single value (applied to every track); you may adjust the aspect ratio:",
     "centerRatio": "Aspect ratio",
     "centerEmpty": "Fields cannot be empty",
@@ -369,7 +369,8 @@
     "mode_hue-shift": "Hue Shift",
     "deleteZone": "Drag an action here to delete",
     "filled": "Filled {n} member(s)",
-    "colDestTitle": "You may specify the target path filename\nTrailing / = folder name, otherwise a filename\nA missing filename uses the source name"
+    "colDestTitle": "You may specify the target path filename\nTrailing / = folder name, otherwise a filename\nA missing filename uses the source name",
+    "deleted": "Deleted {n} image action(s)"
   },
   "preview": {
     "heading": "Preview image",
@@ -407,7 +408,9 @@
     "propsTitle": "Layer properties",
     "opacity": "Opacity",
     "posX": "Pos X",
-    "posY": "Pos Y"
+    "posY": "Pos Y",
+    "deleted": "Deleted {n} composition(s)",
+    "deletedLayer": "Deleted {n} layer(s)"
   },
   "settings": {
     "pathSetShort": "osu! path is set"

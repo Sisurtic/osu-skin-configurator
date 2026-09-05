@@ -281,7 +281,7 @@
     "resrcGroupTitle": "グループのソース画像を再選択（インデックス順に再生成）",
     "resrcNotFrame": "選択したファイルはアニメーションフレームではありません",
     "center": "# 中央",
-    "centerTitle": "ColumnStart を中央寄せ",
+    "centerTitle": "レーン中央寄せ",
     "centerPrompt": "中央寄せの数値を確認してください。既存の値は編集不可です。レーン欄はカンマリスト、または単一の値（全レーンに適用）を入力できます。アスペクト比も変更可能：",
     "centerRatio": "アスペクト比",
     "centerEmpty": "入力欄を空にすることはできません",
@@ -353,7 +353,9 @@
     "propsTitle": "レイヤープロパティ",
     "opacity": "不透明度",
     "posX": "座標 X",
-    "posY": "座標 Y"
+    "posY": "座標 Y",
+    "deleted": "{n} 個の合成を削除しました",
+    "deletedLayer": "{n} 個のレイヤーを削除しました"
   },
   "settings": {
     "pathSetShort": "osu! パスが設定済みです"
@@ -594,7 +596,8 @@
     "mode_hue-shift": "色相シフト",
     "deleteZone": "操作をここにドラッグして削除",
     "filled": "{n} 個のメンバーに適用しました",
-    "colDestTitle": "対象パスのファイル名を指定可能\n末尾 / でフォルダ名、それ以外はファイル名\nファイル名がない場合は元の名前"
+    "colDestTitle": "対象パスのファイル名を指定可能\n末尾 / でフォルダ名、それ以外はファイル名\nファイル名がない場合は元の名前",
+    "deleted": "{n} 個の画像操作を削除しました"
   },
   "edit": {
     "stageTint": "着色",

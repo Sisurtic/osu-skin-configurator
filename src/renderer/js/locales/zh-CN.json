@@ -281,7 +281,7 @@
     "resrcGroupTitle": "重选整个组的源图像（按序重新生成）",
     "resrcNotFrame": "所选文件不是动画序列帧，无法按序生成",
     "center": "# 居中",
-    "centerTitle": "居中计算 ColumnStart",
+    "centerTitle": "轨道居中",
     "centerPrompt": "请确认居中所需数值。已有数值不可编辑。轨道字段可输入逗号列表，也可只输入一个值（应用到全部轨道）；可修改宽高比：",
     "centerRatio": "宽高比",
     "centerEmpty": "数据不能为空",
@@ -382,7 +382,8 @@
     "deleteZone": "拖拽操作到此处删除",
     "filled": "已填充 {n} 个成员",
     "colDestTitle": "允许指定目标路径文件名\n末尾加 / 作为文件夹名，否则为文件名\n文件名不存在时使用源文件名",
-    "mode_normal": "正常"
+    "mode_normal": "正常",
+    "deleted": "已删除 {n} 个图像操作"
   },
   "layer": {
     "heading": "图层叠加",
@@ -407,7 +408,9 @@
     "propsTitle": "图层属性",
     "opacity": "不透明度",
     "posX": "坐标 X",
-    "posY": "坐标 Y"
+    "posY": "坐标 Y",
+    "deleted": "已删除 {n} 个合成",
+    "deletedLayer": "已删除 {n} 个图层"
   },
   "settings": {
     "pathSetShort": "osu! 路径已设置"

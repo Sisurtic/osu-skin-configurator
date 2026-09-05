@@ -281,7 +281,7 @@
     "resrcGroupTitle": "重選整個組的來源圖像（按序重新產生）",
     "resrcNotFrame": "所選檔案不是動畫序列幀",
     "center": "# 置中",
-    "centerTitle": "置中計算 ColumnStart",
+    "centerTitle": "軌道置中",
     "centerPrompt": "請確認置中所需數值。已有數值不可編輯。軌道欄位可輸入逗號列表，也可只輸入一個值（套用到全部軌道）；可修改寬高比：",
     "centerRatio": "寬高比",
     "centerEmpty": "資料不能為空",
@@ -353,7 +353,9 @@
     "propsTitle": "圖層屬性",
     "opacity": "不透明度",
     "posX": "座標 X",
-    "posY": "座標 Y"
+    "posY": "座標 Y",
+    "deleted": "已刪除 {n} 個合成",
+    "deletedLayer": "已刪除 {n} 個圖層"
   },
   "settings": {
     "pathSetShort": "osu! 路徑已設定"
@@ -594,7 +596,8 @@
     "mode_hue-shift": "色相偏移",
     "deleteZone": "拖曳操作到此處刪除",
     "filled": "已填滿 {n} 個成員",
-    "colDestTitle": "允許指定目標路徑檔名\n末尾加 / 作為資料夾名，否則為檔名\n檔名不存在時使用原始檔名"
+    "colDestTitle": "允許指定目標路徑檔名\n末尾加 / 作為資料夾名，否則為檔名\n檔名不存在時使用原始檔名",
+    "deleted": "已刪除 {n} 個圖像操作"
   },
   "edit": {
     "stageTint": "著色",

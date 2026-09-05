@@ -516,6 +516,7 @@
           if (!stack || !stack.layers) return;
           for (const i of desc) stack.layers.splice(i, 1);
           applyLayersData(arr);
+          Toast.info(i18n.t('layer.deletedLayer', { n: desc.length }));
           render(container);
         },
         reorder: (fromVis, toVis) => reorderLayers(fromVis, toVis),
@@ -976,6 +977,7 @@
     const arr = cur();
     for (const i of indicesDesc) if (i >= 0 && i < arr.length) arr.splice(i, 1);
     applyLayersData(arr);
+    Toast.info(i18n.t('layer.deleted', { n: indicesDesc.length }));
     render(document.getElementById('tab-layer'));
     const len = arr.length;
     const anchor = opSel ? opSel.getAnchor() : 0;

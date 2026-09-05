@@ -281,7 +281,7 @@
     "resrcGroupTitle": "그룹의 소스 이미지를 다시 선택 (인덱스순 재생성)",
     "resrcNotFrame": "선택한 파일은 애니메이션 프레임이 아닙니다",
     "center": "# 가운데",
-    "centerTitle": "ColumnStart 가운데 정렬",
+    "centerTitle": "트랙 가운데 정렬",
     "centerPrompt": "가운데 정렬에 필요한 값을 확인하세요. 기존 값은 편집할 수 없습니다. 트랙 항목은 쉼표 목록 또는 단일 값(모든 트랙에 적용)을 입력할 수 있으며, 화면비도 변경 가능:",
     "centerRatio": "화면비",
     "centerEmpty": "입력란을 비워둘 수 없습니다",
@@ -353,7 +353,9 @@
     "propsTitle": "레이어 속성",
     "opacity": "불투명도",
     "posX": "좌표 X",
-    "posY": "좌표 Y"
+    "posY": "좌표 Y",
+    "deleted": "합성 {n}개 삭제됨",
+    "deletedLayer": "레이어 {n}개 삭제됨"
   },
   "settings": {
     "pathSetShort": "osu! 경로가 설정되었습니다"
@@ -594,7 +596,8 @@
     "mode_hue-shift": "색상 이동",
     "deleteZone": "작업을 여기로 드래그하여 삭제",
     "filled": "{n}개 멤버에 채움",
-    "colDestTitle": "대상 경로 파일명 지정 가능\n끝에 / 면 폴더명, 아니면 파일명\n파일명이 없으면 원본 이름 사용"
+    "colDestTitle": "대상 경로 파일명 지정 가능\n끝에 / 면 폴더명, 아니면 파일명\n파일명이 없으면 원본 이름 사용",
+    "deleted": "이미지 작업 {n}개 삭제됨"
   },
   "edit": {
     "stageTint": "색조",
