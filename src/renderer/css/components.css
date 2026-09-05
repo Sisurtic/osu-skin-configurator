@@ -3051,7 +3051,8 @@ button.form-input.dd-trigger:disabled {
    and inserts a .dd-trigger.tint-mode button (it does NOT carry .cvm__mode over
    to the trigger), so scope by the .cvm container. Override the default
    .form-input height so the trigger fits inside the 26px row, not ballooning it. */
-.cvm .dd-trigger.tint-mode {
+.cvm .dd-trigger.tint-mode,
+.preset-preview-panel__vars .dd-trigger.tint-mode {
   height: 22px;
   min-width: 78px;
   flex: 0 0 auto;

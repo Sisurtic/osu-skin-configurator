@@ -99,6 +99,7 @@
       kind: kindFilter,
       scope = 'all',
       selectedName,
+      selectedNames,
       onSelect, onSwatchClick, onRename, onDelete, onAdd, onModeChange,
       addKind,
       refCounts,
@@ -235,8 +236,11 @@
         row.appendChild(badge);
       }
 
-      // highlight the selected row (picker re-renders on pick).
-      if (selectedName && selectedName.kind === v.kind && selectedName.name === v.name) {
+      // highlight the selected row (picker re-renders on pick). `selectedName`
+      // is the picker's active pick; `selectedNames` (toolbar manager) marks
+      // every var the edit-mode preview is currently using.
+      const isSel = (s) => s && s.kind === v.kind && s.name === v.name;
+      if ((selectedName && isSel(selectedName)) || (selectedNames && selectedNames.some(isSel))) {
         row.classList.add('cvm__row--selected');
       }
 
@@ -259,6 +263,12 @@
       row.addEventListener('click', (e) => {
         if (row.classList.contains('cvm__row--renaming')) return;
         clearPendingDel();
+        // Re-clicking the ALREADY-selected row is a no-op (no sound, no
+        // re-commit) — matches dropdown behavior where the active item stays.
+        if (row.classList.contains('cvm__row--selected')) return;
+        // Picker scope: a row click is a selection commit (writes the ref into
+        // the field) — same discrete select as a dropdown item.
+        if (scope === 'picker' && window.Sfx) Sfx.play('dropdown-select');
         if (typeof onSelect === 'function') onSelect(v);
       });
       // double-click → inline rename, but ONLY when the click lands on the name
@@ -281,11 +291,13 @@
         const refs = (refCounts && refCounts.get(key)) || 0;
         if (refs === 0) {
           clearPendingDel();
+          if (window.Sfx) Sfx.play('check-off');
           onDelete(v);
           return;
         }
         if (_pendingDelKey === key) {
           clearPendingDel();
+          if (window.Sfx) Sfx.play('check-off');
           onDelete(v);
         } else {
           armPendingDel(key);
@@ -296,6 +308,7 @@
 
     function startRename(row, v, nameEl) {
       row.classList.add('cvm__row--renaming');
+      if (window.Sfx) Sfx.play('dropdown-open');   // rename editor expands
       // Wrap the input so the animated underline (::after, GPU-composited
       // scaleX) lives on the wrapper — <input> can't host pseudo-elements and
       // background-size animation is janky. Wrapper keeps the name span's flex
@@ -325,11 +338,16 @@
         if (willRename) nameEl.textContent = newName;
         field.replaceWith(nameEl);
         row.classList.remove('cvm__row--renaming');
+        // Closing the rename editor pairs with its opening sound (dropdown-open).
+        if (window.Sfx) Sfx.play('dropdown-close');
         if (willRename) onRename(v, newName);
       };
       input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); commit(true); }
-        else if (e.key === 'Escape') { e.preventDefault(); commit(false); }
+        // stopPropagation: while renaming, Enter/Escape belong to the rename
+        // editor ONLY — bubbling would hit the dialog/popover Escape handlers
+        // and close the whole window instead of just cancelling the rename.
+        if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commit(true); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); commit(false); }
       });
       input.addEventListener('blur', () => commit(true));
     }
@@ -368,6 +386,7 @@
         const name = nameInput.value.trim();
         if (!name) return;
         const k = kindSel.value;
+        if (scope === 'picker' && window.Sfx) Sfx.play('check-on');
         if (typeof onAdd === 'function') onAdd(k, name);
         nameInput.value = '';
         if (selectAfter) nameInput.focus();

@@ -189,10 +189,6 @@
       state.set('tableActivations', { ...activations });
     }
 
-    // Collect all selected ids (arrays → flattened)
-    const selectedIds = [].concat(...Object.values(activePresets).filter(a => Array.isArray(a)));
-    const hasSelection = selectedIds.length > 0;
-
     // Refresh activation state for every table group before rendering, so the
     // disabled/activated classes match the persisted sel (which already holds
     // activation-forced values from prior clicks). Uses a throwaway sel copy so
@@ -357,6 +353,12 @@
     if (savedPreviewHtml) {
       const newPreview = viewEl.querySelector('#preset-preview-panel');
       if (newPreview) newPreview.innerHTML = savedPreviewHtml;
+      // The restored content is a listener-less clone: delegation (bound on the
+      // persistent viewEl) covers clicks, but the tint-mode selects still need
+      // their Dropdown.enhance overlays re-inserted on the fresh nodes. Strip
+      // the cloned trigger buttons first or enhance would double them.
+      newPreview.querySelectorAll('.dd-trigger').forEach(t => t.remove());
+      wireVarsSection();
     }
     // Restore the divider-dragged flex from module var.
     if (_dividerPanelFlex) {
@@ -1695,21 +1697,28 @@
     });
   }
 
-  // Render the WHOLE preview panel in one innerHTML write: name, description,
-  // media, and the variables section. Callers must resolve both mediaHtml and
-  // varsHtml BEFORE calling, so the panel is never shown half-built (which was
-  // the source of the vars flicker / drop — vars used to be filled in by a
-  // separate async pass that raced the image rebuild).
-  function renderPreviewContent(presetName, description, mediaHtml, varsHtml) {
+  // The single DOM writer for the preview panel: renders name, description,
+  // media, and the variables section in ONE innerHTML write, so the panel is
+  // never shown half-built (the source of an old vars flicker / drop — vars
+  // used to be filled in by a separate async pass that raced the image
+  // rebuild). varsRes is the buildVarsHtml
+  // result ({ html, skin, refCounts } or null); _varsCtx is assigned AT THE
+  // SAME MOMENT the rows are painted — the invariant "rows visible ⇔ _varsCtx
+  // non-null" holds by construction, no matter which of the load paths
+  // (hover / group hover / table option / click-select / restore timer) got us
+  // here or how the async builds interleaved.
+  function renderPreviewContent(presetName, description, mediaHtml, varsRes) {
     const panel = document.getElementById('preset-preview-panel');
     if (!panel) return;
+    const varsHtml = varsRes ? varsRes.html : '';
+    _varsCtx = varsRes && varsRes.refCounts.size ? { skin: varsRes.skin, refCounts: varsRes.refCounts } : null;
     panel.innerHTML = `
       <div class="preset-preview-panel__name">${escapeHtml(presetName)}</div>
       ${description ? `<div class="preset-preview-panel__desc">${escapeHtml(description)}</div>` : ''}
       <div class="preset-preview-panel__image-wrap">
         ${mediaHtml || `<div class="preset-preview-panel__no-image">${i18n.t('selector.noPreview')}</div>`}
       </div>
-      <div class="preset-preview-panel__vars" data-vars-token="">${varsHtml || ''}</div>
+      <div class="preset-preview-panel__vars">${varsHtml || ''}</div>
     `;
     panel.classList.remove('preset-preview-panel--fade');
     void panel.offsetWidth;
@@ -1763,12 +1772,12 @@
       if (wrap) wrap.innerHTML = html || `<div class="preset-preview-panel__no-image">${i18n.t('selector.noPreview')}</div>`;
     };
 
-    varsP.then((varsHtml) => {
+    varsP.then((varsRes) => {
       if (myToken !== hoverToken) return;
 
       // ── no preview path: render once with vars, no media ──
       if (!previewPath) {
-        renderPreviewContent(presetName, description, null, varsHtml);
+        renderPreviewContent(presetName, description, null, varsRes);
         return;
       }
 
@@ -1776,7 +1785,7 @@
       if (kind === 'sequence' && Array.isArray(previewFrames) && previewFrames.length) {
         // Render immediately with a placeholder so vars show right away; the
         // first frame replaces the placeholder once decoded.
-        renderPreviewContent(presetName, description, null, varsHtml);
+        renderPreviewContent(presetName, description, null, varsRes);
         clearTimeout(hoverTimer);
         hoverTimer = setTimeout(async () => {
           if (myToken !== hoverToken) return;
@@ -1821,16 +1830,16 @@
       const cached = previewCache.get(previewPath);
       if (cached) {
         renderPreviewContent(presetName, description,
-          `<img src="${cached}" class="preset-preview-panel__image" alt="${i18n.t('selector.noPreview')}">`, varsHtml);
+          `<img src="${cached}" class="preset-preview-panel__image" alt="${i18n.t('selector.noPreview')}">`, varsRes);
         return;
       }
       if (cached === false) {
-        renderPreviewContent(presetName, description, missingHtml, varsHtml);
+        renderPreviewContent(presetName, description, missingHtml, varsRes);
         return;
       }
       // Not yet loaded: render now with a placeholder + vars, decode the image,
       // then patch just the image-wrap.
-      renderPreviewContent(presetName, description, null, varsHtml);
+      renderPreviewContent(presetName, description, null, varsRes);
       clearTimeout(hoverTimer);
       hoverTimer = setTimeout(async () => {
         if (myToken !== hoverToken) return;
@@ -1901,15 +1910,11 @@
   // (cache-backed) var values — no per-drag IPC storm.
   let _varsCtx = null;
 
-  // Load the actions blobs for the given preset ids, collect `var:` references,
-  // and render mini-editors for each referenced variable below the preview image.
-  // rgb/rgba vars on top, tint vars below. Editing a value updates the variable
-  // globally (every referencing swatch across the app repaints via subscribe).
-  // Build the variables-section HTML for a set of preset ids: load each preset's
-  // actions, count `var:` refs, then read var values from the (warm) cache and
-  // stringify the rows. Sets _varsCtx (refCounts are stable until the target
-  // changes; reused by the live-update repaint path). Returns null when the
-  // presets reference no variables (section stays empty).
+  // Build the variables-section payload for a set of preset ids: load each
+  // preset's actions, count `var:` refs, then read var values from the (warm)
+  // cache and stringify the rows. Returns { html, skin, refCounts }, or null
+  // when the presets reference no variables (section stays empty). Does NOT
+  // touch _varsCtx — renderPreviewContent assigns it when it paints the rows.
   async function buildVarsHtml(presetIds) {
     const myToken = _varsToken;   // showPreview already bumped it for this target
     const skin = state.get('selectedSkin');
@@ -1926,12 +1931,11 @@
     const refCounts = window.ColorVarsManager.collectVarRefs(blobs);
     if (refCounts.size === 0) return null;       // no var refs → empty section
     if (myToken !== _varsToken) return null;
-    // Stash context (refCounts are stable until the target changes). Reused by
-    // the live-update repaint on every ColorVarCache "vars changed" notification.
-    _varsCtx = { skin, refCounts };
     const vars = await window.ColorVarCache.list(skin);   // cache hit after warm
     if (myToken !== _varsToken) return null;
-    return varsRowsHtml(vars, refCounts);
+    // Return the render payload; _varsCtx is assigned by renderPreviewContent
+    // when (and only when) these rows are actually painted.
+    return { html: varsRowsHtml(vars, refCounts), skin, refCounts };
   }
 
   // Pure HTML string for the vars section rows (heading + rgb/rgba group + tint
@@ -1948,11 +1952,18 @@
       const bg = window.ColorVarsManager.swatchBackground(v.value);
       const refs = refCounts.get(`${v.kind}:${v.name}`) || 1;
       const refsLbl = refs > 1 ? `<span class="cvm__refs">${escapeHtml(i18n.t('vars.refs', { n: String(refs) }))}</span>` : '';
-      // tint vars show their mode as a tag-shaped pill (mirrors the manager's
-      // mode dropdown position — left of the name). rgb/rgba show their kind tag.
-      const tag = v.kind === 'tint'
-        ? (v.mode ? `<span class="cvm__kind-tag">${escapeHtml(i18n.t('tint.mode_' + v.mode))}</span>` : '')
-        : `<span class="cvm__kind-tag">${KIND_LABELS[v.kind] || v.kind}</span>`;
+      // Tint vars get an EDITABLE mode dropdown (same edit as the manager —
+      // upsert preserves the other fields; the cache notify repaints rows).
+      // rgb/rgba show their kind tag.
+      let tag;
+      if (v.kind === 'tint') {
+        const groups = window.TintPipeline ? window.TintPipeline.MODE_GROUPS : [[['replace']]];
+        const opts = groups.map(g => g.map(m =>
+          `<option value="${m}"${m === (v.mode || 'replace') ? ' selected' : ''}>${escapeHtml(i18n.t('tint.mode_' + m))}</option>`).join('')).join('');
+        tag = `<select class="cvm__mode form-input tint-mode" data-kind="${v.kind}" data-name="${escapeHtml(v.name)}">${opts}</select>`;
+      } else {
+        tag = `<span class="cvm__kind-tag">${KIND_LABELS[v.kind] || v.kind}</span>`;
+      }
       return `<div class="cvm__row" data-kind="${v.kind}" data-name="${escapeHtml(v.name)}">
         <span class="cvm__swatch" style="background:${bg}"></span>
         ${tag}
@@ -1969,31 +1980,69 @@
     return heading + topHtml + divider + botHtml;
   }
 
-  // Wire swatch click → adjust picker and row dblclick → inline rename on the
-  // current vars container. Called right after renderPreviewContent writes the
-  // rows, and after each live-update repaint. skin/token come from _varsCtx /
-  // _varsToken so a stale section (token mismatch) no-ops its commits.
+  // Vars-section interactions are DELEGATED on viewEl (the selector view root,
+  // captured once at module init and never replaced). render() rebuilds the
+  // whole view INCLUDING the preview panel node — per-row listeners (and even
+  // panel-level ones) die with the replaced nodes, and render() restores the
+  // previous panel content as an innerHTML STRING (a listener-less clone).
+  // Delegating on the persistent root makes any row interactive the moment it
+  // enters the DOM, whatever wrote it. skin/token are read from
+  // _varsCtx/_varsToken AT EVENT TIME — no stale-closure commits.
+  let _varsDelegated = false;
+  function delegateVarsSection() {
+    if (_varsDelegated) return;
+    if (!viewEl) return;
+    _varsDelegated = true;
+    // swatch click → open a palette to adjust the var's value. Committing
+    // writes via ColorVarCache.upsert → subscribe listeners repaint this panel.
+    viewEl.addEventListener('click', (e) => {
+      const sw = e.target.closest('.preset-preview-panel__vars .cvm__swatch');
+      if (!sw || !_varsCtx) return;
+      e.stopPropagation();
+      const row = sw.closest('.cvm__row');
+      openVarAdjustPicker(sw, _varsCtx.skin, row.dataset.kind, row.dataset.name);
+    });
+    // Double-click a row's name → inline rename (same UX as the toolbar
+    // manager). Swatch/tag/mode-dropdown/refs own their actions — exclude them.
+    viewEl.addEventListener('dblclick', (e) => {
+      if (e.target.closest('.cvm__swatch, .cvm__kind-tag, .dd-trigger, .cvm__mode, .cvm__refs')) return;
+      const row = e.target.closest('.preset-preview-panel__vars .cvm__row');
+      if (!row || !_varsCtx) return;
+      e.preventDefault();
+      startVarRename(row, _varsCtx.skin, _varsToken);
+    });
+    // Tint mode dropdown → upsert (preserves value/HSL); the cache notify
+    // repaints every referencing preview. 'change' bubbles, so the delegated
+    // listener catches the hidden <select>'s Dropdown-enhanced commits. The
+    // select sound comes from Dropdown.enhance itself (dropdown-select on
+    // commit) — same as the toolbar manager; no extra sound here.
+    viewEl.addEventListener('change', (e) => {
+      const sel = e.target.closest('.preset-preview-panel__vars select.cvm__mode');
+      if (!sel || !_varsCtx) return;
+      const { skin } = _varsCtx;
+      const kind = sel.dataset.kind, name = sel.dataset.name;
+      ColorVarCache.getMap(skin).then(m => {
+        const v = m.get(`${kind}:${name}`);
+        if (!v || v.mode === sel.value) return;
+        window.ColorVarCache.upsert(skin, { ...v, mode: sel.value });
+      });
+    });
+  }
+
+  // Per-render wiring that CANNOT be delegated: overlay the shared custom
+  // dropdown on the freshly-written mode <select>s (the styled trigger is a
+  // per-node insert). Called right after renderPreviewContent writes the rows
+  // and after each live-update rebuild.
   function wireVarsSection() {
     const container = document.querySelector('.preset-preview-panel__vars');
-    if (!container || !_varsCtx) return;
-    const { skin } = _varsCtx;
-    const token = _varsToken;
-    // swatch click → open a normal palette to adjust the var's value. Committing
-    // writes via ColorVarCache.upsert, which fires the subscribe listeners (this
-    // panel included) → live repaint. The swatch's click stops propagation so it
-    // doesn't double-fire the row's dblclick rename.
-    container.querySelectorAll('.cvm__swatch').forEach(sw => {
-      sw.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const kind = sw.parentElement.dataset.kind;
-        const name = sw.parentElement.dataset.name;
-        openVarAdjustPicker(sw, skin, kind, name, token);
-      });
-      sw.addEventListener('dblclick', (e) => { e.stopPropagation(); });
-    });
-    // Double-click a row's name → inline rename (same UX as the toolbar manager).
-    container.querySelectorAll('.cvm__row').forEach(r => {
-      r.addEventListener('dblclick', () => { startVarRename(r, skin, token); });
+    if (!container) return;
+    delegateVarsSection();
+    if (!window.Dropdown) return;
+    const groups = window.TintPipeline
+      ? window.TintPipeline.MODE_GROUPS.map(modes => modes.map(m => [m, i18n.t('tint.mode_' + m)]))
+      : null;
+    container.querySelectorAll('select.cvm__mode').forEach(sel => {
+      window.Dropdown.enhance(sel, groups ? { groups, wheelInline: true } : {});
     });
   }
 
@@ -2025,10 +2074,16 @@
         const v = byKey.get(`${r.dataset.kind}:${r.dataset.name}`);
         const sw = r.querySelector('.cvm__swatch');
         if (v && sw) sw.style.background = window.ColorVarsManager.swatchBackground(v.value);
-        // Tint vars: keep the mode pill in sync too (mode edited elsewhere,
-        // e.g. the manager or the var popover's dropdown).
-        const tag = r.querySelector('.cvm__kind-tag');
-        if (v && v.kind === 'tint' && tag) tag.textContent = i18n.t('tint.mode_' + v.mode);
+        // Tint vars: keep the mode dropdown in sync too (mode edited elsewhere,
+        // e.g. the manager or the editor var popover). Update the hidden select
+        // AND the Dropdown-enhanced trigger's label (programmatic select.value
+        // writes don't reach the custom trigger).
+        const modeSel = r.querySelector('select.cvm__mode');
+        if (v && v.kind === 'tint' && modeSel && modeSel.value !== (v.mode || 'replace')) {
+          modeSel.value = v.mode || 'replace';
+          const trig = r.querySelector('.dd-trigger');
+          if (trig) trig.textContent = i18n.t('tint.mode_' + (v.mode || 'replace'));
+        }
       }
       return;
     }
@@ -2055,6 +2110,7 @@
     const nameEl = row.querySelector('.cvm__name');
     if (!nameEl) return;
     row.classList.add('cvm__row--renaming');
+    if (window.Sfx) Sfx.play('dropdown-open');   // rename editor expands
     // Reuse the manager's field wrapper so the ::after underline + input style
     // are identical to the toolbar manager's rename input.
     const field = document.createElement('div');
@@ -2079,16 +2135,25 @@
       field.replaceWith(restored);
       row.classList.remove('cvm__row--renaming');
       row.dataset.name = restored.textContent;
+      // Closing the rename editor pairs with its opening sound (dropdown-open).
+      if (window.Sfx) Sfx.play('dropdown-close');
       if (apply && newName && newName !== oldName && token === _varsToken) {
-        window.ColorVarCache.rename(skin, kind, oldName, newName).then(r => {
+        // Await any pending value-edit flush first (rename vs in-flight upsert
+        // on the OLD name would resurrect the row — see _varsFlushFn above).
+        const pre = _varsFlushFn ? _varsFlushFn() : Promise.resolve();
+        _varsFlushFn = null;
+        pre.then(() => window.ColorVarCache.rename(skin, kind, oldName, newName)).then(r => {
           if (!r || !r.success) { if (window.Toast) window.Toast.error(i18n.t('vars.renameFailed')); }
           // rename invalidates + notifies → repaintVarsFromCache re-renders rows.
         });
       }
     };
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); commit(true); }
-      else if (e.key === 'Escape') { e.preventDefault(); commit(false); }
+      // stopPropagation: while renaming, Enter/Escape belong to the rename
+      // editor ONLY — bubbling would hit outer Escape handlers and close more
+      // than the rename (e.g. an open picker popover) instead of cancelling.
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commit(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); commit(false); }
     });
     input.addEventListener('blur', () => commit(true));
   }
@@ -2103,17 +2168,33 @@
   // repaintVarsFromCache re-applies the swatch's open-highlight after each
   // live repaint; cleared when the picker closes.
   let _varsEditing = null;
-  function openVarAdjustPicker(sw, skin, kind, name, token) {
+  // Pending value-edit flush of the adjust picker. startVarRename awaits it
+  // FIRST: an in-flight upsert targeting (kind, OLD name) landing after the
+  // rename would resurrect the row as a duplicate (upsert identity is
+  // kind+name).
+  let _varsFlushFn = null;
+  function openVarAdjustPicker(sw, skin, kind, name) {
     window.ColorVarCache.resolve(skin, `var:${kind}:${name}`).then(v => {
       if (!v) return;
       _varsEditing = { kind, name };
       let pending = null;       // trailing-debounce timer for the upsert
       let lastVal = v.value;
+      // Persisted snapshot: v is the CACHE object — previewValue mutates
+      // v.value in place every tick, so comparing lastVal against v.value
+      // would always match and the upsert would NEVER fire.
+      let persisted = v.value;
       const flush = () => {
         if (pending) { clearTimeout(pending); pending = null; }
+        if (lastVal === persisted) { _varsFlushFn = null; return Promise.resolve(); }
+        persisted = lastVal;
+        v.value = lastVal;
         const patch = Object.assign({}, v, { value: lastVal });
-        window.ColorVarCache.upsert(skin, patch);
+        const p = window.ColorVarCache.upsert(skin, patch)
+          .then(() => { if (_varsFlushFn === flush) _varsFlushFn = null; });
+        _varsFlushFn = flush;
+        return p;
       };
+      _varsFlushFn = flush;
       window.ColorPicker.attach(sw, {
         type: 'rgba', alphaPercent: true, value: v.value,
         onChange: (newVal) => {
