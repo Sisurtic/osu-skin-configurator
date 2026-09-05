@@ -246,6 +246,36 @@
       popover.innerHTML = `<div class="cp-var-host"></div>`;
       document.body.appendChild(popover);
       const host = popover.querySelector('.cp-var-host');
+      const vmSkin = (typeof state !== 'undefined' && state && state.get) ? state.get('selectedSkin') : '';
+
+      // Selection is tracked by the variable's STABLE ROW ID (the backend
+      // rename preserves it), not by name — so a rename done elsewhere (e.g.
+      // the toolbar manager) while this picker is open keeps the highlight on
+      // the same variable, following its new name. No creation-order list
+      // needed; the id IS the creation order.
+      let selectedId = null;
+      {
+        const v = (vm.vars || []).find(x => vm.selectedName && x.kind === vm.selectedName.kind && x.name === vm.selectedName.name);
+        selectedId = v ? v.id : null;
+      }
+      // Default selection (open/enable time only, NOT on later refreshes — a
+      // rename/delete dropping the selection must not silently rebind): nothing
+      // bound yet but vars exist → auto-select the first var, COMMITTING it to
+      // the field like a manual pick (per user request) so edits always target
+      // a bound variable.
+      const applyDefaultSelection = () => {
+        if (vm.selectedName || !(vm.vars || []).length) return;
+        const first = vm.vars[0];
+        vm.selectedName = { kind: first.kind, name: first.name };
+        selectedId = first.id;
+        if (vm.onPickVar) vm.onPickVar(first.kind, first.name);
+      };
+
+      // Pending value-edit flush of the NESTED picker (see onSwatchClick). CRUD
+      // handlers AWAIT it first: an in-flight upsert targeting (kind, OLD name)
+      // that lands after a rename/delete would resurrect the row as a duplicate
+      // (upsert identity is kind+name).
+      let pendingFlush = null;
 
       const refresh = () => {
         ColorVarsManager.renderInto(host, {
@@ -264,6 +294,7 @@
           // every dblclick. In-place highlight keeps the row alive for dblclick.
           onSelect: (v) => {
             vm.selectedName = { kind: v.kind, name: v.name };
+            selectedId = v.id;
             host.querySelectorAll('.cvm__row').forEach(r => {
               const sel = r.dataset.kind === v.kind && r.dataset.name === v.name;
               r.classList.toggle('cvm__row--selected', sel);
@@ -273,37 +304,36 @@
           // Adding a var creates it, then refreshes the list IN PLACE (re-fetch
           // from the cache). The picker stays open — no close/reopen flicker.
           onAdd: async (kind, name) => {
+            if (pendingFlush) { await pendingFlush(); pendingFlush = null; }
             if (vm.onAdd) await vm.onAdd(kind, name);
             // Re-fetch the (now-updated) var list and re-render in place.
-            const skin = (typeof state !== 'undefined' && state && state.get) ? state.get('selectedSkin') : '';
-            if (skin) vm.vars = await ColorVarCache.list(skin, vm.kind);
+            if (vmSkin) vm.vars = await ColorVarCache.list(vmSkin, vm.kind);
             refresh();
           },
           // Right-click a row → delete (per design). Cache handles cross-component
           // invalidation + notify; we just re-fetch this kind's list and refresh.
           onDelete: async (v) => {
-            const skin = (typeof state !== 'undefined' && state && state.get) ? state.get('selectedSkin') : '';
-            if (skin) {
-              await ColorVarCache.remove(skin, v.id);
-              vm.vars = await ColorVarCache.list(skin, vm.kind);
+            if (pendingFlush) { await pendingFlush(); pendingFlush = null; }
+            if (vmSkin) {
+              await ColorVarCache.remove(vmSkin, v.id);
+              vm.vars = await ColorVarCache.list(vmSkin, vm.kind);
             }
             // If the deleted var was the active selection, drop the highlight.
-            if (vm.selectedName && vm.selectedName.kind === v.kind && vm.selectedName.name === v.name) {
-              vm.selectedName = null;
-            }
+            if (selectedId === v.id) { vm.selectedName = null; selectedId = null; }
             refresh();
           },
           // Double-click a row → rename (per design). Cache rewrites every ref
           // across presets/groups; re-fetch + refresh so the list shows the new
-          // name. If the renamed var was selected, keep the highlight on it.
+          // name. Selection is id-tracked, so the highlight follows for free.
           onRename: async (v, newName) => {
-            const skin = (typeof state !== 'undefined' && state && state.get) ? state.get('selectedSkin') : '';
-            if (skin) {
-              await ColorVarCache.rename(skin, v.kind, v.name, newName);
-              vm.vars = await ColorVarCache.list(skin, vm.kind);
+            if (pendingFlush) { await pendingFlush(); pendingFlush = null; }
+            if (vmSkin) {
+              await ColorVarCache.rename(vmSkin, v.kind, v.name, newName);
+              vm.vars = await ColorVarCache.list(vmSkin, vm.kind);
             }
-            if (vm.selectedName && vm.selectedName.kind === v.kind && vm.selectedName.name === v.name) {
-              vm.selectedName = { kind: v.kind, name: newName };
+            if (selectedId === v.id) {
+              const sel = vm.vars.find(x => x.id === selectedId);
+              vm.selectedName = sel ? { kind: sel.kind, name: sel.name } : null;
             }
             refresh();
           },
@@ -330,8 +360,7 @@
           // (the popover isn't torn down). Clicking another row's swatch swaps
           // the nested editor; clicking back on the var list closes it.
           onSwatchClick: (v) => {
-            const skin = (typeof state !== 'undefined' && state && state.get) ? state.get('selectedSkin') : '';
-            if (!skin) return;
+            if (!vmSkin) return;
             // One nested editor at a time, WITH toggle semantics: clicking the
             // SAME swatch again closes the nested picker (no reopen); clicking
             // another row's swatch swaps it. closeAll only reaches the nested
@@ -346,25 +375,39 @@
               // refresh() (add/delete/rename) rebuilds the rows, so the live
               // anchor may not be the node the nested picker was anchored to.
               const same = _nestedVarKey === `${v.kind}:${v.name}`;
-              closeAll(true);
+              // Toggle-close (same swatch) is the END of the interaction →
+              // audible close. A swap (different swatch) stays silent: the
+              // reopen below plays its own open sound.
+              closeAll(!same);
               if (same) return;   // toggle-close
             }
             const isTint = v.kind === 'tint';
             // Trailing-debounce the upsert (a drag fires many onChange ticks;
             // one IPC + notify storm per tick made every referencing preview
             // repaint mid-drag — the visible jitter). Same pattern as the
-            // use-mode preview panel's adjust picker. Flush on close.
+            // use-mode preview panel's adjust picker. Flush on close. flush
+            // RETURNS the upsert promise and registers itself as pendingFlush
+            // so a following CRUD (rename/delete) awaits it instead of racing
+            // an in-flight (kind, OLD name) upsert into a resurrected row.
             let pending = null;
             let lastVal = v.value;
+            // Persisted snapshot: v is the CACHE object — previewValue mutates
+            // v.value in place every tick, so comparing lastVal against v.value
+            // would always match and the upsert would NEVER fire.
+            let persisted = v.value;
             const flush = () => {
               if (pending) { clearTimeout(pending); pending = null; }
-              if (lastVal === v.value) return;
+              if (lastVal === persisted) { pendingFlush = null; return Promise.resolve(); }
+              persisted = lastVal;
               v.value = lastVal;
-              ColorVarCache.upsert(skin, {
+              const p = ColorVarCache.upsert(vmSkin, {
                 id: v.id, kind: v.kind, name: v.name, value: lastVal,
                 mode: v.mode, hueShift: v.hueShift, satShift: v.satShift, lightShift: v.lightShift,
-              });
+              }).then(() => { if (pendingFlush === flush) pendingFlush = null; });
+              pendingFlush = flush;
+              return p;
             };
+            pendingFlush = flush;
             ColorPicker.attach(anchor, {
               nested: true,
               parentPopover: popover,
@@ -377,9 +420,12 @@
                 lastVal = val;
                 // reflect the new swatch color immediately (local, no IPC).
                 anchor.style.background = ColorVarsManager.swatchBackground(val);
+                // Instant preview for every referencing editor — in-memory
+                // mutate + notify, no IPC; the persisted upsert trails at 150ms.
+                ColorVarCache.previewValue(vmSkin, v.kind, v.name, val);
                 if (!pending) pending = setTimeout(flush, 150);
               },
-              onClose: flush,
+              onClose: () => { flush(); },
             });
             // Stamp the var identity for the toggle check above; cleared by
             // the nested controller's close (ctx.nested branch).
@@ -422,15 +468,50 @@
       };
 
       activeForward = null;
+      // Live follow of external var changes (toolbar manager edits while this
+      // picker is open): value-only changes repaint swatches IN PLACE (a full
+      // rebuild would tear down the nested editor's anchor mid-drag); structural
+      // changes (add/delete/rename) re-render, with the id-tracked selection
+      // following renames to their new names.
+      let unsubVars = null;
+      if (vmSkin) {
+        unsubVars = ColorVarCache.subscribe(vmSkin, async () => {
+          const fresh = await ColorVarCache.list(vmSkin, vm.kind);
+          const old = vm.vars || [];
+          const structural = fresh.length !== old.length
+            || fresh.some(v => !old.some(o => o.id === v.id && o.name === v.name));
+          if (!structural) {
+            // Value/mode-only: update the row swatches in place.
+            host.querySelectorAll('.cvm__row').forEach(r => {
+              const v = fresh.find(x => x.kind === r.dataset.kind && x.name === r.dataset.name);
+              const sw = r && v && r.querySelector('.cvm__swatch');
+              if (sw) sw.style.background = ColorVarsManager.swatchBackground(v.value);
+            });
+            vm.vars = fresh;
+            return;
+          }
+          vm.vars = fresh;
+          if (selectedId != null) {
+            const sel = fresh.find(v => v.id === selectedId);
+            vm.selectedName = sel ? { kind: sel.kind, name: sel.name } : null;
+            if (!sel) selectedId = null;
+          }
+          refresh();
+        });
+      }
+      // Default selection runs BEFORE the first render so the first row is
+      // highlighted (and bound) from the very first paint.
+      applyDefaultSelection();
       // Render content FIRST so popover.offsetHeight is accurate when the
       // controller positions on install(). refresh() intentionally knows nothing
       // about positioning — re-anchoring on every content change was the jitter
       // bug (the trigger swatch unscales when the pointer enters the popover).
       refresh();
+      const userOnClose = opts.onClose;
       const controller = createPopoverController({
         triggerEl,
         popover,
-        onClose: opts.onClose,
+        onClose: (...a) => { if (unsubVars) { unsubVars(); unsubVars = null; } if (pendingFlush) { pendingFlush(); pendingFlush = null; } if (userOnClose) userOnClose(...a); },
         reposition: variableReposition,
       });
       controller.install();
@@ -1167,12 +1248,26 @@
   function basicReposition(triggerEl, popover) {
     if (!popover.parentNode) return;
     const r = triggerEl.getBoundingClientRect();
+    // Health guard (same pattern as variableReposition): a trigger that is
+    // detached or mid-rebuild reports a zero rect, and an unguarded anchor
+    // flings the popover off-screen (left = -pw). The popover then opens
+    // INVISIBLY — every later click on the trigger reads as "toggle the open
+    // picker closed", so the picker looks permanently dead. Cache the last
+    // good position while the trigger is unhealthy.
+    const healthy = r && (r.width > 1 || r.height > 1);
+    if (!healthy) {
+      const last = basicReposition._last;
+      if (last) { popover.style.left = last.left + 'px'; popover.style.top = last.top + 'px'; }
+      else { popover.style.left = Math.max(8, window.innerWidth - popover.offsetWidth - 20) + 'px'; popover.style.top = '20px'; }
+      return;
+    }
     const pw = popover.offsetWidth, ph = popover.offsetHeight;
     const left = r.left - pw - 6;
     let top = r.top;
     if (top + ph > window.innerHeight - 20) top = window.innerHeight - ph - 20;
     popover.style.left = left + 'px';
     popover.style.top = top + 'px';
+    basicReposition._last = { left, top };
   }
 
   // Shared popover controller — the single source of truth for the mechanics that
@@ -1311,8 +1406,10 @@
             if (ctx.nested) {
               // Secondary picker: clicking back on its HOST popover hands
               // control back — close (only the nested one) and let the host
-              // popover receive the click.
-              if (ctx.parentPopover && ctx.parentPopover.contains(e.target)) { api.close(true); return; }
+              // popover receive the click. Audible: this is a plain handback —
+              // swatch clicks were already excluded above, so no open sound
+              // follows and a silent close would read as "no sound at all".
+              if (ctx.parentPopover && ctx.parentPopover.contains(e.target)) { api.close(false); return; }
             } else if (e.target.closest && e.target.closest('.cp-popover')) {
               // Host (or plain picker): a nested picker layered on top is not
               // an outside click — clicks inside it belong to the nested one.
