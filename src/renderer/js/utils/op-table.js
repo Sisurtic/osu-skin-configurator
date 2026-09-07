@@ -147,6 +147,7 @@
         // about the clicked row's end state — which mis-fires when an editor
         // forces a selection to survive (e.g. can't drop below one).
         const sizeBefore = selectedIndices.size;
+        const anchorBefore = anchorIndex;
 
         if (e.shiftKey && anchorIndex !== -1) {
           // Range select between the anchor and this row.
@@ -227,12 +228,16 @@
         }
         // Selection sound: base it on the NET size change so it tracks what
         // actually happened, not a guess. check-on when selection grew, check-off
-        // when it shrank (Ctrl-click a selected row to drop it), nothing when the
-        // size held (range adjustment, or an editor that kept a minimum selected).
+        // when it shrank (Ctrl-click a selected row to drop it). A HELD size with
+        // a MOVED anchor is a plain selection switch (click row B while row A is
+        // the only selection) — still audibly acknowledge it. Stays silent on a
+        // true no-op (same row re-clicked, or an editor that kept a minimum
+        // selected).
         if (window.Sfx) {
           const delta = selectedIndices.size - sizeBefore;
           if (delta > 0) Sfx.play('check-on');
           else if (delta < 0) Sfx.play('check-off');
+          else if (anchorIndex !== anchorBefore && anchorIndex !== -1) Sfx.play('check-on');
         }
         highlightAll();
         fireChange();

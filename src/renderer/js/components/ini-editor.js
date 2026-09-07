@@ -131,7 +131,12 @@
     render(document.getElementById('tab-ini'));
   }
 
+  // Host container of the last render — revealIndex (external jump target)
+  // needs to query the live DOM; render() is the only place that receives it.
+  let hostContainer = null;
+
   function render(container) {
+    hostContainer = container;
     const actions = getActions ? getActions() : [];
     const iniEdits = actions || [];
 
@@ -294,7 +299,8 @@
       keyDropdown.querySelectorAll('.ini-combo__option').forEach(opt => {
         opt.addEventListener('mousedown', (e) => {
           e.preventDefault(); // prevent blur on input
-          keyInput.value = opt.dataset.key; lastKey = keyInput.value;
+          keyInput.value = opt.dataset.key;
+          lastKey = keyInput.value;
           keyActiveIndex = -1;
           closeDropdown();
         });
@@ -367,18 +373,22 @@
       } else if (e.key === 'Enter' && isOpen) {
         e.preventDefault();
         if (keyActiveIndex >= 0 && keyActiveIndex < filtered.length) {
-          keyInput.value = filtered[keyActiveIndex].key; lastKey = keyInput.value;
+          keyInput.value = filtered[keyActiveIndex].key;
+          lastKey = keyInput.value;
         } else if (filtered.length === 1) {
-          keyInput.value = filtered[0].key; lastKey = keyInput.value;
+          keyInput.value = filtered[0].key;
+          lastKey = keyInput.value;
         }
         keyActiveIndex = -1;
         closeDropdown();
       } else if (e.key === 'Tab' && keyInput.value && isOpen) {
         e.preventDefault();
         if (keyActiveIndex >= 0 && keyActiveIndex < filtered.length) {
-          keyInput.value = filtered[keyActiveIndex].key; lastKey = keyInput.value;
+          keyInput.value = filtered[keyActiveIndex].key;
+          lastKey = keyInput.value;
         } else if (filtered.length > 0) {
-          keyInput.value = filtered[0].key; lastKey = keyInput.value;
+          keyInput.value = filtered[0].key;
+          lastKey = keyInput.value;
         }
         keyActiveIndex = -1;
         closeDropdown();
@@ -387,7 +397,8 @@
         const all = filterFields(keyInput.value);
         if (all.length > 0) {
           e.preventDefault();
-          keyInput.value = all[0].key; lastKey = keyInput.value;
+          keyInput.value = all[0].key;
+          lastKey = keyInput.value;
         }
       } else if (e.key === 'Escape' && isOpen) {
         keyActiveIndex = -1;
@@ -412,7 +423,8 @@
       } else {
         curIdx = curIdx <= 0 ? all.length - 1 : curIdx - 1;
       }
-      keyInput.value = all[curIdx].key; lastKey = keyInput.value;
+      keyInput.value = all[curIdx].key;
+      lastKey = keyInput.value;
       keyActiveIndex = curIdx;
       renderDropdown(filterFields(keyInput.value));
       if (window.Sfx) Sfx.play('tick');
@@ -1642,5 +1654,31 @@
     sel.setSelected(ns, anchor);
   }
 
-  window.IniEditor = { init, render, layoutColumns: adjustFillButtons, getSelectedActions, selectAdded, hasSelection: () => !!(sel && sel.getSelected().size > 0), clearSelection: () => sel && sel.clearSelection() };
+  // Jump target for the vars manager's single-ref badge click: select row `i`
+  // (blob order == editor order) and scroll it into view. If the row sits in a
+  // FOLDED perColumn group, its member rows aren't in the DOM — click the
+  // header's group tag to expand first (the same toggle the user would hit).
+  function revealIndex(i) {
+    if (!sel || !hostContainer) return;
+    const q = () => hostContainer.querySelector(`.ini-edit-row[data-idx="${i}"]`);
+    let row = q();
+    if (!row) {
+      for (const h of hostContainer.querySelectorAll('.ini-collapsed-row')) {
+        if (h.classList.contains('ini-collapsed-row--expanded')) continue;
+        let members = [];
+        try { members = JSON.parse(h.dataset.groupIndices || '[]'); } catch (_) {}
+        if (members.includes(i)) {
+          const tag = h.querySelector('.ini-group-toggle');
+          if (tag) tag.click();
+          row = q();
+          break;
+        }
+      }
+    }
+    sel.setSelected(new Set([i]), i);
+    if (row) row.scrollIntoView({ block: 'center', inline: 'nearest' });
+    return !!row;
+  }
+
+  window.IniEditor = { init, render, layoutColumns: adjustFillButtons, getSelectedActions, selectAdded, revealIndex, hasSelection: () => !!(sel && sel.getSelected().size > 0), clearSelection: () => sel && sel.clearSelection() };
 })();

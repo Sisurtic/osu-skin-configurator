@@ -334,6 +334,8 @@
     "varModeHint": "Right-click a color swatch to toggle variable mode",
     "previewHeading": "Color variables",
     "refCount": "Number of references",
+    "jumpFailed": "Jump failed",
+    "jumpHint": "Click to jump to this operation",
     "deleteAgainHint": "Right-click again to confirm delete",
     "deleteCancelled": "Delete cancelled"
   },

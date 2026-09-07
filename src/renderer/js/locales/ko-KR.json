@@ -561,6 +561,8 @@
     "varModeHint": "색상 견본을 우클릭하여 변수 모드 전환",
     "previewHeading": "색상 변수",
     "refCount": "참조 수",
+    "jumpFailed": "이동에 실패했습니다",
+    "jumpHint": "클릭하면 이 작업으로 이동",
     "deleteAgainHint": "다시 우클릭하여 삭제 확인",
     "deleteCancelled": "삭제 취소됨"
   },

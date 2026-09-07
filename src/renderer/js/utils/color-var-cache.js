@@ -107,7 +107,15 @@
    *  have to remember the invalidation step. */
   async function upsert(skin, v) {
     const r = await api.upsertColorVar(skin, v);
-    invalidate(skin);
+    // Refresh the cached entry IN PLACE instead of invalidate() dropping the
+    // whole map: value editors flush an upsert every 150ms mid-drag, and the
+    // dropped map opened a cold-cache window where a concurrently scheduled
+    // repaint resolved the `var:` ref to nothing (the raw ref renders black —
+    // the mid-drag black flash). The payload we just persisted IS the freshest
+    // state, so writing it back keeps every reader hot; a missing map still
+    // lazily loads on next getMap.
+    const m = cache.get(skin);
+    if (m) m.set(`${v.kind}:${v.name}`, v);
     _notify(skin);
     return r;
   }

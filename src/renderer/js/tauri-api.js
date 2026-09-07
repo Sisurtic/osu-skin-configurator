@@ -69,6 +69,7 @@
     // var: { kind:'rgb'|'rgba'|'tint', name, value, mode?, hueShift?, satShift?, lightShift? }
     listColorVars: (skinName) => call('color_vars_list', { skinName }),
     colorVarsRefCounts: (skinName) => call('color_vars_ref_counts', { skinName }),
+    colorVarsRefDetails: (skinName) => call('color_vars_ref_details', { skinName }),
     upsertColorVar: (skinName, varObj) => call('color_vars_upsert', { skinName, var: varObj }),
     renameColorVar: (skinName, kind, oldName, newName) => call('color_vars_rename', { skinName, kind, oldName, newName }),
     deleteColorVar: (skinName, id) => call('color_vars_delete', { skinName, id }),

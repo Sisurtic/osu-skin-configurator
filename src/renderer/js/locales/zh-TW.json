@@ -561,6 +561,8 @@
     "varModeHint": "右鍵取色色塊可切換變數模式",
     "previewHeading": "顏色變數",
     "refCount": "引用次數",
+    "jumpFailed": "跳轉失敗",
+    "jumpHint": "點擊跳轉到該操作",
     "deleteAgainHint": "再次右鍵確認刪除",
     "deleteCancelled": "已取消刪除"
   },

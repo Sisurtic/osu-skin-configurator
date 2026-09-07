@@ -1386,46 +1386,120 @@ pub fn list_color_vars(skin_path: &str) -> Result<Vec<ColorVar>, String> {
 /// of work and froze the UI. This does the same traversal once, in-process, on a
 /// single loaded Config — same ground truth the applier sees.
 pub fn color_vars_ref_counts(skin_path: &str) -> Result<std::collections::HashMap<String, i64>, String> {
+    let (counts, _) = color_vars_refs(skin_path);
+    Ok(counts)
+}
+
+/// Same walk as color_vars_ref_counts, but also reports WHERE each var: ref
+/// lives: per "kind:name" key, a list of { o, s, r, nav } objects —
+///   o   = preset/group display name
+///   s   = "ini" | "tint" | "layer" — the edit-mode tab owning the row; the
+///         frontend localizes it to the tab name
+///   r   = INI key or source basename — what names the row in the editor
+///   nav = jump payload: { kind: "preset"|"group", id, idx } where idx is the
+///         ARRAY index of the referencing entry (skinIni / fileTints /
+///         fileLayers — blob order == editor row order); layer refs also carry
+///         l = index within the stack's layers[]. The frontend joins o/s/r
+///         into one tooltip line per reference and uses nav for single-ref
+///         badge-click jumps.
+pub fn color_vars_ref_details(
+    skin_path: &str,
+) -> Result<std::collections::HashMap<String, Vec<Value>>, String> {
+    let (_, details) = color_vars_refs(skin_path);
+    Ok(details)
+}
+
+fn color_vars_refs(
+    skin_path: &str,
+) -> (std::collections::HashMap<String, i64>, std::collections::HashMap<String, Vec<Value>>) {
     let cfg = load_config(skin_path);
     let mut counts: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    let mut details: std::collections::HashMap<String, Vec<Value>> = std::collections::HashMap::new();
     // Walk one actions blob, counting var: refs in the three color-bearing slots.
     // Mirrors collectVarRefs (JS) exactly — same slots, same key shape.
-    let walk = |actions: &Value, counts: &mut std::collections::HashMap<String, i64>| {
-        let slot = |val: &Value, counts: &mut std::collections::HashMap<String, i64>| {
+    let walk = |actions: &Value,
+                owner: &str,
+                nav_kind: &str,
+                nav_id: i64,
+                counts: &mut std::collections::HashMap<String, i64>,
+                details: &mut std::collections::HashMap<String, Vec<Value>>| {
+        let bump = |val: &Value,
+                    slot: &str,
+                    row: &str,
+                    nav: Value,
+                    counts: &mut std::collections::HashMap<String, i64>,
+                    details: &mut std::collections::HashMap<String, Vec<Value>>| {
             if let Some(s) = val.as_str() {
                 if let Some((k, n)) = parse_var_ref(s) {
                     *counts.entry(format!("{}:{}", k, n)).or_insert(0) += 1;
+                    details
+                        .entry(format!("{}:{}", k, n))
+                        .or_default()
+                        .push(json!({ "o": owner, "s": slot, "r": row, "nav": nav }));
                 }
             }
         };
-        // skinIni[].value
+        let base = |s: &str| -> String {
+            std::path::Path::new(s)
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_default()
+        };
+        // skinIni[].value — row = key
         if let Some(arr) = actions.get("skinIni").and_then(|v| v.as_array()) {
-            for e in arr { if let Some(v) = e.get("value") { slot(v, counts); } }
+            for (i, e) in arr.iter().enumerate() {
+                if let Some(v) = e.get("value") {
+                    let key = e.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                    bump(v, "ini", key, json!({ "kind": nav_kind, "id": nav_id, "idx": i }), counts, details);
+                }
+            }
         }
-        // fileTints[].color
+        // fileTints[].color — row = source basename
         if let Some(arr) = actions.get("fileTints").and_then(|v| v.as_array()) {
-            for e in arr { if let Some(v) = e.get("color") { slot(v, counts); } }
+            for (i, e) in arr.iter().enumerate() {
+                if let Some(v) = e.get("color") {
+                    let row = e.get("source").and_then(|v| v.as_str()).map(base).unwrap_or_default();
+                    bump(v, "tint", &row, json!({ "kind": nav_kind, "id": nav_id, "idx": i }), counts, details);
+                }
+            }
         }
-        // fileLayers[].layers[].color
+        // fileLayers[].layers[].color — row = layer source basename
         if let Some(stacks) = actions.get("fileLayers").and_then(|v| v.as_array()) {
-            for stack in stacks {
+            for (si, stack) in stacks.iter().enumerate() {
                 if let Some(layers) = stack.get("layers").and_then(|v| v.as_array()) {
-                    for l in layers { if let Some(v) = l.get("color") { slot(v, counts); } }
+                    for (li, l) in layers.iter().enumerate() {
+                        if let Some(v) = l.get("color") {
+                            let row = l.get("source").and_then(|v| v.as_str()).map(base).unwrap_or_default();
+                            bump(v, "layer", &row, json!({ "kind": nav_kind, "id": nav_id, "idx": si, "l": li }), counts, details);
+                        }
+                    }
                 }
             }
         }
     };
     for p in &cfg.presets {
         if let Some(actions) = p.get("actions") {
-            walk(actions, &mut counts);
+            let pid = p.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+            let owner = p
+                .pointer("/meta/name")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("Preset #{}", pid));
+            walk(actions, &owner, "preset", pid, &mut counts, &mut details);
         }
     }
     for g in &cfg.groups {
         if let Some(actions) = &g.actions {
-            walk(actions, &mut counts);
+            let owner = if g.name.is_empty() {
+                format!("Group #{}", g.id)
+            } else {
+                g.name.clone()
+            };
+            walk(actions, &owner, "group", g.id, &mut counts, &mut details);
         }
     }
-    Ok(counts)
+    (counts, details)
 }
 
 /// Load the whole table as a (kind, name) → ColorVar map. Used by the applier

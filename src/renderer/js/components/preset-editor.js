@@ -236,7 +236,11 @@
     if (isEmptyState()) { renderEmpty(); return; }
     const editingGroup = editData.kind === 'group';
     const prevActiveTab = viewEl.querySelector('.tab--active');
-    const savedTabName = prevActiveTab ? prevActiveTab.dataset.tab : 'basic';
+    // A NEW preset starts on the basic (基本信息) tab — the previous selection's
+    // tab (e.g. tint/layer, empty for a fresh preset) must not carry over.
+    // Everything else preserves the active tab across re-renders.
+    const savedTabName = (prevActiveTab && presetId() !== '__new__')
+      ? prevActiveTab.dataset.tab : 'basic';
 
     viewEl.innerHTML = `
       <div class="tabs">
@@ -350,6 +354,14 @@
         window.TintEditor.layoutColumns(targetEl);
       } else if (tab.dataset.tab === 'layer' && window.LayerEditor && window.LayerEditor.layoutColumns) {
         window.LayerEditor.layoutColumns(targetEl);
+      }
+      // Entering the media tabs with rows present but NOTHING selected (e.g.
+      // after an Esc-clear left the empty-hint panel up): auto-select the first
+      // operation so the preview shows instead of the hint.
+      if (tab.dataset.tab === 'tint' && window.TintEditor && window.TintEditor.selectFirstIfNone) {
+        window.TintEditor.selectFirstIfNone();
+      } else if (tab.dataset.tab === 'layer' && window.LayerEditor && window.LayerEditor.selectFirstIfNone) {
+        window.LayerEditor.selectFirstIfNone();
       }
       // Re-trigger scroll event on next frame so edge-fade overlays
       // re-calculate position (getBoundingClientRect needs visible layout).

@@ -3082,17 +3082,27 @@ button.form-input.dd-trigger:disabled {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
+  /* Pin the wrapper to the name span's line-box (1.5em). The <input> inside
+     sizes to 100% of it — Chromium gives a bare input its own intrinsic height,
+     which made the row visibly grow for the duration of a rename. */
+  height: 1.5em;
 }
 .cvm__name-input,
 .cvm__add-name {
-  flex: 1 1 auto;
-  width: 100%;
+  /* flex-basis 0 (not auto): an input's intrinsic width (UA default size=20ch)
+     plus width:100% of an auto-basis flex parent made the row horizontally
+     overflow while renaming. Basis 0 + grow fills the remaining space only. */
+  flex: 1 1 0;
+  /* width 0 (not auto): a definite 0 width gives the input a zero intrinsic
+     (max-content) contribution, so the wrapping flex box — and the auto-sized
+     modal beyond it — never widens to the input's UA default size=20ch while
+     renaming a row that carries a mode dropdown. */
+  width: 0;
   min-width: 0;
-  /* No fixed height: let line-height size the box exactly like the name span
-     (which has no height either — body line-height:1.5 * 14px = 21px). A fixed
-     height on a replaced element lets the UA place text off the span's baseline;
-     matching the span's line-box is what aligns the glyphs. padding:0 so the
-     text's left edge == the span's (no input text-indent drift). */
+  /* Height comes from the wrapper (the name span's line-box), not the input's
+     intrinsic box. padding:0 so the text's left edge == the span's (no input
+     text-indent drift). */
+  height: 100%;
   box-sizing: border-box;
   background: transparent;
   border: none;
@@ -3127,6 +3137,15 @@ button.form-input.dd-trigger:disabled {
   font-size: 11px;
   color: var(--text-muted);
   flex: 0 0 auto;
+}
+/* Single-reference badge: clickable — jumps to the referencing operation.
+   The hover state signals it with accent color only (no underline — the badge
+   is a label, not a link). */
+.cvm__refs--jump {
+  cursor: pointer;
+}
+.cvm__refs--jump:hover {
+  color: var(--accent);
 }
 .cvm__divider {
   height: 1px;

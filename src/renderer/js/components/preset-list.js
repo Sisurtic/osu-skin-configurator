@@ -1831,5 +1831,61 @@
     return parent.type === 'table' || isPlainRowInTable(allGroups, parentId);
   }
 
-  window.PresetList = { render, createGroupWithSelected, duplicateSelected, clearSelection, confirmSwitchIfDirty, refreshSkinData };
+  // Jump support (vars manager single-ref badge → jump to the referencing
+  // operation): drive the tree to the target the way a real click does. Setting
+  // state alone leaves the row un-highlighted and — when the target sits inside
+  // a collapsed parent — not even in the DOM. Expands the ancestor chain
+  // (persisted, same as the duplicate flow), mirrors the click's Selection
+  // call, and scrolls the node into view.
+  // Scroll an already-revealed tree node into view. Split from
+  // revealSelection because the jump flow expands+selects the node while the
+  // tree is still hidden (use mode) — scrollIntoView is a no-op there, so the
+  // scroll must be re-run once edit mode is visible.
+  function scrollSelection(kind, id) {
+    const nodeSel = kind === 'group'
+      ? `.preset-tree__group-header[data-group-id="${id}"]`
+      : `.preset-tree__item[data-id="${id}"]`;
+    const node = listEl.querySelector(nodeSel);
+    if (!node) return;
+    // Vertical-only centering math. scrollIntoView would also touch the
+    // tree's HORIZONTAL scroll (deep-indented sticky rows overflow the
+    // viewport by design), visibly shifting the indent — even with
+    // inline:'nearest'. Compute the vertical offset against the scroll
+    // container's rects and write scrollTop directly; the horizontal
+    // position is never modified.
+    let sc = node.parentElement;
+    while (sc && sc !== document.body) {
+      const ov = getComputedStyle(sc).overflowY;
+      if (ov === 'auto' || ov === 'scroll') break;
+      sc = sc.parentElement;
+    }
+    if (!sc || sc === document.body) return;
+    const top = node.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop;
+    sc.scrollTop = Math.max(0, top - sc.clientHeight / 2 + node.offsetHeight / 2);
+  }
+
+  async function revealSelection(kind, id) {
+    const skin = state.get('selectedSkin');
+    const allGroups = () => state.get('groups') || [];
+    const parentOf = (type, gid) =>
+      allGroups().find(g => (g.children || []).some(c => c.type === type && c.id === gid));
+    // Collect collapsed ancestors up the chain (guard against cyclic data).
+    const toExpand = [];
+    let cur = parentOf(kind, id);
+    const guard = new Set();
+    while (cur && !guard.has(cur.id)) {
+      guard.add(cur.id);
+      if (cur.collapsed) toExpand.push(cur.id);
+      cur = parentOf('group', cur.id);
+    }
+    if (toExpand.length && skin) {
+      await api.setGroupsCollapsedBatch(skin, toExpand, false);
+      await refreshSkinData(skin);
+    }
+    Selection.setSingle(kind, id);
+    updateGroupSelectionHighlights();
+    requestAnimationFrame(() => scrollSelection(kind, id));
+  }
+
+  window.PresetList = { render, createGroupWithSelected, duplicateSelected, clearSelection, confirmSwitchIfDirty, refreshSkinData, revealSelection, scrollSelection };
 })();

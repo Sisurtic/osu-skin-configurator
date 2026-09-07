@@ -32,7 +32,7 @@
   // in-picker rename+delete — which change ref counts from other components —
   // could never invalidate it. Centralized invalidation (state.on('presets') +
   // ColorVarCache.subscribe) covers all mutation paths from one place.
-  let _refCountsCache = null;   // { skin: string, map: Map<"kind:name", number> } | null
+  let _refCountsCache = null;   // { skin, map, details } | null
   // One active ColorVarCache subscription per skin (var CRUD → invalidate). Held
   // module-scope so switching skins unsubscribes the previous skin's listener.
   let _refCountsUnsub = null;
@@ -42,12 +42,25 @@
     const skin = state.get('selectedSkin');
     if (_refCountsCache && _refCountsCache.skin === skin) return _refCountsCache.map;
     if (!skin) return new Map();
-    const r = await api.colorVarsRefCounts(skin);
-    const obj = (r && r.success && r.data && typeof r.data === 'object') ? r.data : {};
+    // Counts + details share one cold pass (both walk every actions blob
+    // backend-side; fetching them together keeps it one cache lifetime).
+    const [rc, rd] = await Promise.all([api.colorVarsRefCounts(skin), api.colorVarsRefDetails(skin)]);
+    const obj = (rc && rc.success && rc.data && typeof rc.data === 'object') ? rc.data : {};
+    const det = (rd && rd.success && rd.data && typeof rd.data === 'object') ? rd.data : {};
     const m = new Map();
     for (const k of Object.keys(obj)) m.set(k, obj[k]);
-    _refCountsCache = { skin, map: m };
+    const d = new Map();
+    for (const k of Object.keys(det)) d.set(k, det[k]);
+    _refCountsCache = { skin, map: m, details: d };
     return m;
+  }
+
+  // Per-ref tooltip lines for the manager's "N references" badges: Map<
+  // "kind:name", { o, s, r, nav }[] > from the backend walker. Populated by
+  // buildRefCounts' cold pass; call that first (reload() already does).
+  async function buildRefDetails() {
+    await buildRefCounts();
+    return _refCountsCache ? _refCountsCache.details : new Map();
   }
 
   function invalidateRefCounts(skin) {
@@ -1474,14 +1487,166 @@
     // re-read the STALE cache — every edited value visibly "resetting".
     let pendingFlush = null;
 
+    // d = one walker detail entry: { o, s, r, nav } — s is the slot
+    // ('ini'|'tint'|'layer', lives on the ENTRY, not inside nav) and nav is
+    // the jump payload { kind, id, idx [, l] }.
+    async function jumpToRef(d) {
+      try {
+      const nav = d && d.nav;
+      const slot = d && d.s;
+      if (!nav || nav.id == null || nav.idx == null) return;
+      // Dirty guard mirrors every other selection switch (save/discard/cancel).
+      if (window.PresetList && typeof PresetList.confirmSwitchIfDirty === 'function') {
+        if (!(await PresetList.confirmSwitchIfDirty())) return;
+      }
+      close();
+      // Select the owner BEFORE switching modes. preset-editor re-loads the
+      // current selectedPreset when appMode flips to 'edit' (mode-switch
+      // restore), so selecting first means the mode switch lands directly on
+      // the target — no intermediate "load previous preset, then load target"
+      // hop. setMultiple (atomic) mirrors the tree's own click handlers
+      // (incl. multiSelectActive: false — a stale multi-selection would keep
+      // the editor locked and block tab activation).
+      if (nav.kind === 'group') {
+        state.setMultiple({ selectedPreset: null, selectedGroup: nav.id, multiSelectActive: false });
+      } else {
+        state.setMultiple({ selectedPreset: nav.id, selectedGroup: null, multiSelectActive: false });
+      }
+      // Locate the owner in the left preset tree while we're still here:
+      // expand collapsed ancestors (persisted) + apply the click's Selection
+      // highlight. Scrolling waits until the tree is actually visible.
+      if (window.PresetList && typeof PresetList.revealSelection === 'function') {
+        await PresetList.revealSelection(nav.kind, nav.id);
+      }
+      // Vertical-center the owner's tree row. Called at PRE-COMPUTED points
+      // (see below), never as a late afterthought: applying the scrollTop at
+      // the moment the tree first becomes visible means the user never sees a
+      // wrong initial position followed by a corrective scroll.
+      const scrollTree = () => {
+        if (window.PresetList && typeof PresetList.scrollSelection === 'function') {
+          PresetList.scrollSelection(nav.kind, nav.id);
+        }
+      };
+      // Enter edit mode through the canonical toggle (animations, sidebar
+      // layer flip, transition guard) — a raw state.set('appMode') skips all
+      // of that and the tree/editor listeners then run against a
+      // half-switched UI.
+      const needModeSwitch = state.get('appMode') !== 'edit';
+      if (needModeSwitch) {
+        const btn = document.getElementById('btn-toggle-mode');
+        if (btn && !btn.disabled) btn.click();
+        // Wait only for the mode STATE to flip (not the full 2-phase
+        // animation): the settle loop below starts tab retries DURING the
+        // enter animation, so the edit layer slides in already on the
+        // target tab instead of flashing basic first.
+        const modeDeadline = Date.now() + 2000;
+        while (state.get('appMode') !== 'edit' && Date.now() < modeDeadline) {
+          await new Promise(r => setTimeout(r, 30));
+        }
+        if (state.get('appMode') !== 'edit') return;   // toggle failed — abort quietly
+        // Scroll the tree THE MOMENT the mode flips: the flip's synchronous
+        // render (innerHTML rebuild) just built the tree and reset scrollTop,
+        // and nothing re-renders it afterwards — so setting scrollTop here
+        // lands before the enter animation paints the tree, and the first
+        // visible frame is already centered on the owner. (The animation
+        // transform shifts node and scroller rects equally, so the relative
+        // scrollTop math is unaffected.)
+        scrollTree();
+      } else {
+        // Already in edit mode: the tree is visible and final (revealSelection
+        // awaited its renders) — scroll now, before the editor settles.
+        scrollTree();
+      }
+      // ── Unified settle loop ──
+      // One wait that simultaneously (a) lets the owner finish loading
+      // (selection load + the appMode restore re-load — editData flips twice),
+      // and (b) RETRIES the tab activation every tick, starting DURING the
+      // mode-switch entry animation. Retrying early means the edit layer
+      // slides in already showing the target tab — no visible "basic tab
+      // first, tab flips later" second hop — and it survives a late render()
+      // rebuild (render preserves the active tab, but the retry makes the
+      // landing independent of render ordering).
+      const edMatches = () => {
+        const ed = window.PresetEditor && PresetEditor.getCurrentEditData();
+        if (!ed) return false;
+        return nav.kind === 'group'
+          ? ed.kind === 'group' && ed._groupId === nav.id
+          : ed.kind === 'preset' && state.get('selectedPreset') === nav.id;
+      };
+      const tab = ['ini', 'tint', 'layer'].includes(slot) ? slot : null;
+      const tabActive = () => {
+        const active = document.querySelector('#view-editor .tab--active');
+        return !!(tab && active && active.dataset.tab === tab);
+      };
+      const deadline = Date.now() + 4000;
+      // Precomputed reveal: apply the row selection + preview recompute AS
+      // SOON as the target data and tab are live (during the entry
+      // animation), and RE-APPLY after any re-render wipes it (the appMode
+      // restore re-loads the same preset and rebuilds the list unselected).
+      // Selection arriving with the first painted frame — instead of a beat
+      // after settle — removes the visible "renders empty, then selects"
+      // second hop.
+      const reveal = () => {
+        if (slot === 'ini' && window.IniEditor) return IniEditor.revealIndex(nav.idx);
+        if (slot === 'tint' && window.TintEditor) return TintEditor.revealIndex(nav.idx);
+        if (slot === 'layer' && window.LayerEditor) return LayerEditor.revealIndex(nav.idx, nav.l);
+        return null;
+      };
+      const rowSelected = () => !!document.querySelector(
+        `#view-editor .tab-content--active .row--selected[data-idx="${nav.idx}"]`);
+      let lastEd = null;
+      let stableTicks = 0;
+      let edEverStable = false;
+      while (Date.now() < deadline) {
+        // Only when NOT already active: replaying activateTab every tick
+        // restarts the tab SFX + content enter animation → visible
+        // "tab jumps repeatedly" while waiting for the editor to settle.
+        if (tab && !tabActive() && window.PresetEditor) PresetEditor.activateTabByName(tab);
+        if (edMatches() && tabActive() && !rowSelected()) {
+          try { reveal(); } catch (_) { /* transient mid-render DOM */ }
+        }
+        const ed = window.PresetEditor && PresetEditor.getCurrentEditData();
+        if (edMatches() && ed && ed === lastEd) stableTicks += 1; else stableTicks = 0;
+        if (edMatches() && stableTicks >= 2) edEverStable = true;
+        lastEd = ed;
+        if (edEverStable && tabActive()) break;
+        await new Promise(r => setTimeout(r, 60));
+      }
+      if (!edEverStable) return;   // never settled — leave the user where they are
+      // Re-apply the tree scroll AFTER settle as a no-op guard: the value is
+      // unchanged unless a straggler re-render reset it, in which case this
+      // quietly restores it. Idempotent — never a visible second scroll.
+      scrollTree();
+      // Safety net: the loop's reveal should have landed the selection, but a
+      // final re-render racing the last tick could have wiped it — re-apply
+      // once (idempotent: same selection, same preview).
+      requestAnimationFrame(() => {
+        if (!rowSelected()) { try { reveal(); } catch (_) {} }
+      });
+      } catch (err) {
+        // The badge click is a floating promise — without this catch a mid-jump
+        // exception (IPC failure, guard mismatch) silently strands the user on
+        // the preset's basic tab with no clue why the jump stopped.
+        console.error('[jumpToRef] failed:', err);
+        if (window.Toast) Toast.error(i18n.t('vars.jumpFailed'));
+      }
+    }
+
     async function reload(focusAfter) {
       if (pendingFlush) { await pendingFlush(); pendingFlush = null; }
       const vars = await window.ColorVarCache.list(skin);
       const refCounts = await buildRefCounts();
+      const refDetails = await buildRefDetails();
       controller = ColorVarsManager.renderInto(host, {
         scope: 'all',
         vars,
         refCounts,
+        refDetails,
+        // Single-ref badge click → jump to the referencing operation: close the
+        // manager, enter edit mode on the owner preset/group, open the right
+        // tab (INI/图像/图层), and select + scroll to the row (nav carries the
+        // owner kind/id + the array indices from the backend walker).
+        onRefJump: (d) => jumpToRef(d),
         selectedNames: previewVarRefs(),
         // Swatch click → adjust this var's value (color picker on the swatch).
         // Row click → no-op select (the toolbar manager has no per-row

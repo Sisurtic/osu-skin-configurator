@@ -1309,8 +1309,47 @@
     opSel.setSelected(ns, anchor);
   }
 
+  // Jump target for the vars manager's single-ref badge click: select layer
+  // STACK `i` (blob order == editor order), then — one frame later, after the
+  // selection re-render — also select the inner layer row when the walker
+  // reported which layer in the stack holds the reference.
+  function revealIndex(i, layerIdx) {
+    if (!opSel) return;
+    // setSelected does NOT fire onSelectionChange by design (op-table.js) —
+    // the composite preview is driven by that callback. Mirror the stack
+    // click handler: reset the viewer + tint-view state (they belong to the
+    // previously-previewed stack), then run the refresh with a full recompute.
+    opSel.setSelected(new Set([i]), i);
+    const pv = container && container.querySelector('#layer-preview');
+    if (pv && window.ImageViewer) window.ImageViewer.reset(pv);
+    // A jump that names the inner layer is a jump to that layer's COLOR —
+    // land in the tint (着色) sub-list view so the referencing swatch is the
+    // selected row. Plain stack-level jumps keep the row view.
+    tintView = layerIdx != null;
+    refreshDetailAndList(true);
+    requestAnimationFrame(() => {
+      if (layerIdx != null && layerSel) {
+        try { layerSel.setSelected(new Set([layerIdx]), layerIdx); } catch (_) {}
+      }
+      const row = container && container.querySelector(`.layerop-row[data-idx="${i}"]`);
+      if (row) row.scrollIntoView({ block: 'center', inline: 'nearest' });
+    });
+    return true;
+  }
+
+  // Entering the tab with stacks present but nothing selected (e.g. after an
+  // Esc-clear): select the first stack so the composite preview + layer
+  // sub-list show instead of the empty hint. setSelected doesn't fire
+  // onSelectionChange by design — run the refresh explicitly, like revealIndex.
+  function selectFirstIfNone() {
+    if (!opSel || hasSelection() || !cur().length) return false;
+    opSel.setSelected(new Set([0]), 0);
+    refreshDetailAndList(true, false);
+    return true;
+  }
+
   window.LayerEditor = {
-    init, render, layoutColumns, getSelectedActions, selectAdded,
+    init, render, layoutColumns, getSelectedActions, selectAdded, revealIndex, selectFirstIfNone,
     hasSelection: () => !!(layerSel && layerSel.getSelected().size > 0) || !!(opSel && opSel.getSelected().size > 0),
     clearSelection: () => {
       // Inner layer selection first (innermost Esc layer), then the outer op list.

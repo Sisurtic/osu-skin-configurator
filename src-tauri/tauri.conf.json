@@ -24,7 +24,8 @@
         "dragDropEnabled": false,
         "decorations": true,
         "shadow": true,
-        "visible": false
+        "visible": false,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeAutofill,msEdgeShopping,msEdgeWallet --disk-cache-size=10485760 --media-cache-size=10485760 --js-flags=--max-old-space-size=512,--scavenger_max_new_space_capacity_mb=8"
       }
     ],
     "security": {

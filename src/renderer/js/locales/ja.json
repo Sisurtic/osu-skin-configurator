@@ -561,6 +561,8 @@
     "varModeHint": "カラースウォッチを右クリックで変数モードに切替",
     "previewHeading": "カラー変数",
     "refCount": "参照数",
+    "jumpFailed": "ジャンプに失敗しました",
+    "jumpHint": "クリックでこの操作へジャンプ",
     "deleteAgainHint": "もう一度右クリックして削除を確認",
     "deleteCancelled": "削除をキャンセルしました"
   },

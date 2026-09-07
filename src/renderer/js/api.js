@@ -48,6 +48,7 @@ const api = {
   // --- color variables (per-skin) ---
   listColorVars: (skinName) => window.tauriAPI.listColorVars(skinName),
   colorVarsRefCounts: (skinName) => window.tauriAPI.colorVarsRefCounts(skinName),
+  colorVarsRefDetails: (skinName) => window.tauriAPI.colorVarsRefDetails(skinName),
   upsertColorVar: (skinName, varObj) => window.tauriAPI.upsertColorVar(skinName, varObj),
   renameColorVar: (skinName, kind, oldName, newName) => window.tauriAPI.renameColorVar(skinName, kind, oldName, newName),
   deleteColorVar: (skinName, id) => window.tauriAPI.deleteColorVar(skinName, id),

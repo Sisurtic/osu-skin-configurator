@@ -2110,7 +2110,10 @@
     const nameEl = row.querySelector('.cvm__name');
     if (!nameEl) return;
     row.classList.add('cvm__row--renaming');
-    if (window.Sfx) Sfx.play('dropdown-open');   // rename editor expands
+    // Lock the row's current pixel height for the rename (see the manager's
+    // startRename for why — the input's intrinsic box can differ from the
+    // span's by a pixel or two and visibly bump the section).
+    row.style.height = row.getBoundingClientRect().height + 'px';
     // Reuse the manager's field wrapper so the ::after underline + input style
     // are identical to the toolbar manager's rename input.
     const field = document.createElement('div');
@@ -2134,9 +2137,8 @@
       restored.textContent = (apply && newName && newName !== oldName) ? newName : oldName;
       field.replaceWith(restored);
       row.classList.remove('cvm__row--renaming');
+      row.style.height = '';   // release the rename height lock
       row.dataset.name = restored.textContent;
-      // Closing the rename editor pairs with its opening sound (dropdown-open).
-      if (window.Sfx) Sfx.play('dropdown-close');
       if (apply && newName && newName !== oldName && token === _varsToken) {
         // Await any pending value-edit flush first (rename vs in-flight upsert
         // on the OLD name would resurrect the row — see _varsFlushFn above).

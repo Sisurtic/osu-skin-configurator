@@ -29,6 +29,12 @@
     // ── bundled sources ──
     'dropdown-open':  { file: 'menu-open.wav',              throttle: 0 },
     'dropdown-close': { file: 'menu-close.wav',             throttle: 0 },
+    // Text-input focus/blur — same clips as the dropdown pair (an input taking
+    // focus "opens" an editing surface, blurring "closes" it). Fired by the
+    // delegated focusin/focusout listener below, so every text field in the
+    // app is covered from one place.
+    'input-focus':    { file: 'menu-open.wav',              throttle: 0 },
+    'input-blur':     { file: 'menu-close.wav',             throttle: 0 },
     'dropdown-select':{ file: 'menu-open-select.wav',       throttle: 0 },
     'modal-open':     { file: 'metadata-wedge-pop-in.wav',  throttle: 0 },
     'modal-close':    { file: 'metadata-wedge-pop-out.wav', throttle: 0 },
@@ -296,6 +302,25 @@
       lastHover = null;
     }
   }, false);
+
+  // Text-input focus/blur sounds — delegated focusin/focusout cover every text
+  // field (form inputs, number inputs, textareas, inline rename/add fields)
+  // from one place, including PROGRAMMATIC focus (rename autofocus) since
+  // focusin fires for .focus() too. Checkboxes/radios/ranges/files are not
+  // text entry and are excluded; <select>s have their own dropdown sounds.
+  // focusout fires even when the element is removed mid-blur (relatedTarget
+  // null) — exactly the "input vanished" cancel case we still want to hear.
+  const TEXT_INPUT_SEL = 'input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]), textarea';
+  document.addEventListener('focusin', (e) => {
+    if (e.target && e.target.matches && e.target.matches(TEXT_INPUT_SEL)) {
+      play('input-focus');
+    }
+  }, true);
+  document.addEventListener('focusout', (e) => {
+    if (e.target && e.target.matches && e.target.matches(TEXT_INPUT_SEL)) {
+      play('input-blur');
+    }
+  }, true);
 
   window.Sfx = { play, preload, setEnabled, invalidate, resolveFromSkin };
 

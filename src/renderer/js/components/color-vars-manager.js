@@ -44,6 +44,12 @@
   }
 
   const KIND_LABELS = { rgb: 'RGB', rgba: 'RGBA', tint: 'Tint' };
+  // Nav payload guard for the single-ref jump — walker entries always carry
+  // { kind, id, idx }; layer entries add l. Anything else is not jumpable.
+  const d0Nav = (det) => det[0] && det[0].nav && det[0].nav.kind && det[0].nav.id != null && det[0].nav.idx != null;
+  // Detail-slot tag (backend walker) → edit-mode tab label. The middle segment
+  // of a refs-tooltip line names the TAB the referencing row lives in.
+  const SLOT_TAB_KEY = { ini: 'preset.tabIni', tint: 'preset.tabTint', layer: 'preset.tabLayer' };
 
   // Localized helper; i18n may not be loaded when this module initializes, so
   // look up lazily at render time. Falls back to the key when missing.
@@ -103,6 +109,11 @@
       onSelect, onSwatchClick, onRename, onDelete, onAdd, onModeChange,
       addKind,
       refCounts,
+      // Map<"kind:name", { o, s, r, nav }[]> from the backend walker — one
+      // tooltip line per reference (joined by the renderer below); nav is the
+      // jump payload ({ kind, id, idx [, l] }) consumed by onRefJump.
+      refDetails,
+      onRefJump,
     } = opts;
 
     // A fresh render invalidates any armed delete: the row element it pointed at
@@ -233,6 +244,33 @@
         const badge = document.createElement('span');
         badge.className = 'cvm__refs';
         badge.textContent = t('vars.refs', { n: String(n) });
+        // Hover the badge → every reference on its own line, "preset - tab -
+        // row": the edit-mode tab (INI/图像/图层, localized) and the row's
+        // name inside it (INI key or source file). Empty segments are skipped.
+        const det = refDetails && refDetails.get(key);
+        if (det && det.length) {
+          badge.title = det
+            .map((d) => {
+              if (!d || typeof d !== 'object') return null;
+              const tab = SLOT_TAB_KEY[d.s] ? t(SLOT_TAB_KEY[d.s]) : d.s;
+              return [d.o, tab, d.r].filter(x => x != null && x !== '');
+            })
+            .filter(Boolean)
+            .map(parts => parts.join(' - '))
+            .join('\n');
+          // Exactly one reference → the badge jumps straight to that operation
+          // (closes the manager, opens the owner's editor on the right tab and
+          // selects the row). More than one is ambiguous — keep it a plain label.
+          if (det.length === 1 && d0Nav(det) && typeof onRefJump === 'function') {
+            badge.classList.add('cvm__refs--jump');
+            badge.title += '\n' + t('vars.jumpHint');
+            badge.addEventListener('click', (e) => {
+              e.stopPropagation();
+              clearPendingDel();
+              onRefJump(det[0]);
+            });
+          }
+        }
         row.appendChild(badge);
       }
 
@@ -308,7 +346,11 @@
 
     function startRename(row, v, nameEl) {
       row.classList.add('cvm__row--renaming');
-      if (window.Sfx) Sfx.play('dropdown-open');   // rename editor expands
+      // Lock the row's CURRENT pixel height for the duration of the rename:
+      // the <input> replaces the name span and its intrinsic box can differ by
+      // a pixel or two per font context, which visibly bumped the list. The
+      // row is box-sizing:border-box, so an explicit height freezes it exactly.
+      row.style.height = row.getBoundingClientRect().height + 'px';
       // Wrap the input so the animated underline (::after, GPU-composited
       // scaleX) lives on the wrapper — <input> can't host pseudo-elements and
       // background-size animation is janky. Wrapper keeps the name span's flex
@@ -338,8 +380,7 @@
         if (willRename) nameEl.textContent = newName;
         field.replaceWith(nameEl);
         row.classList.remove('cvm__row--renaming');
-        // Closing the rename editor pairs with its opening sound (dropdown-open).
-        if (window.Sfx) Sfx.play('dropdown-close');
+        row.style.height = '';   // release the rename height lock
         if (willRename) onRename(v, newName);
       };
       input.addEventListener('keydown', (e) => {

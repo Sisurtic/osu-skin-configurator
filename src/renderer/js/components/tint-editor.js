@@ -1278,10 +1278,17 @@
     // snapshot, so resolve THOSE at display time as well: an edit to the var
     // (toolbar manager / picker) must show up here without re-picking.
     const rv = t.varMode ? ColorVarCache.resolveSync(currentSkin(), t.color) : null;
-    // Cold/invalidated cache → the ref string can't be resolved yet. Remember it
-    // so warmTintVarSwatches (which runs once the cache loads) knows to redo the
-    // preview, not just the little swatch.
-    _previewVarUnresolved = !!t.varMode && !rv;
+    if (t.varMode && !rv) {
+      // Cold/invalidated cache (e.g. a value-editor's 150ms upsert flush just
+      // dropped the map mid-drag). NEVER paint the raw `var:` ref — the render
+      // pipeline can't parse it and paints solid black (the mid-drag black
+      // flash). Keep the last painted frame and flag it; warmTintVarSwatches
+      // redoes the preview once the cache (re)loads.
+      _previewVarUnresolved = true;
+      warmTintVarSwatches();
+      return;
+    }
+    _previewVarUnresolved = false;
     const pt = rv
       ? { ...t,
           color: rv.value,
@@ -1290,6 +1297,15 @@
           satShift: rv.satShift != null ? rv.satShift : t.satShift,
           lightShift: rv.lightShift != null ? rv.lightShift : t.lightShift }
       : t;
+    // Keep the var-flush comparator in sync with what this preview ACTUALLY
+    // rendered: scheduleVarPreview diffs its baked-sig against _lastVarBaked,
+    // and a stale/null value here made the FIRST var edit (even a color-only
+    // one) schedule the 350ms full-rebuild flush — a visible black flash that
+    // also reset pan/zoom. Syncing here means the diff only fires when the
+    // sig-baked fields really changed since the last render.
+    _lastVarBaked = rv
+      ? `${rv.mode}|${rv.hueShift}|${rv.satShift}|${rv.lightShift}`
+      : null;
     try {
       const img = await getSourceImg(t.source);
       if (!img) { previewEl.innerHTML = `<div class="tint-preview__empty">${i18n.t('edit.previewMissing')}</div>`; return; }
@@ -2632,5 +2648,34 @@
     opSel.setSelected(ns, anchor);
   }
 
-  window.TintEditor = { init, render, layoutColumns, getSelectedActions, selectAdded, hasSelection: () => !!(opSel && opSel.getSelected().size > 0), clearSelection: () => opSel && opSel.clearSelection(), invalidateCache: () => { thumbCache.clear(); sourceImgCache.clear(); } };
+  // Jump target for the vars manager's single-ref badge click: select tint op
+  // `i` (blob order == editor order) and scroll it into view. setSelected
+  // triggers the selection-change re-render (group expansion + preview), so the
+  // row element is queried on the NEXT frame.
+  function revealIndex(i) {
+    if (!opSel) return;
+    // setSelected does NOT fire onSelectionChange by design (op-table.js) —
+    // the tint preview is driven by that callback. Mirror the click handler
+    // here: set selection, then run the same refresh with a full recompute.
+    opSel.setSelected(new Set([i]), i);
+    refreshDetailAndList(true);
+    requestAnimationFrame(() => {
+      const row = container && container.querySelector(`.tint-row[data-idx="${i}"]`);
+      if (row) row.scrollIntoView({ block: 'center', inline: 'nearest' });
+    });
+    return true;
+  }
+
+  // Entering the tab with rows present but nothing selected (e.g. after an
+  // Esc-clear): select the first row so the preview/stages panel shows
+  // something instead of the empty hint. setSelected doesn't fire
+  // onSelectionChange by design — run the refresh explicitly, like revealIndex.
+  function selectFirstIfNone() {
+    if (!opSel || hasSelection() || !cur().length) return false;
+    opSel.setSelected(new Set([0]), 0);
+    refreshDetailAndList(true, false);
+    return true;
+  }
+
+  window.TintEditor = { init, render, layoutColumns, getSelectedActions, selectAdded, revealIndex, selectFirstIfNone, hasSelection: () => !!(opSel && opSel.getSelected().size > 0), clearSelection: () => opSel && opSel.clearSelection(), invalidateCache: () => { thumbCache.clear(); sourceImgCache.clear(); } };
 })();
