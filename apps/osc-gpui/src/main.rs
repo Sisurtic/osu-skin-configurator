@@ -878,6 +878,17 @@ impl UseModeView {
         let skin = &self.skins[ix];
         let is_selected = self.selected_skin.as_deref() == Some(skin.name.as_str());
         let name = skin.name.clone();
+        // Display name only (the click handler below keeps the real
+        // folder name for path resolution): many skin folder names
+        // pad themselves with runs of spaces / full-width spaces
+        // (for alignment in the game's own skin list). CSS collapses
+        // every whitespace run to a single space, so the original
+        // app shows all names tight against the folder icon; GPUI
+        // shapes the runs at full width, which pushed the visible
+        // text right — short names looked centred (round 8/9 pixel
+        // measurement). Collapse the runs for display, exactly like
+        // the browser does.
+        let display_name = skin.name.split_whitespace().collect::<Vec<_>>().join(" ");
         return (div()
             .id(("skin-row", ix))
             .flex()
@@ -916,7 +927,7 @@ impl UseModeView {
                     .truncate()
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(skin.name.clone()),
+                    .child(display_name),
             )
             .when(skin.preset_count > 0, |el| {
                 el.child(
@@ -1524,7 +1535,20 @@ impl gpui::Render for UseModeView {
                     .child(
                         Input::new(&self.skin_search)
                             .appearance(false)
-                            .text_size(px(12.)),
+                            .text_size(px(12.))
+                            // The wrapper above already provides the
+                            // original's 10px horizontal padding;
+                            // the component additionally applies its
+                            // own input_px (Size::Medium = 12px) on
+                            // its root, which pushed the placeholder
+                            // ~13 logical px too far right (round 9
+                            // measurement: ink at 24 vs the original's
+                            // 11 logical px from the box edge). A user
+                            // padding refines after the component's
+                            // own (same refine_style order as the
+                            // text_size above), so zeroing it here
+                            // leaves exactly the wrapper's 10px.
+                            .px(px(0.)),
                     ),
             )
             .child(skin_list);
