@@ -103,10 +103,14 @@ pub struct Config {
     pub table_expanded_children: Value,
     #[serde(rename = "tableRowSelection", default)]
     pub table_row_selection: Value,
-    /// Persisted row-activation edges. tableActivations: {srcGid: [{ srcRowKey,
-    /// srcOption, targets: [{ dstGid, dstRowKey, dstOption }] }]}. "Selecting
-    /// srcOption forces each target row's dstOption and disables its siblings."
-    /// See docs/row-activation-design.md.
+    /// Persisted row-activation edges. tableActivations:
+    /// {srcGid: {srcOptionKey: [{ dstRowKey, dstOption, effect? }]}} —
+    /// selecting the source option forces each 'select' target row's
+    /// dstOption (disabling its siblings) or disables a 'disable'
+    /// target option. (The design doc's list-shaped sketch was
+    /// superseded by this keyed format in the shipped frontend; see
+    /// docs/row-activation-design.md and the remap below.) The recompute
+    /// engine lives in [`crate::row_activation`].
     #[serde(rename = "tableActivations", default)]
     pub table_activations: Value,
     /// Per-skin accent hue (0..360). None = default lazer green (140°).

@@ -686,3 +686,97 @@ Size 档位核对（styled.rs `input_h`）：Large = h_11 = 44、Medium = h_8 = 
 - `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc`（假 MSVC 垫片，方法同前）：**零错误、零警告**。
 - `cargo check --workspace --all-targets --profile release-fast --target x86_64-pc-windows-msvc`：**零错误、零警告**。
 - 修后预计总高 32 逻辑 px（= 48 设备 px @1.5 缩放），较修前 46 减少 14。真机验收口径：重跑 Run-GPUI.bat 后量测搜索框总高（框外缘上下，设备 px）应 ≈48；占位符左起点应维持 x≈30（设备 px，与原版同值）；占位文字垂直居中；皮肤列表位置随之上移 14 逻辑 px 属预期，其余布局与功能不应有变化。VM 跑不了 GUI，以上均为口径，需真机量测复核。
+
+## 里程碑：行激活移植
+
+把原版 JS 的行激活重算算法移植到 osc-core（新模块 `crates/osc-core/src/row_activation.rs`），并接进 GPUI 使用模式（含表格组的原始形态）。未推 GitHub。
+
+### 一、原版语义与数据流（五个问题，逐条作答）
+
+**① 激活状态有哪几档**
+分两个层面。行级：行被某条已触发的 `select` 边锁定时进入「锁定」态——该行的 `sel` 归激活边管，用户点击整行被拦截（preset-selector.js:728），seed 兜底也豁免锁定行（由重算器 (d) 步的 `!actRows.has` 保证）。option 级（类名在 renderTableGroup，preset-selector.js:1345-1368；色值在 variables.css）：
+
+| 态 | 类 | 视觉 |
+|---|---|---|
+| 选中 | `--selected` | 底 `--accent-bg-strong` = hsla(H,60%,65%,0.2)，字 `--accent` = hsl(H,60%,65%) |
+| 被强制选中（activated） | `--activated` | 底 `--accent-dim` = hsl(H,80%,75%)，字 `--on-accent` = hsl(0,0%,10%)，字重 600，cursor default（设计文档 §11 写「红色高亮待定」，落地实现是浅强调色+深字，并非红色） |
+| 激活源（source） | `--source` | 底 `--source` = hsl(H−20°,80%,75%)，字 `--on-accent`，字重 600——「我这一选触发了绑定」的那个已选 option |
+| 禁用 | `--disabled` | opacity 0.4，pointer-events none |
+| 组标签展开 | `--group-tag--expanded` | 子表格组 option 被选中且已展开：同选中的强调底/字；未选中时组标签底为 `--overlay-soft` = hsla(0,0%,100%,0.05) |
+
+另有一次性动画（lock-pulse / disable-pulse / enable-pulse）：GPUI 无 CSS 动画对应物，本里程碑不做，只做静态态。
+
+**② 重算规则**
+核心是 `runActivationFixedPoint`（preset-selector.js:1165）的不动点循环（上限 60 轮），每轮依次：
+1. `computeActivationTargets`（:1102）纯计算：收集当前可见行（`collectTableRows` 按 expanded 展开）；**源触发条件 = 任一可见行的 `sel` 值字符串形式命中 `activations[scopeGid]` 的键**（注意：不绑定源行——同一个源 option 键只要有任何可见行选中它就触发；存储注释亦明言「a preset appears in exactly one table group」，故源键按 option id 唯一）。目标行必须也在可见行集合内才生效（§5「仅对展开行生效」）。
+2. (a2) 当前选择被 `disable` 边单独禁用的行：清 `sel`（若清掉的是 group 选择，同步从 owner 的 expanded 移除该子组），等 seed 重填。
+3. (b) 上一轮锁定、本轮不再锁定的行：**保留其当前 sel 与展开态**，仅退出锁定集（落地行为；设计文档 §6 第三步草图写的是「回退到左起第一项」，实现时被明确改掉，代码注释 (b) 说明理由——「released target should hold its option」）。
+4. (c) 强制目标 = 当作一次用户点击：写 `sel[dstRowKey] = dstOption`，并在 owner（`parseOwnerGid` 解析的直属表格组）的 expanded 上做互斥：目标是 group → owner 的 expanded 只保留该子组；目标是 preset → 清空 owner 的 expanded。
+5. (d) seed + 展开派生：无选择且未被锁定的行，填左起第一个**未被禁用**（不在 singles 也不在整行 disabled 集）的 option；凡 `sel` 为 group 的行，确保该子组在 owner 的 expanded 里（展开是选中的派生，无独立展开操作）。
+
+多源命中同一目标行：后写赢（按可见行自上而下扫描的触发顺序）。循环到无变化为止。
+
+**③ 激活如何影响应用**
+前端不传过滤后的清单给后端展开，而是反过来：前端维护 `activePresets`（每顶层组 = 各可见行当前选中预设 id 的派生数组，点击时由 `deriveActivePresets` 重算）与 `activeTableGroups`；`actionApply`（app.js:1262）组装 `ApplyDialog.showMulti({ presetIds: loose, groupIds: activeTableGroups })`，其中 loose = 所有 activePresets 拍平后**减去** `collectApplyUnits(活跃组)` 覆盖的预设（防双重应用）。对话框再调 `applyMultiplePresets(loose)` + 逐组 `applyGroup(gid)`（apply-dialog.js:334/343）。**后端 `apply_group` 自己从已持久化的 `tableRowSelection` 展开行**（前端每次表状态变化经 `saveTableState` 防抖 500ms 落盘，preset-selector.js:2356）。所以激活影响应用的唯一通道 = 被强制写进 `tableRowSelection` 并落盘的 sel 值；后端对「用户点的」和「边锁的」不可区分（设计 §2.2）。
+
+**④ 表格组与普通预设行的区别**
+表格组（`group.type === "table"`）是唯一带「选择+应用」语义的组：标题行 = radio + 名 + `[countAllPresets+1]` + 快捷键徽章，点击标题 = 激活/停用（普通点击 = 全局单选语义，Ctrl+点击 = 独立切换），**激活 ⇔ 展开**强制绑定，没有独立的折叠箭头。展开后主体是扁平表格：一行 = 固定 60px 标签（子普通组名，12px/600）+ 可换行的 option 片（12px，padding 2px 8px，圆角 3px，行内间隔 12px/4px）。每行单选：`sel[rowKey]` 恰为一个 option；option 两类——预设片（预设名）与组标签片（子表格组名，选中即展开、其子行以完整路径 rowKey 拼接在该行之后，视觉上不缩进、同一容器）。结构严格交替：表格组→（普通组行 | 直属行）→子表格组→…。普通预设行则是树里的叶子，点击走 activePresets 的单选/Ctrl 多选，不带行内联动。
+
+**⑤ 跨最外层表格组绑定（v2 项）的落地程度**
+原版**未落地**：编辑器 `findOptionContext`（preset-editor.js:496-503）明确把绑定限制在「包含源 option 的最外层表格组」内（scope），跨 scope 的边在数据层就不存在；设计文档 §12.2 也把它列为 v1 限制。本里程碑**不包含**它（复刻已落地行为）；核心 API 全部按 scope gid 键控，将来放开只需允许 activations 桶的源/目标跨 scope，不影响现有函数签名。
+
+**附带更正**：`preset_manager.rs` 里 `Config::table_activations` 的旧注释写的是设计文档的列表形格式，与落地格式不符，已改正（存储本体一直是 Value，未受影响）；设计与落地的其余差异：落地多了 `disable` 效果与 needsReset、group option 可作源/目标（设计 §12.1 曾建议 v1 拒绝，未采纳）、释放行保留 sel（见 ②-3）。
+
+### 二、移植的规则清单（osc-core `row_activation.rs`）
+
+| JS 出处 | Rust | 内容 |
+|---|---|---|
+| `collectTableRows` :995 | `collect_table_rows` | __direct__ 行 + 标签行 + 展开拼接，rowKey 全路径前缀 |
+| `collectAllRowsFor` :2485 | `collect_all_rows` | 全展开子树（scope 判定用） |
+| `isScopeTable`（preset-editor.js:507） | `is_scope_table` | 无其他表格组以其为 option 的表格组才是 scope |
+| `parseOwnerGid` :1290 | `parse_owner_gid` | 自倒数第二段起回扫最近的表格组段 |
+| `optionKey` :1051 | `OptKey` | Preset(i64) ↔ 数字，Group(i64) ↔ 'group:<gid>'；`key_string` = JS `String(sel值)` |
+| `computeActivationTargets` :1102 | `compute_activation_targets` | 纯函数：触发判定、select 锁定+兄弟禁用集、disable 单禁集、needsReset 集、已触发源集 |
+| `runActivationFixedPoint` :1165 | `run_activation_fixed_point` | (a2) 清理被禁选择 → (c) 强制（含 owner 互斥）→ (d) seed+展开派生，60 轮上限 |
+| header `restoreExpanded` :466 | `seed_table_defaults` | 缺失/失效选择回填左起第一项 + group 选择派生展开 |
+| `collectApplyUnits` :2444 | `collect_apply_units` | **按后端语义移植**（见下方注） |
+
+类型：`Activations / ExpandedMap / SelMap / SelBuckets` 均为解码后的强类型 map，配 `*_from_value / *_to_value` 与持久化 JSON 互转（effect 缺省 = Select，往返稳定）。
+
+注：`collect_apply_units` 故意不逐字复刻 JS 版——JS 版递归时按 per-gid 桶取 sel，漏掉拼接进祖先表格的子行选择（其 sel 在 scope 桶里以全路径 rowKey 存储）；后端 `collect_units`（preset_applier.rs:1796）用单根桶+路径前缀遍历，那才是实际被应用的集合。本移植随后端语义，保证壳算出的「覆盖集」与后端实际应用集一致、不双重应用。
+
+### 三、测试矩阵（`cargo test -p osc-core`：75 passed / 0 failed / 1 ignored，原有 57 无回归，新增 18）
+
+| 用例 | 规则出处 | 期望 |
+|---|---|---|
+| collect_rows_direct_and_labeled | collectTableRows | 直属/标签行构成与顺序、rowKey、labelId |
+| collect_rows_splices_expanded_child | 同上 | 展开子组行以 `1:100:101` 拼接、depth+1；收起消失 |
+| compute_select_locks_row_and_disables_siblings | compute + 设计 §13 场景1 | Style=C → LN 锁 C，D/S 进禁用集，源集含 "10" |
+| compute_no_fire_when_source_not_selected | compute | 源未选中 → 无锁定 |
+| compute_disable_effect_and_needs_reset | compute | disable 只禁单项；当前选择被禁 → needsReset |
+| compute_target_skipped_when_row_not_rendered | 设计 §5/场景4 | 选 B 时 A 的目标行不在渲染集 → 不锁；选 A → 锁 |
+| fixed_point_seeds_and_forces | fixed point + 场景1 | 空态 seed 左起第一项后触发联动，目标被强制 |
+| fixed_point_switch_source_relocks | 场景2 | 源 C→D，目标重锁 D，C 恢复可用 |
+| fixed_point_release_keeps_selection | :1184 (b) | 源停触发 → 目标保留 sel、退出锁定 |
+| fixed_point_needs_reset_reseeds_first_enabled | (a2)+(d) | 被禁选择清空后 seed 重填第一个未禁项 |
+| fixed_point_group_target_mutex_expands | (c) | 强制 group 目标 → owner expanded 只剩该子组 |
+| fixed_point_reexpand_relocks | 场景5 | 残留错误 sel 在重算时被覆盖回锁定值 |
+| seed_defaults_repairs_stale_and_expands | restoreExpanded | 失效 id 回填；group 选择派生展开并 seed 子行 |
+| apply_units_follow_backend_traversal | 后端 collect_units | 嵌套选择按全路径计入；选直属预设时子组不应用 |
+| scope_detection | isScopeTable | 表格内嵌套非 scope；普通组内表格仍是 scope |
+| owner_gid_resolution | parseOwnerGid | 三种 rowKey 形状的 owner |
+| activations_json_roundtrip / sel_and_expanded_json_roundtrip | 存储格式 | 数字/'group:' /effect 往返一致 |
+
+### 四、GPUI 接入点（apps/osc-gpui/src/main.rs）
+
+- 状态：视图持有解码后的 `table_expanded / table_sel / table_activations`、`active_tables`（会话级，load 时清空）、合并后的 `row_vis / src_options / locked_rows`（`refresh_activation_view` 在每次表状态变化后重算，对应原版的 render 前刷新）。
+- 渲染：`build_rows` 遇表格组不再树遍历其子级——标题行照旧；活跃时 `emit_table_body` 用 `collect_table_rows` 生成 TableRow（标签 60px/600 + 芯片流式换行），芯片按 CSS 类优先级着色（source > activated > selected/tag-expanded > tag 底），disabled 40% 透明；行底边框最后一行去掉。行高为估算值（`estimate_table_row_height`：按 YaHei 12px 字宽估算芯片宽、按列表宽折行；列表宽在 render 中由 viewport 宽度推导并在变化时重建行表）——这是虚拟列表必须先知高度的固有约束，真机若发现个别多行行高不准（重叠/留白），属此估算误差，报回来调常数。
+- 交互：标题行点击 = `toggle_table`（普通 = 单选语义/唯一时停用，Ctrl = 独立切换；激活走 `activate_table` = seed + 不动点）；芯片点击 = `click_chip`（锁定行/禁用片直接返回；预设片互斥收起同行组展开，组标签片选中+展开，之后跑不动点）；普通预设行点击同步改为原版单选/Ctrl 语义，与表格共用同一选择模型。Esc 第一层同时清 loose 与活跃组。
+- 落盘与应用：每次表状态变化即 `persist_table_state`（原版为 500ms 防抖，结果一致）；`refresh_apply_units` 维护 Apply 计数（loose 去覆盖 + 各活跃组单位数）；`apply_selected` 先落盘，再 loose 走 apply_preset/apply_multiple_presets、活跃组逐个 apply_group，结果聚合为一条状态。激活时跑不动点是与原版的唯一有意偏差（见 §一③后的说明：消除原版激活直后「显示已锁、应用未锁」的窗口，使「界面未激活者不被应用」恒成立）。
+
+### 五、未包含项
+
+- 跨最外层表格组绑定（v2）：原版亦未落地，见 §一⑤。
+- 一次性动画（lock/disable/enable pulse、行进出场动画）：GPUI 无对应 CSS 动画机制，静态态已齐。
+- 激活绑定的编辑 UI（拖拽绑定）：属编辑模式里程碑，本期只移植重算与使用模式呈现。
+- 应用确认对话框：沿用此前里程碑的既定状态（未做），应用仍为工具栏点击直执。

@@ -15,4 +15,5 @@ pub mod ini_reader;
 pub mod osu_path;
 pub mod preset_applier;
 pub mod preset_manager;
+pub mod row_activation;
 pub mod skin_scanner;

@@ -8,7 +8,15 @@
 //!
 //! Scope of this milestone: skin list, preset/group tree (read-only),
 //! preset selection, apply (single / multiple / group) with text status
-//! feedback. No edit mode, no image preview, no activation highlighting.
+//! feedback. No edit mode, no image preview.
+//!
+//! Row-activation milestone: table groups render their real table
+//! (label + option chips) when active, and the activation recompute
+//! lives in `osc_core::row_activation` (a port of the frontend's
+//! preset-selector.js engine) — locked rows show the original
+//! activated/source/disabled chip states and cannot be clicked, and
+//! applying includes the active table groups exactly as the original
+//! did (loose presets minus the ones the groups cover).
 
 mod assets;
 mod ui_text;
@@ -22,15 +30,16 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, relative, size, svg, uniform_list, App, AppContext, Application, Bounds, Context,
-    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, Size, StatefulInteractiveElement, Styled,
-    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, px, relative, size, svg, uniform_list, App, AppContext, Application, Bounds, ClickEvent,
+    Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Size, StatefulInteractiveElement,
+    Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use gpui_component::{
     input::{Input, InputEvent, InputState},
     v_virtual_list, Root, Theme, ThemeMode,
 };
+use osc_core::row_activation::{self, Activations, ExpandedMap, OptKey, SelBuckets};
 use osc_core::skin_scanner::SkinInfo;
 use osc_core::{config_store, i18n, osu_path, preset_applier, skin_scanner};
 use serde_json::Value;
@@ -97,6 +106,30 @@ enum RowKind {
     /// margin-bottom 4px). `depth` carries the shade depth of the
     /// region the band belongs to, not a tree depth.
     Spacer,
+    /// One row of an active table group: a label plus its option
+    /// chips (`.preset-group__table-row`). `depth` is the veil depth
+    /// of the table's children container (table group depth + 1) —
+    /// the original renders all table rows, including spliced nested
+    /// ones, in that one flat container.
+    TableRow,
+}
+
+/// One option chip of a table row, with the visual state the
+/// original's classes encode (preset-selector.js renderTableGroup):
+/// `--selected`, `--activated` (forced by an activation edge),
+/// `--source` (this pick fires an edge), `--disabled`.
+#[derive(Clone)]
+struct Chip {
+    key: OptKey,
+    name: String,
+    is_group: bool,
+    selected: bool,
+    activated: bool,
+    source: bool,
+    disabled: bool,
+    /// Group-tag chips only: the tag is selected AND its sub-table is
+    /// expanded (`--group-tag--expanded`).
+    tag_expanded: bool,
 }
 
 #[derive(Clone)]
@@ -105,14 +138,15 @@ struct Row {
     depth: usize,
     id: i64,
     name: String,
+    /// Slot height in the virtualised list, fixed at build time (the
+    /// list cannot measure). Table-row heights are estimated from the
+    /// chip layout — see `estimate_table_row_height`.
+    slot: f32,
     /// Groups only: `"table"` for table groups, `""` for plain groups.
-    /// Not rendered yet — table groups get their checkbox-row rendering in
-    /// a later milestone; the value is carried so the row model is complete.
-    #[allow(dead_code)]
     group_kind: String,
     /// Groups only: the group carries its own actions. Not rendered in
-    /// use mode (the original has no per-group apply entry); carried for
-    /// the table-group milestone.
+    /// use mode (the original has no per-group apply entry); carried
+    /// for completeness.
     #[allow(dead_code)]
     has_actions: bool,
     /// Groups only: number of preset descendants.
@@ -126,11 +160,130 @@ struct Row {
     /// Keyboard shortcut bound to this preset / group (may be empty);
     /// rendered as the small badge the original selector shows.
     shortcut: String,
+    /// Table rows only: the stable rowKey ("" otherwise).
+    row_key: String,
+    /// Table rows only: the scope (outermost table group) that owns
+    /// this row's selection bucket.
+    scope_gid: i64,
+    /// Table rows only: the option chips, in row order.
+    chips: Vec<Chip>,
+    /// Table rows only: false for the last row of a table body (the
+    /// original drops its bottom border, `:last-child`).
+    table_row_border: bool,
+}
+
+impl Row {
+    fn blank(kind: RowKind, depth: usize, slot: f32) -> Row {
+        Row {
+            kind,
+            depth,
+            id: 0,
+            name: String::new(),
+            slot,
+            group_kind: String::new(),
+            has_actions: false,
+            preset_count: 0,
+            ini_count: 0,
+            file_count: 0,
+            shortcut: String::new(),
+            row_key: String::new(),
+            scope_gid: 0,
+            chips: Vec::new(),
+            table_row_border: true,
+        }
+    }
+}
+
+/// Per-rowKey activation display state, merged across all scopes (the
+/// JS keeps the same three flat maps, keyed by the globally-unique
+/// rowKey).
+#[derive(Default, Clone)]
+struct RowVis {
+    locked: bool,
+    disabled: std::collections::HashSet<OptKey>,
+    singles: std::collections::HashSet<OptKey>,
+}
+
+/// The table state `build_rows` needs beyond the scan data itself.
+struct TableCtx<'a> {
+    expanded: &'a ExpandedMap,
+    sel: &'a SelBuckets,
+    active: &'a std::collections::HashSet<i64>,
+    vis: &'a std::collections::HashMap<String, RowVis>,
+    src_options: &'a std::collections::HashSet<String>,
+    /// Width available to the preset list (for table-row height
+    /// estimation).
+    list_w: f32,
+}
+
+/// Parse the scan result's groups into typed core groups.
+fn core_groups(data: &Value) -> Vec<osc_core::preset_manager::Group> {
+    data["groups"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|g| serde_json::from_value(g.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Estimated ink width of a chip label at the original's 12px chip
+/// font (Microsoft YaHei UI): wide glyphs (CJK et al.) take the full
+/// 12px em, Latin roughly 6.7px on average.
+fn est_text_w(s: &str) -> f32 {
+    s.chars()
+        .map(|c| {
+            let u = c as u32;
+            if (0x1100..=0x11FF).contains(&u)
+                || (0x2E80..=0xA4CF).contains(&u)
+                || (0xAC00..=0xD7A3).contains(&u)
+                || (0xF900..=0xFAFF).contains(&u)
+                || (0xFE30..=0xFE6F).contains(&u)
+                || (0xFF00..=0xFF60).contains(&u)
+                || u >= 0x1F300
+            {
+                12.
+            } else {
+                6.7
+            }
+        })
+        .sum()
+}
+
+/// Estimate a table row's slot height. The original row is
+/// `padding: 4px 0` + the taller of the 18px label line and the
+/// wrapping chips block + a 1px bottom border (dropped on the last
+/// row). A chip is 22px tall (12px font × 1.5 line-height + 2px×2
+/// padding) and `text + 16px` wide; wrapped lines are 4px apart and
+/// chips within a line 12px apart. The chips area is the list width
+/// minus the rows container's 32px left padding, the 60px label and
+/// the 8px row gap. This is an estimate — the virtual list needs
+/// heights before layout — and errs on the roomy side.
+fn estimate_table_row_height(chips: &[Chip], list_w: f32, border: bool) -> f32 {
+    let area = (list_w - 32. - 60. - 8.).max(60.);
+    let mut lines = 1usize;
+    let mut line_w = 0f32;
+    for chip in chips {
+        let w = est_text_w(&chip.name) + 16.;
+        let add = if line_w > 0. { w + 12. } else { w };
+        if line_w > 0. && line_w + add > area {
+            lines += 1;
+            line_w = w;
+        } else {
+            line_w += add;
+        }
+    }
+    let options_h = lines as f32 * 22. + (lines - 1) as f32 * 4.;
+    4. + options_h.max(18.) + 4. + if border { 1. } else { 0. }
 }
 
 /// Flatten the scan_skin tree (rootChildren → groups/presets) into display
 /// rows, honouring the collapsed set. Returns rows in display order.
-fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
+/// Table groups are NOT tree-walked: the original renders them as a
+/// header plus (when active) the flat table produced by
+/// `row_activation::collect_table_rows`.
+fn build_rows(data: &Value, collapsed: &HashSet<i64>, ctx: &TableCtx) -> Vec<Row> {
     let presets: HashMap<i64, &Value> = data["presets"]
         .as_array()
         .map(|arr| {
@@ -139,6 +292,19 @@ fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
                 .collect()
         })
         .unwrap_or_default();
+    let preset_names: HashMap<i64, String> = presets
+        .iter()
+        .map(|(id, p)| {
+            (
+                *id,
+                p["meta"]["name"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| i18n::t("preset.fallback_name", &[("id", &id.to_string())])),
+            )
+        })
+        .collect();
     let groups: HashMap<i64, &Value> = data["groups"]
         .as_array()
         .map(|arr| {
@@ -147,20 +313,90 @@ fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
                 .collect()
         })
         .unwrap_or_default();
+    let typed_groups = core_groups(data);
 
     fn spacer(shade_depth: usize) -> Row {
-        Row {
-            kind: RowKind::Spacer,
-            depth: shade_depth,
-            id: 0,
-            name: String::new(),
-            group_kind: String::new(),
-            has_actions: false,
-            preset_count: 0,
-            ini_count: 0,
-            file_count: 0,
-            shortcut: String::new(),
+        Row::blank(RowKind::Spacer, shade_depth, 4.)
+    }
+
+    // Emit the table body of an ACTIVE table group: the flat rows of
+    // collect_table_rows, converted to display rows with their chip
+    // states. The body sits in the group's children container
+    // (`.preset-group__table-rows` adds 4px top / 8px bottom padding
+    // on top of the children's own 4px top padding).
+    fn emit_table_body(
+        gid: i64,
+        depth: usize,
+        typed_groups: &[osc_core::preset_manager::Group],
+        preset_names: &HashMap<i64, String>,
+        ctx: &TableCtx,
+        rows: &mut Vec<Row>,
+    ) {
+        let Some(g) = typed_groups.iter().find(|g| g.id == gid) else {
+            return;
+        };
+        let core_rows = row_activation::collect_table_rows(g, typed_groups, ctx.expanded);
+        if core_rows.is_empty() {
+            return; // an empty table group draws no table body
         }
+        // .preset-group__children { padding-top: 4px } +
+        // .preset-group__table-rows { padding-top: 4px }
+        rows.push(spacer(depth + 1));
+        rows.push(spacer(depth + 1));
+        let sel_bucket = ctx.sel.get(&gid);
+        let last = core_rows.len() - 1;
+        for (i, crow) in core_rows.iter().enumerate() {
+            let vis = ctx.vis.get(&crow.row_key);
+            let chips: Vec<Chip> = crow
+                .options
+                .iter()
+                .map(|opt| {
+                    let selected = sel_bucket.and_then(|b| b.get(&crow.row_key)) == Some(&opt.key);
+                    let disabled = vis.is_some_and(|v| {
+                        v.disabled.contains(&opt.key) || v.singles.contains(&opt.key)
+                    });
+                    let tag_expanded = matches!(opt.key, OptKey::Group(child)
+                        if selected
+                            && ctx
+                                .expanded
+                                .get(&row_activation::parse_owner_gid(
+                                    &crow.row_key,
+                                    typed_groups,
+                                    gid,
+                                ))
+                                .is_some_and(|s| s.contains(&child)));
+                    Chip {
+                        key: opt.key,
+                        name: match opt.key {
+                            OptKey::Preset(pid) => {
+                                preset_names.get(&pid).cloned().unwrap_or_else(|| {
+                                    i18n::t("preset.fallback_name", &[("id", &pid.to_string())])
+                                })
+                            }
+                            OptKey::Group(_) => opt.name.clone(),
+                        },
+                        is_group: matches!(opt.key, OptKey::Group(_)),
+                        selected,
+                        activated: selected && vis.is_some_and(|v| v.locked),
+                        source: selected && ctx.src_options.contains(&opt.key.key_string()),
+                        disabled,
+                        tag_expanded,
+                    }
+                })
+                .collect();
+            let border = i != last;
+            let slot = estimate_table_row_height(&chips, ctx.list_w, border);
+            let mut row = Row::blank(RowKind::TableRow, depth + 1, slot);
+            row.name = crow.label.clone();
+            row.row_key = crow.row_key.clone();
+            row.scope_gid = gid;
+            row.chips = chips;
+            row.table_row_border = border;
+            rows.push(row);
+        }
+        // .preset-group__table-rows { padding-bottom: 8px }
+        rows.push(spacer(depth + 1));
+        rows.push(spacer(depth + 1));
     }
 
     // Returns the original's countAllPresets() value for this children
@@ -168,6 +404,7 @@ fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
     // 1 extra when it is a table group (it counts itself). Counting
     // always recurses (the original counts collapsed subtrees too);
     // rows are only emitted for the visible part of the tree.
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         children: &Value,
         depth: usize,
@@ -175,6 +412,9 @@ fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
         groups: &HashMap<i64, &Value>,
         presets: &HashMap<i64, &Value>,
         collapsed: &HashSet<i64>,
+        typed_groups: &[osc_core::preset_manager::Group],
+        preset_names: &HashMap<i64, String>,
+        ctx: &TableCtx,
         rows: &mut Vec<Row>,
     ) -> usize {
         let mut preset_count = 0;
@@ -195,36 +435,64 @@ fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
                         .map(str::to_string)
                         .unwrap_or_else(|| i18n::t("group.unnamed", &[]));
                     let slot = if visible {
-                        rows.push(Row {
-                            kind: RowKind::Group,
+                        let mut row = Row::blank(
+                            RowKind::Group,
                             depth,
-                            id,
-                            name,
-                            group_kind: g["type"].as_str().unwrap_or("").to_string(),
-                            has_actions: g.get("actions").map(|a| !a.is_null()).unwrap_or(false),
-                            preset_count: 0,
-                            ini_count: 0,
-                            file_count: 0,
-                            shortcut: g["shortcut"].as_str().unwrap_or("").to_string(),
-                        });
+                            if is_table {
+                                32.
+                            } else if collapsed.contains(&id) {
+                                29.
+                            } else {
+                                31.
+                            },
+                        );
+                        row.id = id;
+                        row.name = name;
+                        row.group_kind = g["type"].as_str().unwrap_or("").to_string();
+                        row.has_actions = g.get("actions").map(|a| !a.is_null()).unwrap_or(false);
+                        row.shortcut = g["shortcut"].as_str().unwrap_or("").to_string();
+                        rows.push(row);
                         Some(rows.len() - 1)
                     } else {
                         None
                     };
                     let expanded = !collapsed.contains(&id);
-                    if visible && expanded {
-                        // .preset-group__children { padding-top: 4px }
-                        rows.push(spacer(depth + 1));
-                    }
-                    let n = walk(
-                        &g["children"],
-                        depth + 1,
-                        visible && expanded,
-                        groups,
-                        presets,
-                        collapsed,
-                        rows,
-                    );
+                    let n = if is_table {
+                        // Table groups are never tree-walked; their
+                        // body is the flat table (only when active).
+                        if visible && ctx.active.contains(&id) {
+                            emit_table_body(id, depth, typed_groups, preset_names, ctx, rows);
+                        }
+                        walk(
+                            &g["children"],
+                            depth + 1,
+                            false,
+                            groups,
+                            presets,
+                            collapsed,
+                            typed_groups,
+                            preset_names,
+                            ctx,
+                            rows,
+                        )
+                    } else {
+                        if visible && expanded {
+                            // .preset-group__children { padding-top: 4px }
+                            rows.push(spacer(depth + 1));
+                        }
+                        walk(
+                            &g["children"],
+                            depth + 1,
+                            visible && expanded,
+                            groups,
+                            presets,
+                            collapsed,
+                            typed_groups,
+                            preset_names,
+                            ctx,
+                            rows,
+                        )
+                    };
                     // renderTableGroup shows countAllPresets + 1 (the
                     // group counts itself); plain groups show the plain
                     // descendant count.
@@ -246,18 +514,13 @@ fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
                             .unwrap_or_else(|| {
                                 i18n::t("preset.fallback_name", &[("id", &id.to_string())])
                             });
-                        rows.push(Row {
-                            kind: RowKind::Preset,
-                            depth,
-                            id,
-                            name,
-                            group_kind: String::new(),
-                            has_actions: false,
-                            preset_count: 0,
-                            ini_count: p["skinIniCount"].as_u64().unwrap_or(0) as usize,
-                            file_count: p["fileCopyCount"].as_u64().unwrap_or(0) as usize,
-                            shortcut: p["meta"]["shortcut"].as_str().unwrap_or("").to_string(),
-                        });
+                        let mut row = Row::blank(RowKind::Preset, depth, 32.);
+                        row.id = id;
+                        row.name = name;
+                        row.ini_count = p["skinIniCount"].as_u64().unwrap_or(0) as usize;
+                        row.file_count = p["fileCopyCount"].as_u64().unwrap_or(0) as usize;
+                        row.shortcut = p["meta"]["shortcut"].as_str().unwrap_or("").to_string();
+                        rows.push(row);
                     }
                     preset_count += 1;
                 }
@@ -275,31 +538,12 @@ fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
         &groups,
         &presets,
         collapsed,
+        &typed_groups,
+        &preset_names,
+        ctx,
         &mut rows,
     );
     rows
-}
-
-/// Slot height of a display row. The preset list is virtualised
-/// (`v_virtual_list`, round 4), so every row's height must be known
-/// without measuring; these are exactly the heights the
-/// pre-virtualisation flex column produced: spacer bands are the
-/// original 4px container spacing, group headers are 29px plus the
-/// 2px underline when expanded, preset and table-group rows are a
-/// 30px row inside 1px of vertical padding.
-fn row_height(row: &Row, collapsed: &HashSet<i64>) -> f32 {
-    match row.kind {
-        RowKind::Spacer => 4.,
-        RowKind::Group if row.group_kind == "table" => 32.,
-        RowKind::Group => {
-            if collapsed.contains(&row.id) {
-                29.
-            } else {
-                31.
-            }
-        }
-        RowKind::Preset => 32.,
-    }
 }
 
 // ── Original palette (src/renderer/css/variables.css) ──────────────────
@@ -358,6 +602,27 @@ fn accent(hue: f32) -> gpui::Hsla {
 fn accent_bg(hue: f32) -> gpui::Hsla {
     hsla(hue, 60., 65., 0.10)
 }
+/// `--accent-bg-strong` (selected table chip background).
+fn accent_bg_strong(hue: f32) -> gpui::Hsla {
+    hsla(hue, 60., 65., 0.20)
+}
+/// `--accent-dim` (activation-forced chip background).
+fn accent_dim(hue: f32) -> gpui::Hsla {
+    hsl(hue, 80., 75.)
+}
+/// `--source` (activation source chip background, accent hue − 20°).
+fn source_bg(hue: f32) -> gpui::Hsla {
+    hsl(hue - 20., 80., 75.)
+}
+/// `--on-accent` (text on accent-dim / source chips).
+fn on_accent() -> gpui::Hsla {
+    hsl(0., 0., 10.)
+}
+/// `--overlay-soft`: white at 5% (group-tag chip background, chip
+/// hover).
+fn overlay_soft() -> gpui::Hsla {
+    gpui::hsla(0., 0., 1., 0.05)
+}
 fn danger() -> gpui::Hsla {
     hsl(0., 80., 65.)
 }
@@ -396,6 +661,28 @@ struct UseModeView {
     rows: Vec<Row>,
     collapsed: HashSet<i64>,
     selected_presets: HashSet<i64>,
+    /// Decoded persisted table state (scan_skin's three table maps).
+    table_expanded: ExpandedMap,
+    table_sel: SelBuckets,
+    table_activations: Activations,
+    /// Session-only set of active table groups (the original's
+    /// `activeTableGroups` — reset on every skin load, never
+    /// persisted). Active ⇔ the table body is shown.
+    active_tables: HashSet<i64>,
+    /// Activation display state merged across scopes, refreshed by
+    /// `refresh_activation_view` after every table-state change.
+    row_vis: HashMap<String, RowVis>,
+    src_options: HashSet<String>,
+    /// RowKeys currently locked by activation (clicks blocked).
+    locked_rows: HashSet<String>,
+    /// Total apply units (loose presets + active table units),
+    /// recomputed by `refresh_apply_units` on selection changes;
+    /// drives the Apply button's label and enabled state.
+    apply_units: usize,
+    /// Current width of the preset-list content area, tracked in
+    /// render() from the viewport size; table-row slot heights are
+    /// estimated against it.
+    preset_list_w: f32,
     status: String,
     status_is_error: bool,
     /// Per-skin accent hue (scan_skin `accentHue`, else the CSS
@@ -456,6 +743,17 @@ impl UseModeView {
             rows: Vec::new(),
             collapsed: HashSet::new(),
             selected_presets: HashSet::new(),
+            table_expanded: ExpandedMap::new(),
+            table_sel: SelBuckets::new(),
+            table_activations: Activations::new(),
+            active_tables: HashSet::new(),
+            row_vis: HashMap::new(),
+            src_options: HashSet::new(),
+            locked_rows: HashSet::new(),
+            apply_units: 0,
+            // 1280px window: (1280-280-32) main/body, 40% panel,
+            // 4px divider, 12px list right padding → ≈565px.
+            preset_list_w: 565.,
             status: String::new(),
             status_is_error: false,
             accent_hue: DEFAULT_ACCENT_HUE,
@@ -554,27 +852,36 @@ impl UseModeView {
             .unwrap_or(DEFAULT_ACCENT_HUE);
         self.custom_text1 = data["customText1"].as_str().unwrap_or("").to_string();
         self.custom_text2 = data["customText2"].as_str().unwrap_or("").to_string();
-        // Seed collapsed state from the stored group flags. Table
-        // groups always start collapsed: in the original their
-        // expansion follows the activation state (not the collapsed
-        // flag), which this milestone does not track yet.
+        // Seed collapsed state from the stored group flags (plain
+        // groups only — a table group's expansion is its ACTIVE
+        // state, and the original ignores its collapsed flag in use
+        // mode).
         self.collapsed = data["groups"]
             .as_array()
             .map(|arr| {
                 arr.iter()
                     .filter(|g| {
                         g["collapsed"].as_bool() == Some(true)
-                            || g["type"].as_str() == Some("table")
+                            && g["type"].as_str() != Some("table")
                     })
                     .filter_map(|g| g["id"].as_i64())
                     .collect()
             })
             .unwrap_or_default();
+        // Decode the persisted table state; active tables are
+        // session-only and start empty (app.js resets
+        // activeTableGroups on skin load).
+        self.table_expanded = row_activation::expanded_from_value(&data["tableExpandedChildren"]);
+        self.table_sel = row_activation::sel_buckets_from_value(&data["tableRowSelection"]);
+        self.table_activations = row_activation::activations_from_value(&data["tableActivations"]);
+        self.active_tables.clear();
         self.skin_data = Some(data);
+        self.refresh_activation_view();
         self.rebuild_rows();
         self.skin_path = Some(skin_path);
         self.selected_skin = Some(name.to_string());
         self.selected_presets.clear();
+        self.refresh_apply_units();
         self.set_status(String::new(), false);
         // Mirror the Tauri app: selecting a skin records it as last skin.
         if self.cfg.last_skin.as_deref() != Some(name) {
@@ -587,15 +894,259 @@ impl UseModeView {
     /// sizes — from the current scan data and collapsed set.
     fn rebuild_rows(&mut self) {
         let rows = match &self.skin_data {
-            Some(data) => build_rows(data, &self.collapsed),
+            Some(data) => {
+                let ctx = TableCtx {
+                    expanded: &self.table_expanded,
+                    sel: &self.table_sel,
+                    active: &self.active_tables,
+                    vis: &self.row_vis,
+                    src_options: &self.src_options,
+                    list_w: self.preset_list_w,
+                };
+                build_rows(data, &self.collapsed, &ctx)
+            }
             None => Vec::new(),
         };
-        self.row_sizes = Rc::new(
-            rows.iter()
-                .map(|r| size(px(0.), px(row_height(r, &self.collapsed))))
-                .collect(),
-        );
+        self.row_sizes = Rc::new(rows.iter().map(|r| size(px(0.), px(r.slot))).collect());
         self.rows = rows;
+    }
+
+    // ── Table groups / row activation ────────────────────────────────
+
+    /// Recompute the activation display maps for every table group,
+    /// mirroring the render-refresh in preset-selector.js (it runs
+    /// `computeActivationTargets` per table group on a throwaway sel
+    /// copy; ours is pure to begin with). Merged by rowKey, which is
+    /// globally unique.
+    fn refresh_activation_view(&mut self) {
+        self.row_vis.clear();
+        self.src_options.clear();
+        self.locked_rows.clear();
+        let Some(data) = &self.skin_data else { return };
+        let groups = core_groups(data);
+        for g in groups.iter().filter(|g| g.kind == "table") {
+            let sel = self.table_sel.get(&g.id).cloned().unwrap_or_default();
+            let act = row_activation::compute_activation_targets(
+                g.id,
+                &groups,
+                &self.table_expanded,
+                &sel,
+                &self.table_activations,
+            );
+            for rk in act.locked_value.into_keys() {
+                self.locked_rows.insert(rk.clone());
+                self.row_vis.entry(rk).or_default().locked = true;
+            }
+            for (rk, set) in act.disabled_options {
+                self.row_vis.entry(rk).or_default().disabled.extend(set);
+            }
+            for (rk, set) in act.disabled_singles {
+                self.row_vis.entry(rk).or_default().singles.extend(set);
+            }
+            self.src_options.extend(act.fired_src_options);
+        }
+    }
+
+    /// Recompute the Apply button's unit count: loose selected
+    /// presets (excluding those an active table group will apply)
+    /// plus each active table's own units (itself + reached groups +
+    /// chosen presets), per app.js `updateToolbarButtons`.
+    fn refresh_apply_units(&mut self) {
+        let mut total = 0usize;
+        let mut covered: HashSet<i64> = HashSet::new();
+        if let Some(data) = &self.skin_data {
+            let groups = core_groups(data);
+            for gid in &self.active_tables {
+                let sel = self.table_sel.get(gid).cloned().unwrap_or_default();
+                let u =
+                    row_activation::collect_apply_units(*gid, &groups, &self.table_expanded, &sel);
+                total += u.preset_ids.len() + u.group_ids.len();
+                covered.extend(u.preset_ids);
+            }
+        }
+        total += self
+            .selected_presets
+            .iter()
+            .filter(|id| !covered.contains(id))
+            .count();
+        self.apply_units = total;
+    }
+
+    /// Persist the table state (the original debounces this 500ms
+    /// behind every change via `saveTableState`; the shell writes
+    /// immediately — same end state, one less timer).
+    fn persist_table_state(&self) {
+        if let Some(skin_path) = &self.skin_path {
+            let _ = osc_core::preset_manager::set_table_state(
+                skin_path,
+                &row_activation::expanded_to_value(&self.table_expanded),
+                &row_activation::sel_buckets_to_value(&self.table_sel),
+                &row_activation::activations_to_value(&self.table_activations),
+            );
+        }
+    }
+
+    /// Activate a table group (header handler's `activate()`): make
+    /// sure its expanded set exists, seed defaults, then run the
+    /// activation fixed point so the persisted selections match what
+    /// the rows display. NOTE: the JS activate path does not run the
+    /// fixed point (a pre-existing display/apply skew in the
+    /// original, only healed by the next option click or an editor
+    /// resync); running it here keeps "what is shown active is what
+    /// gets applied" true from the first click.
+    fn activate_table(&mut self, gid: i64) {
+        self.active_tables.insert(gid);
+        self.table_expanded.entry(gid).or_default();
+        let Some(data) = &self.skin_data else { return };
+        let groups = core_groups(data);
+        let mut sel = self.table_sel.get(&gid).cloned().unwrap_or_default();
+        row_activation::seed_table_defaults(gid, &groups, &mut self.table_expanded, &mut sel);
+        let prev_locked = self.locked_rows.clone();
+        row_activation::run_activation_fixed_point(
+            gid,
+            &groups,
+            &mut self.table_expanded,
+            &mut sel,
+            &self.table_activations,
+            &prev_locked,
+        );
+        self.table_sel.insert(gid, sel);
+    }
+
+    /// Deactivate a table group (header handler's `deactivate()`):
+    /// drop it from the active set and clear the expanded state of
+    /// the group and its nested table groups (direct children,
+    /// recursing into table ones — as the JS does). Selections are
+    /// preserved.
+    fn deactivate_table(&mut self, gid: i64) {
+        self.active_tables.remove(&gid);
+        let Some(data) = &self.skin_data else { return };
+        let groups = core_groups(data);
+        fn clear_exp(
+            gid: i64,
+            groups: &[osc_core::preset_manager::Group],
+            expanded: &mut ExpandedMap,
+        ) {
+            expanded.remove(&gid);
+            let Some(g) = groups.iter().find(|g| g.id == gid) else {
+                return;
+            };
+            for c in &g.children {
+                if c.kind == "group" {
+                    if let Some(sub) = groups.iter().find(|g| g.id == c.id) {
+                        if sub.kind == "table" {
+                            clear_exp(sub.id, groups, expanded);
+                        }
+                    }
+                }
+            }
+        }
+        clear_exp(gid, &groups, &mut self.table_expanded);
+    }
+
+    /// Table group header click (preset-selector.js header handler):
+    /// Ctrl toggles just this group; a plain click makes it the sole
+    /// active thing (clearing loose presets and other tables), or
+    /// deactivates it when it already is the sole active thing.
+    fn toggle_table(&mut self, gid: i64, ctrl: bool, cx: &mut Context<Self>) {
+        let was_active = self.active_tables.contains(&gid);
+        if ctrl {
+            if was_active {
+                self.deactivate_table(gid);
+            } else {
+                self.activate_table(gid);
+            }
+        } else {
+            let sole =
+                was_active && self.active_tables.len() == 1 && self.selected_presets.is_empty();
+            if sole {
+                self.deactivate_table(gid);
+            } else {
+                self.selected_presets.clear();
+                self.active_tables.clear();
+                self.activate_table(gid);
+            }
+        }
+        self.refresh_activation_view();
+        self.refresh_apply_units();
+        self.rebuild_rows();
+        self.persist_table_state();
+        cx.notify();
+    }
+
+    /// Option chip click (preset-selector.js table-option handler):
+    /// locked rows and disabled options ignore clicks. A preset pick
+    /// collapses the row's group expansions (mutex); a group pick
+    /// selects and expands it (mutex against the row's other groups).
+    /// The activation fixed point then re-runs for the scope.
+    fn click_chip(
+        &mut self,
+        scope_gid: i64,
+        row_key: String,
+        key: OptKey,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if disabled || self.locked_rows.contains(&row_key) {
+            return;
+        }
+        let Some(data) = &self.skin_data else { return };
+        let groups = core_groups(data);
+        let Some(scope) = groups.iter().find(|g| g.id == scope_gid) else {
+            return;
+        };
+        let owner = row_activation::parse_owner_gid(&row_key, &groups, scope_gid);
+        let row = row_activation::collect_table_rows(scope, &groups, &self.table_expanded)
+            .into_iter()
+            .find(|r| r.row_key == row_key);
+        let mut sel = self.table_sel.get(&scope_gid).cloned().unwrap_or_default();
+        match key {
+            OptKey::Preset(_) => {
+                if let Some(row) = &row {
+                    for o in &row.options {
+                        if let OptKey::Group(gid) = o.key {
+                            if let Some(set) = self.table_expanded.get_mut(&owner) {
+                                set.remove(&gid);
+                            }
+                        }
+                    }
+                }
+                sel.insert(row_key.clone(), key);
+            }
+            OptKey::Group(child) => {
+                if sel.get(&row_key) == Some(&key) {
+                    return; // already selected (the JS returns early)
+                }
+                if let Some(row) = &row {
+                    for o in &row.options {
+                        if let OptKey::Group(gid) = o.key {
+                            if gid != child {
+                                if let Some(set) = self.table_expanded.get_mut(&owner) {
+                                    set.remove(&gid);
+                                }
+                            }
+                        }
+                    }
+                }
+                sel.insert(row_key.clone(), key);
+                self.table_expanded.entry(owner).or_default().insert(child);
+            }
+        }
+        let prev_locked = self.locked_rows.clone();
+        row_activation::run_activation_fixed_point(
+            scope_gid,
+            &groups,
+            &mut self.table_expanded,
+            &mut sel,
+            &self.table_activations,
+            &prev_locked,
+        );
+        self.table_sel.insert(scope_gid, sel);
+        self.refresh_activation_view();
+        self.refresh_apply_units();
+        self.rebuild_rows();
+        self.persist_table_state();
+        cx.notify();
     }
 
     fn rescan(&mut self, cx: &mut Context<Self>) {
@@ -645,6 +1196,14 @@ impl UseModeView {
         self.selected_skin = None;
         self.skin_path = None;
         self.skin_data = None;
+        self.table_expanded.clear();
+        self.table_sel.clear();
+        self.table_activations.clear();
+        self.active_tables.clear();
+        self.row_vis.clear();
+        self.src_options.clear();
+        self.locked_rows.clear();
+        self.apply_units = 0;
         self.rebuild_rows();
         self.selected_presets.clear();
         self.custom_text1.clear();
@@ -746,8 +1305,14 @@ impl UseModeView {
             if search_focused {
                 return;
             }
-            if !self.selected_presets.is_empty() {
+            if !self.selected_presets.is_empty() || !self.active_tables.is_empty() {
+                // Layer 1 clears the whole selection: loose presets
+                // and active table groups alike (app.js Escape).
                 self.selected_presets.clear();
+                self.active_tables.clear();
+                self.refresh_activation_view();
+                self.refresh_apply_units();
+                self.rebuild_rows();
                 cx.notify();
             } else if self.selected_skin.is_some() {
                 self.deselect_skin(cx);
@@ -776,10 +1341,28 @@ impl UseModeView {
         }
     }
 
-    fn toggle_preset(&mut self, id: i64, cx: &mut Context<Self>) {
-        if !self.selected_presets.insert(id) {
-            self.selected_presets.remove(&id);
+    /// Preset row click (preset-selector.js item handler): Ctrl
+    /// toggles within the selection; a plain click is a global
+    /// single-select — it clears other presets AND active table
+    /// groups — or deselects when this preset is the sole selection.
+    fn toggle_preset(&mut self, id: i64, ctrl: bool, cx: &mut Context<Self>) {
+        if ctrl {
+            if !self.selected_presets.insert(id) {
+                self.selected_presets.remove(&id);
+            }
+        } else {
+            let sole = self.selected_presets.len() == 1
+                && self.selected_presets.contains(&id)
+                && self.active_tables.is_empty();
+            self.selected_presets.clear();
+            self.active_tables.clear();
+            if !sole {
+                self.selected_presets.insert(id);
+            }
         }
+        self.refresh_activation_view();
+        self.refresh_apply_units();
+        self.rebuild_rows();
         cx.notify();
     }
 
@@ -791,13 +1374,17 @@ impl UseModeView {
         cx.notify();
     }
 
-    /// Summarise an applier result Value into a status line.
-    fn summarise(&mut self, result: &Value, multi: bool) {
-        let ini = result["skinIniChanges"].as_u64().unwrap_or(0).to_string();
-        let copy = result["filesCopied"].as_u64().unwrap_or(0).to_string();
-        let del = result["filesDeleted"].as_u64().unwrap_or(0).to_string();
-        let tint = result["filesTinted"].as_u64().unwrap_or(0).to_string();
-        let warnings = result["warnings"].as_array().map(|a| a.len()).unwrap_or(0);
+    /// Aggregate several applier results into one status line.
+    fn summarise_many(&mut self, results: &[Value], multi: bool) {
+        let sum = |key: &str| -> u64 { results.iter().map(|r| r[key].as_u64().unwrap_or(0)).sum() };
+        let ini = sum("skinIniChanges").to_string();
+        let copy = sum("filesCopied").to_string();
+        let del = sum("filesDeleted").to_string();
+        let tint = sum("filesTinted").to_string();
+        let warnings: usize = results
+            .iter()
+            .map(|r| r["warnings"].as_array().map(|a| a.len()).unwrap_or(0))
+            .sum();
         let mut msg = if multi {
             ui_text::text_with(
                 "apply.appliedMulti",
@@ -824,48 +1411,74 @@ impl UseModeView {
         self.set_status(msg, false);
     }
 
+    /// Toolbar Apply (app.js `actionApply`, use mode): loose selected
+    /// presets — excluding the ones active table groups cover — plus
+    /// every active table group. The backend `apply_group` expands a
+    /// group from the PERSISTED table state, so persist first. (The
+    /// original routes this through its apply-confirmation dialog;
+    /// that dialog is still a later milestone for the shell, as
+    /// before.)
     fn apply_selected(&mut self, cx: &mut Context<Self>) {
         let Some(skin_path) = self.skin_path.clone() else {
             return;
         };
-        if self.selected_presets.is_empty() {
+        if self.apply_units == 0 {
             self.set_status(ui_text::text("toast.selectPresetFirst"), true);
             cx.notify();
             return;
         }
-        let mut ids: Vec<i64> = self.selected_presets.iter().copied().collect();
-        ids.sort_unstable();
-        if ids.len() == 1 {
-            match preset_applier::apply_preset(&skin_path, ids[0]) {
-                Ok(result) => self.summarise(&result, false),
-                Err(e) => self.set_status(
-                    ui_text::text_with("apply.applyFailed", &[("msg", &e)]),
-                    true,
-                ),
+        self.persist_table_state();
+        // Covered presets: chosen inside active table groups (they
+        // are applied by apply_group; re-applying them loose would
+        // double-apply).
+        let mut covered: HashSet<i64> = HashSet::new();
+        if let Some(data) = &self.skin_data {
+            let groups = core_groups(data);
+            for gid in &self.active_tables {
+                let sel = self.table_sel.get(gid).cloned().unwrap_or_default();
+                covered.extend(
+                    row_activation::collect_apply_units(*gid, &groups, &self.table_expanded, &sel)
+                        .preset_ids,
+                );
             }
-        } else {
-            let result = preset_applier::apply_multiple_presets(&skin_path, &ids);
-            self.summarise(&result, true);
         }
-        cx.notify();
-    }
-
-    /// Kept for the table-group milestone; the original use mode has no
-    /// per-group apply button (applying goes through the toolbar).
-    #[allow(dead_code)]
-    fn apply_group(&mut self, group_id: i64, cx: &mut Context<Self>) {
-        let Some(skin_path) = self.skin_path.clone() else {
-            return;
-        };
-        // Whole-group apply: the group's own actions plus all descendant
-        // presets (own_actions_only = false), matching the Tauri use-mode
-        // group apply.
-        match preset_applier::apply_group(&skin_path, group_id, None, false) {
-            Ok(result) => self.summarise(&result, true),
-            Err(e) => self.set_status(
+        let mut loose: Vec<i64> = self
+            .selected_presets
+            .iter()
+            .copied()
+            .filter(|id| !covered.contains(id))
+            .collect();
+        loose.sort_unstable();
+        let mut groups_sorted: Vec<i64> = self.active_tables.iter().copied().collect();
+        groups_sorted.sort_unstable();
+        let multi = loose.len() + groups_sorted.len() > 1;
+        let mut results: Vec<Value> = Vec::new();
+        let mut first_err: Option<String> = None;
+        if loose.len() == 1 {
+            match preset_applier::apply_preset(&skin_path, loose[0]) {
+                Ok(r) => results.push(r),
+                Err(e) => first_err = Some(e),
+            }
+        } else if !loose.is_empty() {
+            results.push(preset_applier::apply_multiple_presets(&skin_path, &loose));
+        }
+        for gid in &groups_sorted {
+            match preset_applier::apply_group(&skin_path, *gid, None, false) {
+                Ok(r) => results.push(r),
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if let Some(e) = first_err {
+            self.set_status(
                 ui_text::text_with("apply.applyFailed", &[("msg", &e)]),
                 true,
-            ),
+            );
+        } else {
+            self.summarise_many(&results, multi);
         }
         cx.notify();
     }
@@ -968,7 +1581,7 @@ impl UseModeView {
             }
             RowKind::Group if row.group_kind == "table" => {
                 let gid = row.id;
-                let expanded = !self.collapsed.contains(&gid);
+                let active = self.active_tables.contains(&gid);
                 return (div().flex_none().w_full().bg(shade).py(px(1.)).child(
                     div()
                         .id(("table-row", ix))
@@ -980,12 +1593,13 @@ impl UseModeView {
                         .px(px(8.))
                         .rounded(px(4.))
                         .cursor_pointer()
-                        .when(expanded, |el| el.bg(accent_bg(hue)))
-                        .when(!expanded, |el| el.hover(|s| s.bg(bg_hover())))
-                        .on_click(
-                            cx.listener(move |this, _ev, _window, cx| this.toggle_group(gid, cx)),
-                        )
-                        .child(radio(expanded, hue))
+                        .when(active, |el| el.bg(accent_bg(hue)))
+                        .when(!active, |el| el.hover(|s| s.bg(bg_hover())))
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, _window, cx| {
+                            let m = ev.modifiers();
+                            this.toggle_table(gid, m.control || m.platform, cx)
+                        }))
+                        .child(radio(active, hue))
                         .child(
                             div()
                                 .flex_1()
@@ -1066,6 +1680,88 @@ impl UseModeView {
                 }
                 return block.into_any_element();
             }
+            RowKind::TableRow => {
+                let scope_gid = row.scope_gid;
+                let mut chips_row = div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(12.))
+                    .gap_y(px(4.))
+                    .flex_1()
+                    .min_w_0();
+                for (ci, chip) in row.chips.iter().enumerate() {
+                    let key = chip.key;
+                    let disabled = chip.disabled;
+                    let row_key = row.row_key.clone();
+                    // Class priority follows the CSS source order:
+                    // base/tag → selected → activated → source
+                    // (later rules win), disabled dims everything.
+                    let mut el = div()
+                        .id(("chip", (ix as u64) * 4096 + ci as u64))
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(3.))
+                        .text_size(px(12.))
+                        .text_color(text_primary())
+                        .cursor_pointer();
+                    if chip.is_group {
+                        el = el.bg(overlay_soft());
+                    }
+                    if chip.selected || chip.tag_expanded {
+                        el = el.bg(accent_bg_strong(hue)).text_color(accent(hue));
+                    }
+                    if chip.activated {
+                        el = el
+                            .bg(accent_dim(hue))
+                            .text_color(on_accent())
+                            .font_weight(FontWeight::SEMIBOLD);
+                    }
+                    if chip.source {
+                        el = el
+                            .bg(source_bg(hue))
+                            .text_color(on_accent())
+                            .font_weight(FontWeight::SEMIBOLD);
+                    }
+                    if chip.disabled {
+                        el = el.opacity(0.4);
+                    } else if !chip.selected {
+                        el = el.hover(|s| s.bg(overlay_soft()));
+                    }
+                    el = el.on_click(cx.listener(move |this, _ev, _window, cx| {
+                        this.click_chip(scope_gid, row_key.clone(), key, disabled, cx)
+                    }));
+                    chips_row = chips_row.child(el.child(chip.name.clone()));
+                }
+                let mut body = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .w_full()
+                    .pl(px(32.))
+                    .py(px(4.))
+                    .child(
+                        div()
+                            .w(px(60.))
+                            .flex_none()
+                            .truncate()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_secondary())
+                            .child(row.name.clone()),
+                    )
+                    .child(chips_row);
+                if row.table_row_border {
+                    body = body.border_b_1().border_color(border_color());
+                }
+                return div()
+                    .flex_none()
+                    .w_full()
+                    .bg(shade)
+                    .child(body)
+                    .into_any_element();
+            }
             RowKind::Preset => {
                 let pid = row.id;
                 let is_selected = self.selected_presets.contains(&pid);
@@ -1082,9 +1778,10 @@ impl UseModeView {
                         .cursor_pointer()
                         .when(is_selected, |el| el.bg(accent_bg(hue)))
                         .when(!is_selected, |el| el.hover(|s| s.bg(bg_hover())))
-                        .on_click(
-                            cx.listener(move |this, _ev, _window, cx| this.toggle_preset(pid, cx)),
-                        )
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, _window, cx| {
+                            let m = ev.modifiers();
+                            this.toggle_preset(pid, m.control || m.platform, cx)
+                        }))
                         .child(radio(is_selected, hue))
                         .child(
                             div()
@@ -1214,8 +1911,16 @@ fn count_label(count: usize) -> gpui::Div {
 
 impl gpui::Render for UseModeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Track the preset-list width so table-row slot heights can
+        // be re-estimated when the window (or the split) changes.
+        let vw = f32::from(window.viewport_size().width);
+        let list_w = (vw - 280. - 32.) * 0.60 - 4. - 12.;
+        if (list_w - self.preset_list_w).abs() > 2. {
+            self.preset_list_w = list_w;
+            self.rebuild_rows();
+        }
         let hue = self.accent_hue;
-        let selected_count = self.selected_presets.len();
+        let selected_count = self.apply_units;
         let apply_label = if selected_count > 1 {
             ui_text::text_with(
                 "toolbar.applyCount",
