@@ -223,3 +223,89 @@ error: could not compile `xattr` (lib) due to 1 previous error
 - `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc`（假 MSVC 垫片，方法同 §4，另需把垫片目录加入 PATH 并设 `AR_x86_64_pc_windows_msvc` 指到垫片 lib.exe）：**零错误、零警告**（一度出现的 Row 未读字段警告已通过给 `has_actions` / `ini_count` / `file_count` 加 `#[allow(dead_code)]` 并注明用途清除——这三个字段是为应用对话框与表格组里程碑保留的行模型数据，原版行上本就不显示）。
 - 功能行为未动：皮肤列表、预选、重扫、分组折叠、预设多选、三条应用路径的调用代码（apply_selected / apply_group / summarise）与 i18n 反馈均保持，仅 UI 入口位置按原版调整（应用统一到工具栏；分组应用按钮移除，函数保留）。
 - 未做链接与真机运行验证：仍需用户在 Windows 上跑 Run-GPUI.bat 验收本轮布局。
+
+---
+
+## 布局修复（第 2 轮）
+
+真机第二跑反馈：「界面差很多」。本轮拿到了原版同皮肤（TeR）截图做对照，并逐条回 CSS/JS 查根因。凡任务描述与原版源码冲突处，**数值以 CSS 为准、结构以 preset-selector.js 的 render 输出与原版截图为准**，冲突点在下文逐条标注。
+
+### 逐条记录（原版依据 → 旧写法问题 → 新写法）
+
+**1. 皮肤名「居中 + 偏粗」**
+- 依据：`components.css .skin-item`（padding 8px 10px、gap 10px、13px、color text-secondary）、`.skin-item__name`（**font-weight: 600**、flex 1、省略三件套）、`.skin-item__icon`（无独立规则，吃 `.icon` 的 1.15em 与 currentColor）。skin-list.js 第 61–64 行：行结构 = 文件夹图标 + 名字 + 徽章。
+- 旧写法问题：字重 600 其实与 CSS 一致（任务描述的「常规字重」与 CSS 冲突，以 CSS 为准保留 600）。「居中感」经对 GPUI 截图逐行量测证伪：多行文字首个亮像素 x≈18（150% 缩放下 ≈ 逻辑 12px = 左 padding 10px + 边框），本就是左对齐；观感来自 (a) 缺文件夹图标，左侧没有视觉锚点；(b) 皮肤名多以 `-`、《 等细笔画装饰字开头，主体字形起点天然靠右。
+- 新写法：行首补原版文件夹图标（16px，颜色随行状态：未选 text-secondary、选中 accent），对齐代码不动；行高按 CSS 重算为 36px（8 + 13×1.5 + 8 ≈ 35.5）。
+
+**2. 预设行变黑色圆角块**
+- 依据：`components.css .preset-group__item`（padding 6px 8px、**margin 1px 0（仅垂直）**、gap 8px、圆角 4px、**background 透明**，hover 才 bg-hover，选中 `--editing` 才 accent-bg）；压暗在 `.preset-group__children` 容器上（黑 veil (depth+1)×17% 叠加），不是每行一块底色。
+- 旧写法问题：第 1 轮把 depth_shade 当每行底色，又加了列表 gap 2px 与行左右 margin（ml 缩进、mr 2），行与行之间露出 bg-primary，于是每行成了一块悬空的深色块；且 24px/级缩进是自创的——量测原版截图证实普通分组树**没有横向缩进**（STD 展开符与子分组 Cursor 标记的 x 起点仅差 ≈3px），层级只靠压暗表达。
+- 新写法：行全宽无左右 margin、无列表 gap；每行外层 = 全宽 div（底色 = 该行所在区域的等效压暗实色、上下各 1px padding 还原 margin 1px 0 的节奏），内层 = 高 30px（6+12×1.5+6）、padding 0 8px、圆角 4px 的透明行，hover/选中才上 bg-hover/accent-bg。缩进全部删除。
+
+**3. 分组下划线过艳**
+- 依据：preset-selector.js 第 1380 行：`linear-gradient(90deg, hsl(H+depth*25, 60%, 65%), hsl(H+20+depth*25, 60%, 45%))`，H = 当前皮肤 accentHue；`.preset-group__header-underline` 高 2px。
+- 旧写法问题：第 1 轮用渐变**起点**的亮色（65% 明度）做全宽实色，等于把整条线按最亮端铺满。
+- 新写法：实色取渐变中点 `hsl(H+depth*25+10, 60%, 55%)`（色相为两端中点、明度为两端均值），仍是 2px。
+- 出现范围的更正：任务描述称「只有顶层分组画线」。查 renderGroupTree：下划线对**任意深度展开的普通分组**都渲染（第 1380 行 `!isCollapsed` 即画，与深度无关）；原版截图里只有 STD 一条，是因为其余顶层分组当时都折叠。本轮按 JS 行为实现（展开的普通分组都画、折叠不画、表格组不画），与截图表现一致。若用户希望只限顶层，再按此条改。
+
+**4. 整体背景过黑**
+- 依据：`variables.css`：--bg-primary hsl(0,0%,10%)、--bg-secondary hsl(240,5%,15%)、--bg-tertiary hsl(240,8%,20%)；压暗公式同第 2 条（基于 bg-primary 的 10% 明度叠 veil）。
+- 旧写法问题：调色板数值本身没错；过黑来自第 2 条的几何错误——每行底色被画成独立块后，深层行（depth 3 的等效明度 ≈2.7%）以大面积纯色块出现，且块间缝隙露出 10% 底色，对比之下更显黑。原版同一深度同样暗，但那是连续容器的渐进压暗、且行本身透明，视觉上是「一片渐暗的区域」而非「一堆黑块」。
+- 新写法：随第 2 条改为连续区域后解决；depth_shade 公式不变（L = 10% × Π(1−(d+1)×17%)，它就是原版 veil 叠加的等效实色）。
+
+**5. 「预设选择」标题区**
+- 依据：preset-selector.js 第 238–241 行：h3（`selector.heading`）+ 其下 12px text-muted 的 hint；`components.css .preset-selector__header h3`（16px、margin 0 0 4px）、base.css h3（600）；`.preset-selector` padding 24px 16px、头部 margin-bottom 16px、align-items flex-end。
+- 旧写法问题：数值第 1 轮已对齐（16px/600），但头部处在内容列里、与列表的间距靠列表内边距凑，和原版「头部 flex-end 对齐 + 元信息卡同排」结构不同。
+- 新写法：结构按原版重排（见第 9、11 条），数值保持 16px/600 + 4px 行距 + 头部下 16px。
+
+**6. 工具栏构成**
+- 依据：index.html 第 101–117 行 + `layout.css .toolbar/.toolbar__left/.toolbar__path/.toolbar__icon-btn`：左侧依次是语言、音量、快捷键、颜色变量、刷新五个幽灵图标按钮（padding 5px、图标 16px、组内 gap 4px），然后是路径；右侧是「▶ 应用」（btn--secondary --sm）+ 模式切换按钮。`.toolbar__path` 是 **纯文本 span**（12px、text-muted、max-width 400px、左分隔线），不是输入框。
+- 旧写法问题：第 1 轮只对齐了「48px 全局顶栏」，内容构成不对：刷新做成了右侧文字按钮、路径占位在未设置时显示空串、没有模式切换按钮、左侧图标组缺失。
+- 新写法：按 index.html 顺序全量重排；图标用原版 sprite 的原始 SVG（见第 8 条）；语言/音量/快捷键/颜色变量四个按钮与模式切换按钮本期为占位（形态一致、无动作，模式切换在原版截图中是「✎ 编辑模式」图标+文字形态，按截图取 `mode.edit` 文案）；刷新接 rescan；未设置路径时显示 `app.pathUnset` 文案。状态文本仍保留在工具栏中段（toast 的替代，见无法等价项）。
+
+**7. 侧栏头部、搜索框、徽章文案**
+- 依据：index.html 第 125–133 行（头部 = 文件夹图标 + 「皮肤列表」，右 `#skin-count`；其下 `.search-input`）；layout.css `.sidebar__header`（10px 14px、11px、600、大写、text-muted、space-between）；components.css `.search-input`（margin 8px；input：padding 6px 10px、bg-primary、1px border、圆角 4px、12px、placeholder text-muted）；skin-list.js 第 64 行徽章文案 = i18n `skinlist.presetCount`（「{count} 预设」）。
+- 旧写法问题：第 1 轮头部只有左标签（计数被拼进标签文本里）、漏了搜索框、徽章位置对但头部结构不对。
+- 新写法：头部改 space-between（左图标+标签、右 `(101)` 形式计数）；补搜索框并接上真实过滤（gpui-component InputState + Change 订阅，按名字不区分大小写子串过滤，与原版 skin-search 行为一致）；徽章文案本来就走 `skinlist.presetCount`，保持。
+
+**8. 图标管线（新增）**
+- 依据/做法：把 index.html sprite 中 10 个 symbol（lang、volume-3、keyboard、palette、refresh、play、edit、folder、caret-down、caret-right）按原始路径数据提取为 `apps/osc-gpui/assets/icons/*.svg`，用 FlyingPan 的 CompositeAssets 模式（rust-embed 内嵌 + 回退 gpui-component 资源）加载，`svg().path(...).text_color(...)` 渲染——与 FlyingPan `ui/icons.rs` 的 `app_icon` 同款。caret-right 的原版图元本身就是一根粗横线（sprite 里 points 为水平线），与原版截图中折叠分组的「小横条」标记完全吻合；展开用 caret-down 的 chevron。
+
+**9. 主区域左右分栏 + 提示区**
+- 依据：`components.css .preset-selector__body`（flex、gap 0）、`__list`（flex 1、padding 8px 12px 8px 0）、`__divider`（宽 4px、bg border、圆角 2px、margin 8px 0、可拖拽）、`preset-preview-panel`（flex 0 0 40%、padding 20px）、`__empty`（13px、text-muted、居中、margin auto）；文案 = preset-selector.js 第 49 行的五个 i18n 键（hoverHint / hoverHint2 / 空行 / clickSelect / rightClickShortcut / ctrlMulti），GPUI 词典中均已存在。
+- 旧写法问题：第 1 轮列表占满 body，没有分栏与提示区（当时列为无法等价项的「预览面板未做」，本轮按用户要求补结构）。
+- 新写法：body = 列表（flex 1、内边距 8/12/8/0）+ 分隔条（4px 实色，静态不可拖）+ 提示面板（宽 40%、padding 20、五段文案居中）。预览图与 hover 切换仍留下里程碑。
+
+**10. 每皮肤主题色**
+- 依据：app.js 第 450、750 行（applyAccent 把 scan 结果的 `accentHue` 写进 `--accent-hue`，全套 accent 派生色随之变）；preset-selector.js 第 105 行（下划线渐变同样读 skinMeta.accentHue）；osc-core `preset_manager.rs` 第 1393 行：scan_skin 返回值顶层即带 `accentHue`（及 customText1/2、skinLink）。
+- 旧写法问题：第 1 轮把色相写死 140（默认绿），TeR 这类皮肤应是黄色（原版截图中选中行与下划线都是黄/黄绿）。
+- 新写法：load_skin 时读 `accentHue` 写入视图状态，全局 accent、accent-bg、快捷键徽章（+20°）、下划线、选中态全部由该色相派生；无值回退 140。
+
+**11. 头部右侧皮肤元信息**
+- 依据：preset-selector.js 第 246–261 行 + `.preset-selector__skin-meta` 系列 CSS：数据是工具自身的每皮肤元信息 customText1/customText2（经 skin-meta 对话框设置、存 config.osp、scan 时带出），**不是 skin.ini 的 Author/Version**（任务描述此处有误，按源码实现）；形态 = 两行右对齐小字（12px、600、text-secondary、行高 1.5）+ 右侧 3px 竖条（bg border、圆角 2px），max-width 40%。
+- 新写法：load_skin 时从 scan 结果读 customText1/2，非空才渲染该块（竖条宽 3px、与文本 gap 8px；max-width 以 480px 近似原版 40%）。链接点击（skinLink）未做，列入待补。
+
+**12. 层级标记类型（逐项核对 render 输出）**
+- 普通分组标题（renderGroupTree）：展开符（caret-down chevron）/ 折叠符（caret-right 横条）+ 10px 标签 + `[n]` 计数（12px、text-muted、含方括号）；标签**不做大写变换**（原版无 text-transform，「Cursor」保持原样——第 1 轮的 to_uppercase 是错的，已去掉；侧栏头部的大写是 CSS text-transform，只作用于头部）。
+- 表格组标题（renderTableGroup）：形态是 item 行（radio + `.preset-group__label` 标签 + `[n]`，计数 = 全部后代预设 + 1（组算自身一个），已同步修正 build_rows 的计数：第 1 轮少了表格组的 +1 与其对祖先计数的贡献）。
+- 预设行（renderPresetRow）：radio + 12px 名字（+ 快捷键徽章）。
+- 表格组展开后的「标签 + 选项片」内容仍未渲染：展开表格组时其子项暂按普通行显示（沿用第 1 轮近似），选项片形态待表格组里程碑（需先移植行激活）。表格组在原版的展开跟随激活状态，本轮一律以折叠为初始态。
+
+### 无法等价 / 待确认（本轮新增与保留）
+
+| 项 | 状态 |
+|---|---|
+| 窗口标题栏圆点 + 自定义标题栏 | 原版是 Tauri decorum 的 36px 自定义标题栏（bg-secondary、accent 圆点、13px 标题）；GPUI 本轮仍用系统标题栏（标题文案一致）。FlyingPan 有自绘标题栏的成熟模式，列为后续里程碑，本轮未动窗口装饰层 |
+| 下划线渐变 | 仍以渐变中点实色近似（本轮已按真实色标修正，不再是起点亮色） |
+| 分隔条拖拽 | 静态 4px 条，未实现拖拽改比例 |
+| hover 预览图 | 提示面板已就位，预览图与 hover 切换留下里程碑 |
+| 元信息卡链接点击、渐变文字 wipe 动效 | 未做（数据 skinLink 已在 scan 结果中，待补） |
+| 字距 letter-spacing（0.5px） | GPUI 0.2.2 文本样式无对应项，标签字距未还原（影响极小） |
+| 状态反馈 | 仍以工具栏状态文本代替 toast |
+| 滚动条 | 仍常显（原版隐藏）；本轮列表右内边距恢复原版 12px，滚动条悬浮其上 |
+
+### 验证
+
+- `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc`（假 MSVC 垫片，方法同第 1 轮）：**零错误、零警告**；另跑 `cargo fmt --all` 统一格式后复检通过。
+- 功能行为未变：皮肤预选、重扫、三条应用路径与 i18n 反馈的调用代码未动；新增行为只有搜索过滤（原版同款）与主题色/元文本的读取显示。
+- 链接与真机布局仍需用户跑 Run-GPUI.bat 验收；建议与原版截图同窗口尺寸并排对照。

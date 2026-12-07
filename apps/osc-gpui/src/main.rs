@@ -10,6 +10,7 @@
 //! preset selection, apply (single / multiple / group) with text status
 //! feedback. No edit mode, no image preview, no activation highlighting.
 
+mod assets;
 mod ui_text;
 
 use std::collections::{HashMap, HashSet};
@@ -17,12 +18,12 @@ use std::path::PathBuf;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, size, App, AppContext, Application, Bounds, Context, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, StatefulInteractiveElement, Styled, TitlebarOptions, Window,
-    WindowBounds, WindowOptions,
+    div, px, relative, size, svg, App, AppContext, Application, Bounds, Context, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
+    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use gpui_component::{
-    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
     scroll::ScrollableElement,
     Root, Theme, ThemeMode,
 };
@@ -87,6 +88,11 @@ struct Startup {
 enum RowKind {
     Group,
     Preset,
+    /// Blank band reproducing the original's container spacing
+    /// (`.preset-group__children` padding-top 4px / `.preset-group`
+    /// margin-bottom 4px). `depth` carries the shade depth of the
+    /// region the band belongs to, not a tree depth.
+    Spacer,
 }
 
 #[derive(Clone)]
@@ -138,9 +144,30 @@ fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
         })
         .unwrap_or_default();
 
+    fn spacer(shade_depth: usize) -> Row {
+        Row {
+            kind: RowKind::Spacer,
+            depth: shade_depth,
+            id: 0,
+            name: String::new(),
+            group_kind: String::new(),
+            has_actions: false,
+            preset_count: 0,
+            ini_count: 0,
+            file_count: 0,
+            shortcut: String::new(),
+        }
+    }
+
+    // Returns the original's countAllPresets() value for this children
+    // list: presets count 1; a subgroup contributes its own count, plus
+    // 1 extra when it is a table group (it counts itself). Counting
+    // always recurses (the original counts collapsed subtrees too);
+    // rows are only emitted for the visible part of the tree.
     fn walk(
         children: &Value,
         depth: usize,
+        visible: bool,
         groups: &HashMap<i64, &Value>,
         presets: &HashMap<i64, &Value>,
         collapsed: &HashSet<i64>,
@@ -157,51 +184,77 @@ fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
             match child["type"].as_str() {
                 Some("group") => {
                     let Some(g) = groups.get(&id) else { continue };
+                    let is_table = g["type"].as_str() == Some("table");
                     let name = g["name"]
                         .as_str()
                         .filter(|s| !s.is_empty())
                         .map(str::to_string)
                         .unwrap_or_else(|| i18n::t("group.unnamed", &[]));
-                    let slot = rows.len();
-                    rows.push(Row {
-                        kind: RowKind::Group,
-                        depth,
-                        id,
-                        name,
-                        group_kind: g["type"].as_str().unwrap_or("").to_string(),
-                        has_actions: g.get("actions").map(|a| !a.is_null()).unwrap_or(false),
-                        preset_count: 0,
-                        ini_count: 0,
-                        file_count: 0,
-                        shortcut: g["shortcut"].as_str().unwrap_or("").to_string(),
-                    });
-                    if !collapsed.contains(&id) {
-                        let n = walk(&g["children"], depth + 1, groups, presets, collapsed, rows);
-                        rows[slot].preset_count = n;
-                        preset_count += n;
+                    let slot = if visible {
+                        rows.push(Row {
+                            kind: RowKind::Group,
+                            depth,
+                            id,
+                            name,
+                            group_kind: g["type"].as_str().unwrap_or("").to_string(),
+                            has_actions: g.get("actions").map(|a| !a.is_null()).unwrap_or(false),
+                            preset_count: 0,
+                            ini_count: 0,
+                            file_count: 0,
+                            shortcut: g["shortcut"].as_str().unwrap_or("").to_string(),
+                        });
+                        Some(rows.len() - 1)
+                    } else {
+                        None
+                    };
+                    let expanded = !collapsed.contains(&id);
+                    if visible && expanded {
+                        // .preset-group__children { padding-top: 4px }
+                        rows.push(spacer(depth + 1));
                     }
+                    let n = walk(
+                        &g["children"],
+                        depth + 1,
+                        visible && expanded,
+                        groups,
+                        presets,
+                        collapsed,
+                        rows,
+                    );
+                    // renderTableGroup shows countAllPresets + 1 (the
+                    // group counts itself); plain groups show the plain
+                    // descendant count.
+                    let own = n + usize::from(is_table);
+                    if let Some(slot) = slot {
+                        rows[slot].preset_count = own;
+                        // .preset-group { margin-bottom: 4px }
+                        rows.push(spacer(depth));
+                    }
+                    preset_count += own;
                 }
                 Some("preset") => {
                     let Some(p) = presets.get(&id) else { continue };
-                    let name = p["meta"]["name"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .unwrap_or_else(|| {
-                            i18n::t("preset.fallback_name", &[("id", &id.to_string())])
+                    if visible {
+                        let name = p["meta"]["name"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| {
+                                i18n::t("preset.fallback_name", &[("id", &id.to_string())])
+                            });
+                        rows.push(Row {
+                            kind: RowKind::Preset,
+                            depth,
+                            id,
+                            name,
+                            group_kind: String::new(),
+                            has_actions: false,
+                            preset_count: 0,
+                            ini_count: p["skinIniCount"].as_u64().unwrap_or(0) as usize,
+                            file_count: p["fileCopyCount"].as_u64().unwrap_or(0) as usize,
+                            shortcut: p["meta"]["shortcut"].as_str().unwrap_or("").to_string(),
                         });
-                    rows.push(Row {
-                        kind: RowKind::Preset,
-                        depth,
-                        id,
-                        name,
-                        group_kind: String::new(),
-                        has_actions: false,
-                        preset_count: 0,
-                        ini_count: p["skinIniCount"].as_u64().unwrap_or(0) as usize,
-                        file_count: p["fileCopyCount"].as_u64().unwrap_or(0) as usize,
-                        shortcut: p["meta"]["shortcut"].as_str().unwrap_or("").to_string(),
-                    });
+                    }
                     preset_count += 1;
                 }
                 _ => {}
@@ -214,6 +267,7 @@ fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
     walk(
         &data["rootChildren"],
         0,
+        true,
         &groups,
         &presets,
         collapsed,
@@ -227,13 +281,26 @@ fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
 // the gpui-component theme, so the two builds look the same. The accent
 // hue is the CSS default (140°, osu!lazer green); per-skin accent hues
 // are a later milestone.
-const ACCENT_HUE: f32 = 140.;
+/// CSS default (`--accent-hue: 140`, osu!lazer green). A skin can
+/// override it via its stored meta (`accentHue` in the scan_skin
+/// result — the same value the renderer's applyAccent() consumed).
+const DEFAULT_ACCENT_HUE: f32 = 140.;
 
 fn hsl(h: f32, s: f32, l: f32) -> gpui::Hsla {
     gpui::hsla(h / 360., s / 100., l / 100., 1.)
 }
 fn hsla(h: f32, s: f32, l: f32, a: f32) -> gpui::Hsla {
     gpui::hsla(h / 360., s / 100., l / 100., a)
+}
+
+/// One of the original UI's sprite icons (see assets.rs), rendered at
+/// `size` px in `color` — the FlyingPan `app_icon` pattern.
+fn icon(name: &'static str, size: f32, color: gpui::Hsla) -> impl IntoElement {
+    svg()
+        .path(format!("icons/{name}.svg"))
+        .size(px(size))
+        .text_color(color)
+        .flex_none()
 }
 fn bg_primary() -> gpui::Hsla {
     hsl(0., 0., 10.)
@@ -259,11 +326,11 @@ fn text_muted() -> gpui::Hsla {
 fn border_color() -> gpui::Hsla {
     hsl(240., 4., 24.)
 }
-fn accent() -> gpui::Hsla {
-    hsl(ACCENT_HUE, 60., 65.)
+fn accent(hue: f32) -> gpui::Hsla {
+    hsl(hue, 60., 65.)
 }
-fn accent_bg() -> gpui::Hsla {
-    hsla(ACCENT_HUE, 60., 65., 0.10)
+fn accent_bg(hue: f32) -> gpui::Hsla {
+    hsla(hue, 60., 65., 0.10)
 }
 fn danger() -> gpui::Hsla {
     hsl(0., 80., 65.)
@@ -296,10 +363,31 @@ struct UseModeView {
     selected_presets: HashSet<i64>,
     status: String,
     status_is_error: bool,
+    /// Per-skin accent hue (scan_skin `accentHue`, else the CSS
+    /// default 140) — drives every accent-coloured element.
+    accent_hue: f32,
+    /// Per-skin custom header texts (scan_skin `customText1/2`, set
+    /// in the original via its skin-meta dialog; not skin.ini data).
+    custom_text1: String,
+    custom_text2: String,
+    skin_search: gpui::Entity<InputState>,
+    skin_query: String,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl UseModeView {
-    fn new(startup: Startup, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
+    fn new(startup: Startup, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let skin_search = cx
+            .new(|cx| InputState::new(window, cx).placeholder(ui_text::text("sidebar.searchSkin")));
+        let subscriptions =
+            vec![
+                cx.subscribe(&skin_search, |this, state, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.skin_query = state.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                }),
+            ];
         let mut this = Self {
             config_dir: startup.config_dir,
             cfg: startup.cfg,
@@ -312,6 +400,12 @@ impl UseModeView {
             selected_presets: HashSet::new(),
             status: String::new(),
             status_is_error: false,
+            accent_hue: DEFAULT_ACCENT_HUE,
+            custom_text1: String::new(),
+            custom_text2: String::new(),
+            skin_search,
+            skin_query: String::new(),
+            _subscriptions: subscriptions,
         };
         if let Some(osu_path) = this.cfg.osu_path.clone() {
             this.skins = skin_scanner::scan_skins(&osu_path);
@@ -342,12 +436,26 @@ impl UseModeView {
         };
         let skin_path = skin_scanner::resolve_skin_path(&osu_path, name);
         let data = osc_core::preset_manager::scan_skin(&skin_path);
-        // Seed collapsed state from the stored group flags.
+        // Per-skin meta the original renderer consumed from the same
+        // scan result (app.js: applyAccent + skinMeta state).
+        self.accent_hue = data["accentHue"]
+            .as_f64()
+            .map(|h| h as f32)
+            .unwrap_or(DEFAULT_ACCENT_HUE);
+        self.custom_text1 = data["customText1"].as_str().unwrap_or("").to_string();
+        self.custom_text2 = data["customText2"].as_str().unwrap_or("").to_string();
+        // Seed collapsed state from the stored group flags. Table
+        // groups always start collapsed: in the original their
+        // expansion follows the activation state (not the collapsed
+        // flag), which this milestone does not track yet.
         self.collapsed = data["groups"]
             .as_array()
             .map(|arr| {
                 arr.iter()
-                    .filter(|g| g["collapsed"].as_bool() == Some(true))
+                    .filter(|g| {
+                        g["collapsed"].as_bool() == Some(true)
+                            || g["type"].as_str() == Some("table")
+                    })
                     .filter_map(|g| g["id"].as_i64())
                     .collect()
             })
@@ -475,8 +583,65 @@ impl UseModeView {
     }
 }
 
+/// Toolbar ghost icon button (original `.btn--ghost.btn--sm
+/// .toolbar__icon-btn`: 5px padding around a 16px icon, hover bg).
+fn toolbar_icon_btn(id: &'static str, icon_name: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(5.))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(|el| el.bg(bg_hover()))
+        .child(icon(icon_name, 16., text_secondary()))
+}
+
+/// The original's `.preset-radio`: 16px circle, 2px border; selected
+/// state fills it with the accent (the CSS glow is not reproduced).
+fn radio(selected: bool, hue: f32) -> gpui::Div {
+    let mut r = div()
+        .flex_none()
+        .size(px(16.))
+        .rounded_full()
+        .border_2()
+        .border_color(border_color());
+    if selected {
+        r = r.bg(accent(hue)).border_color(accent(hue));
+    }
+    r
+}
+
+/// The original's `.preset-group__shortcut` badge (hue = accent + 20°).
+fn shortcut_badge(text: &str, hue: f32) -> gpui::Div {
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .px(px(6.))
+        .py(px(1.))
+        .rounded(px(4.))
+        .bg(hsla(hue + 20., 60., 65., 0.15))
+        .border_1()
+        .border_color(hsla(hue + 20., 60., 65., 0.45))
+        .text_size(px(10.))
+        .text_color(hsl(hue + 20., 60., 75.))
+        .child(text.to_string())
+}
+
+/// The `[n]` descendant count (`.preset-group__count`).
+fn count_label(count: usize) -> gpui::Div {
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .text_size(px(12.))
+        .text_color(text_muted())
+        .child(format!("[{count}]"))
+}
+
 impl gpui::Render for UseModeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let hue = self.accent_hue;
         let selected_count = self.selected_presets.len();
         let apply_label = if selected_count > 1 {
             ui_text::text_with(
@@ -488,12 +653,16 @@ impl gpui::Render for UseModeView {
         };
         let apply_enabled = selected_count > 0;
 
-        // ── global toolbar (original .toolbar: 48px, bg-secondary) ──
+        // ── toolbar (original .toolbar: 48px, bg-secondary) ──
+        // Left, in index.html order: five ghost icon buttons (language,
+        // volume, shortcuts, colour variables, rescan) then the path
+        // text. Only rescan is functional in this milestone; the other
+        // four are placeholders matching the original's form.
         let mut apply_btn = div()
             .id("apply-selected")
             .flex()
             .items_center()
-            .gap_1p5()
+            .gap(px(6.))
             .px(px(10.))
             .py(px(4.))
             .rounded(px(4.))
@@ -504,7 +673,7 @@ impl gpui::Render for UseModeView {
             .font_weight(FontWeight::MEDIUM)
             .text_color(text_primary())
             .whitespace_nowrap()
-            .child("▶")
+            .child(icon("play", 14., text_primary()))
             .child(apply_label);
         if apply_enabled {
             apply_btn = apply_btn
@@ -514,6 +683,26 @@ impl gpui::Render for UseModeView {
         } else {
             apply_btn = apply_btn.opacity(0.4);
         }
+        // Mode toggle: form matches the original (secondary button,
+        // edit icon + label); edit mode is a later milestone, so the
+        // button intentionally has no action yet.
+        let toggle_btn = div()
+            .id("toggle-mode")
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(4.))
+            .bg(bg_tertiary())
+            .border_1()
+            .border_color(border_color())
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(text_primary())
+            .whitespace_nowrap()
+            .child(icon("edit", 14., text_primary()))
+            .child(ui_text::text("mode.edit"));
 
         let toolbar = div()
             .flex()
@@ -526,21 +715,42 @@ impl gpui::Render for UseModeView {
             .border_b_1()
             .border_color(border_color())
             .child(
-                // .toolbar__path: muted path text with a left separator.
                 div()
-                    .max_w(px(400.))
-                    .min_w_0()
-                    .truncate()
-                    .ml(px(8.))
-                    .pl(px(10.))
-                    .border_l_1()
-                    .border_color(border_color())
-                    .text_size(px(12.))
-                    .text_color(text_muted())
-                    .child(self.cfg.osu_path.clone().unwrap_or_default()),
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(toolbar_icon_btn("btn-lang", "lang"))
+                    .child(toolbar_icon_btn("btn-volume", "volume"))
+                    .child(toolbar_icon_btn("btn-settings", "keyboard"))
+                    .child(toolbar_icon_btn("btn-vars", "palette"))
+                    .child(
+                        toolbar_icon_btn("btn-rescan", "refresh")
+                            .on_click(cx.listener(|this, _ev, _window, cx| this.rescan(cx))),
+                    )
+                    .child(
+                        // .toolbar__path: plain muted text (not an
+                        // input), left separator line, ellipsis.
+                        div()
+                            .max_w(px(400.))
+                            .min_w_0()
+                            .truncate()
+                            .ml(px(8.))
+                            .pl(px(10.))
+                            .border_l_1()
+                            .border_color(border_color())
+                            .text_size(px(12.))
+                            .text_color(text_muted())
+                            .child(
+                                self.cfg
+                                    .osu_path
+                                    .clone()
+                                    .unwrap_or_else(|| ui_text::text("app.pathUnset")),
+                            ),
+                    ),
             )
             .child(
-                // Status feedback (original: toasts; here a toolbar line).
+                // Status feedback (original: toasts; here a toolbar
+                // line — see the unequal-items table in PREP2.md).
                 div()
                     .flex_1()
                     .min_w_0()
@@ -557,16 +767,21 @@ impl gpui::Render for UseModeView {
                     .child(self.status.clone()),
             )
             .child(
-                Button::new("rescan-skins")
-                    .ghost()
-                    .label(ui_text::text("toolbar.rescanTitle"))
-                    .on_click(cx.listener(|this, _ev, _window, cx| this.rescan(cx))),
-            )
-            .child(apply_btn);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(apply_btn)
+                    .child(toggle_btn),
+            );
 
         // ── sidebar (original .sidebar: 280px, bg-secondary) ──
+        let query = self.skin_query.trim().to_lowercase();
         let mut skin_list = div().flex().flex_col().w_full().py_1();
         for (ix, skin) in self.skins.iter().enumerate() {
+            if !query.is_empty() && !skin.name.to_lowercase().contains(&query) {
+                continue;
+            }
             let is_selected = self.selected_skin.as_deref() == Some(skin.name.as_str());
             let name = skin.name.clone();
             skin_list = skin_list.child(
@@ -575,12 +790,14 @@ impl gpui::Render for UseModeView {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .h(px(34.))
+                    .h(px(36.))
                     .flex_none()
                     .overflow_hidden()
                     .px(px(10.))
                     .cursor_pointer()
-                    .when(is_selected, |el| el.bg(accent_bg()).text_color(accent()))
+                    .when(is_selected, |el| {
+                        el.bg(accent_bg(hue)).text_color(accent(hue))
+                    })
                     .when(!is_selected, |el| {
                         el.text_color(text_secondary())
                             .hover(|el| el.bg(bg_hover()))
@@ -589,6 +806,15 @@ impl gpui::Render for UseModeView {
                         this.load_skin(&name);
                         cx.notify();
                     }))
+                    .child(icon(
+                        "folder",
+                        16.,
+                        if is_selected {
+                            accent(hue)
+                        } else {
+                            text_secondary()
+                        },
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -628,20 +854,52 @@ impl gpui::Render for UseModeView {
             .border_r_1()
             .border_color(border_color())
             .child(
+                // .sidebar__header: label left, count right.
                 div()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .flex_none()
                     .px(px(14.))
                     .py(px(10.))
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(text_muted())
-                    .child(format!(
-                        "{} ({})",
-                        ui_text::text("sidebar.skins").to_uppercase(),
-                        self.skins.len()
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(icon("folder", 13., text_muted()))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text_muted())
+                                    .child(ui_text::text("sidebar.skins").to_uppercase()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_muted())
+                            .child(format!("({})", self.skins.len())),
+                    ),
+            )
+            .child(
+                // .search-input: 8px margin; the input itself is
+                // bg-primary with a 1px border, radius 4, 12px text,
+                // padding 6px 10px.
+                div()
+                    .flex_none()
+                    .m(px(8.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .bg(bg_primary())
+                    .border_1()
+                    .border_color(border_color())
+                    .rounded(px(4.))
+                    .text_size(px(12.))
+                    .text_color(text_primary())
+                    .child(Input::new(&self.skin_search).appearance(false)),
             )
             .child(
                 div()
@@ -651,37 +909,8 @@ impl gpui::Render for UseModeView {
                     .child(skin_list),
             );
 
-        // ── preset selector (original .preset-selector) ──
-        let selector_header = div()
-            .flex()
-            .items_end()
-            .justify_between()
-            .gap_4()
-            .flex_none()
-            .px_4()
-            .pt(px(24.))
-            .pb(px(16.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(text_primary())
-                            .child(ui_text::text("selector.heading")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(text_muted())
-                            .child(ui_text::text("selector.headingHint")),
-                    ),
-            );
-
-        let main_content: gpui::AnyElement = if self.selected_skin.is_none() {
+        // ── main area ──
+        let main_area: gpui::AnyElement = if self.selected_skin.is_none() {
             let (title, desc) = if self.cfg.osu_path.is_none() {
                 (
                     ui_text::text("app.pathUnset"),
@@ -696,6 +925,7 @@ impl gpui::Render for UseModeView {
             div()
                 .flex()
                 .flex_1()
+                .min_w_0()
                 .items_center()
                 .justify_center()
                 .p(px(40.))
@@ -727,206 +957,337 @@ impl gpui::Render for UseModeView {
                         ),
                 )
                 .into_any_element()
-        } else if self.rows.is_empty() {
-            div()
+        } else {
+            // ── preset selector (original .preset-selector) ──
+            let mut header = div()
                 .flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .p(px(40.))
+                .items_end()
+                .justify_between()
+                .gap_4()
+                .flex_none()
+                .mb(px(16.))
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .items_center()
-                        .w_full()
-                        .max_w(px(520.))
-                        .p(px(32.))
-                        .gap_2()
-                        .bg(bg_secondary())
-                        .border_1()
-                        .border_color(border_color())
-                        .rounded(px(12.))
+                        .gap(px(4.))
                         .child(
                             div()
-                                .text_size(px(13.))
-                                .text_color(text_secondary())
-                                .child(ui_text::text("welcome.descSelect")),
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_primary())
+                                .child(ui_text::text("selector.heading")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(text_muted())
+                                .child(ui_text::text("selector.headingHint")),
                         ),
-                )
-                .into_any_element()
-        } else {
-            // Flat row list reproducing .preset-group / .preset-group__item:
-            // group headers (caret + 10px label + [count] + accent
-            // underline) and preset rows (radio + 12px name + shortcut
-            // badge), each on its depth shade.
-            let mut list = div().flex().flex_col().w_full().gap(px(2.));
+                );
+            if !self.custom_text1.is_empty() || !self.custom_text2.is_empty() {
+                // .preset-selector__skin-meta: right-aligned lines
+                // (12px, 600) with a 3px bar on the right edge.
+                let mut lines = div().flex().flex_col().min_w_0();
+                for line in [&self.custom_text1, &self.custom_text2] {
+                    if !line.is_empty() {
+                        lines = lines.child(
+                            div()
+                                .truncate()
+                                .text_right()
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_secondary())
+                                .child(line.clone()),
+                        );
+                    }
+                }
+                header = header.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .min_w_0()
+                        .max_w(px(480.))
+                        .child(lines)
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(3.))
+                                .rounded(px(2.))
+                                .bg(border_color()),
+                        ),
+                );
+            }
+
+            // Row list (flat; see build_rows for the spacing model).
+            let mut list = div().flex().flex_col().w_full();
             for (ix, row) in self.rows.iter().enumerate() {
-                let indent = px(8. + row.depth as f32 * 24.);
                 let shade = depth_shade(row.depth);
                 match row.kind {
+                    RowKind::Spacer => {
+                        list = list.child(div().h(px(4.)).flex_none().w_full().bg(shade));
+                    }
+                    RowKind::Group if row.group_kind == "table" => {
+                        let gid = row.id;
+                        let expanded = !self.collapsed.contains(&gid);
+                        list = list.child(
+                            div().flex_none().w_full().bg(shade).py(px(1.)).child(
+                                div()
+                                    .id(("table-row", ix))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .h(px(30.))
+                                    .px(px(8.))
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .when(expanded, |el| el.bg(accent_bg(hue)))
+                                    .when(!expanded, |el| el.hover(|s| s.bg(bg_hover())))
+                                    .on_click(cx.listener(move |this, _ev, _window, cx| {
+                                        this.toggle_group(gid, cx)
+                                    }))
+                                    .child(radio(expanded, hue))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(10.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(text_muted())
+                                            .child(row.name.clone()),
+                                    )
+                                    .when(row.preset_count > 0, |el| {
+                                        el.child(count_label(row.preset_count))
+                                    })
+                                    .when(!row.shortcut.is_empty(), |el| {
+                                        el.child(shortcut_badge(&row.shortcut, hue))
+                                    }),
+                            ),
+                        );
+                    }
                     RowKind::Group => {
                         let gid = row.id;
                         let is_collapsed = self.collapsed.contains(&gid);
-                        list = list.child(
+                        let group_id = format!("gh{ix}");
+                        let mut block = div().flex().flex_col().flex_none().w_full().bg(shade);
+                        block = block.child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .flex_none()
-                                .overflow_hidden()
-                                .when(ix > 0, |el| el.mt(px(4.)))
-                                .bg(shade)
-                                .child(
-                                    div()
-                                        .id(("group-row", ix))
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .h(px(28.))
-                                        .flex_none()
-                                        .overflow_hidden()
-                                        .pl(indent)
-                                        .pr_2()
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                            this.toggle_group(gid, cx)
-                                        }))
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .w(px(14.))
-                                                .text_size(px(10.))
-                                                .text_color(text_muted())
-                                                .child(if is_collapsed { "▸" } else { "▾" }),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(px(10.))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(text_muted())
-                                                .child(row.name.to_uppercase()),
-                                        )
-                                        .when(row.preset_count > 0, |el| {
-                                            el.child(
-                                                div()
-                                                    .flex_none()
-                                                    .whitespace_nowrap()
-                                                    .text_size(px(12.))
-                                                    .text_color(text_muted())
-                                                    .child(format!("[{}]", row.preset_count)),
-                                            )
-                                        })
-                                        .when(!row.shortcut.is_empty(), |el| {
-                                            el.child(
-                                                div()
-                                                    .flex_none()
-                                                    .whitespace_nowrap()
-                                                    .px(px(6.))
-                                                    .py(px(1.))
-                                                    .rounded(px(4.))
-                                                    .bg(hsla(ACCENT_HUE + 20., 60., 65., 0.15))
-                                                    .border_1()
-                                                    .border_color(hsla(
-                                                        ACCENT_HUE + 20.,
-                                                        60.,
-                                                        65.,
-                                                        0.45,
-                                                    ))
-                                                    .text_size(px(10.))
-                                                    .text_color(hsl(ACCENT_HUE + 20., 60., 75.))
-                                                    .child(row.shortcut.clone()),
-                                            )
-                                        }),
-                                )
-                                .when(!is_collapsed, |el| {
-                                    el.child(div().h(px(2.)).flex_none().bg(hsl(
-                                        ACCENT_HUE + row.depth as f32 * 25.,
-                                        60.,
-                                        65.,
-                                    )))
-                                }),
-                        );
-                    }
-                    RowKind::Preset => {
-                        let pid = row.id;
-                        let is_selected = self.selected_presets.contains(&pid);
-                        list = list.child(
-                            div()
-                                .id(("preset-row", ix))
+                                .id(("group-row", ix))
+                                .group(group_id.clone())
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .h(px(28.))
+                                .h(px(29.))
                                 .flex_none()
                                 .overflow_hidden()
-                                .ml(indent)
-                                .mr_2()
-                                .px_2()
-                                .rounded(px(4.))
+                                .px(px(8.))
                                 .cursor_pointer()
-                                .bg(shade)
-                                .when(is_selected, |el| el.bg(accent_bg()))
-                                .when(!is_selected, |el| el.hover(|s| s.bg(bg_hover())))
                                 .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                    this.toggle_preset(pid, cx)
+                                    this.toggle_group(gid, cx)
                                 }))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .size(px(16.))
-                                        .rounded_full()
-                                        .border_2()
-                                        .border_color(border_color())
-                                        .when(is_selected, |el| {
-                                            el.bg(accent()).border_color(accent())
-                                        }),
-                                )
+                                .child(icon(
+                                    if is_collapsed {
+                                        "caret-right"
+                                    } else {
+                                        "caret-down"
+                                    },
+                                    16.,
+                                    text_muted(),
+                                ))
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(12.))
-                                        .text_color(text_primary())
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(text_muted())
+                                        .group_hover(group_id, |el| el.text_color(text_primary()))
                                         .child(row.name.clone()),
                                 )
+                                .when(row.preset_count > 0, |el| {
+                                    el.child(count_label(row.preset_count))
+                                })
                                 .when(!row.shortcut.is_empty(), |el| {
-                                    el.child(
-                                        div()
-                                            .flex_none()
-                                            .whitespace_nowrap()
-                                            .px(px(6.))
-                                            .py(px(1.))
-                                            .rounded(px(4.))
-                                            .bg(hsla(ACCENT_HUE + 20., 60., 65., 0.15))
-                                            .border_1()
-                                            .border_color(hsla(ACCENT_HUE + 20., 60., 65., 0.45))
-                                            .text_size(px(10.))
-                                            .text_color(hsl(ACCENT_HUE + 20., 60., 75.))
-                                            .child(row.shortcut.clone()),
-                                    )
+                                    el.child(shortcut_badge(&row.shortcut, hue))
                                 }),
+                        );
+                        if !is_collapsed {
+                            // .preset-group__header-underline: 2px
+                            // gradient hsl(H+d*25,60%,65%) →
+                            // hsl(H+20+d*25,60%,45%); rendered as its
+                            // midpoint solid (see PREP2.md).
+                            block = block.child(div().h(px(2.)).flex_none().w_full().bg(hsl(
+                                hue + row.depth as f32 * 25. + 10.,
+                                60.,
+                                55.,
+                            )));
+                        }
+                        list = list.child(block);
+                    }
+                    RowKind::Preset => {
+                        let pid = row.id;
+                        let is_selected = self.selected_presets.contains(&pid);
+                        list = list.child(
+                            div().flex_none().w_full().bg(shade).py(px(1.)).child(
+                                div()
+                                    .id(("preset-row", ix))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .h(px(30.))
+                                    .px(px(8.))
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .when(is_selected, |el| el.bg(accent_bg(hue)))
+                                    .when(!is_selected, |el| el.hover(|s| s.bg(bg_hover())))
+                                    .on_click(cx.listener(move |this, _ev, _window, cx| {
+                                        this.toggle_preset(pid, cx)
+                                    }))
+                                    .child(radio(is_selected, hue))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(12.))
+                                            .text_color(text_primary())
+                                            .child(row.name.clone()),
+                                    )
+                                    .when(!row.shortcut.is_empty(), |el| {
+                                        el.child(shortcut_badge(&row.shortcut, hue))
+                                    }),
+                            ),
                         );
                     }
                 }
             }
+
+            let list_content: gpui::AnyElement = if self.rows.is_empty() {
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .h_full()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_primary())
+                            .child(ui_text::text("selector.none")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(text_secondary())
+                            .child(ui_text::text("selector.noneHint")),
+                    )
+                    .into_any_element()
+            } else {
+                list.into_any_element()
+            };
+
             div()
+                .flex()
+                .flex_col()
                 .flex_1()
+                .min_w_0()
                 .min_h_0()
-                .overflow_y_scrollbar()
+                .px(px(16.))
+                .pt(px(24.))
+                .pb(px(24.))
+                .child(header)
                 .child(
+                    // .preset-selector__body: list + divider + panel.
                     div()
                         .flex()
-                        .flex_col()
-                        .w_full()
-                        .pl_4()
-                        .pr(px(28.))
-                        .pt(px(8.))
-                        .pb(px(24.))
-                        .child(list),
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .overflow_y_scrollbar()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .w_full()
+                                        .pt(px(8.))
+                                        .pr(px(12.))
+                                        .pb(px(8.))
+                                        .child(list_content),
+                                ),
+                        )
+                        .child(
+                            // .preset-selector__divider (draggable in
+                            // the original; static here).
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_none()
+                                .py(px(8.))
+                                .child(div().w(px(4.)).flex_1().rounded(px(2.)).bg(border_color())),
+                        )
+                        .child(
+                            // .preset-preview-panel in its empty state:
+                            // centred hint text. Hover previews are a
+                            // later milestone.
+                            div()
+                                .w(relative(0.40))
+                                .flex_none()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .p(px(20.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .text_color(text_muted())
+                                                .child(ui_text::text("selector.hoverHint")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .text_color(text_muted())
+                                                .child(ui_text::text("selector.hoverHint2")),
+                                        )
+                                        .child(div().h(px(20.)))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .text_color(text_muted())
+                                                .child(ui_text::text("selector.clickSelect")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .text_color(text_muted())
+                                                .child(ui_text::text(
+                                                    "selector.rightClickShortcut",
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .text_color(text_muted())
+                                                .child(ui_text::text("selector.ctrlMulti")),
+                                        ),
+                                ),
+                        ),
                 )
                 .into_any_element()
         };
@@ -939,20 +1300,15 @@ impl gpui::Render for UseModeView {
             .text_color(text_primary())
             .child(toolbar)
             .child(
-                div().flex().flex_1().min_h_0().child(sidebar).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .child(selector_header)
-                        .child(main_content),
-                ),
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(sidebar)
+                    .child(main_area),
             )
     }
 }
-
 fn main() {
     // Startup order mirrors the Tauri app (PREP.md §1.7 item 11):
     // migrate config first, then load it, then set up i18n and resolve
@@ -972,7 +1328,7 @@ fn main() {
     }
     let startup = Startup { config_dir, cfg };
 
-    let app = Application::new().with_assets(gpui_component_assets::Assets);
+    let app = Application::new().with_assets(assets::CompositeAssets);
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);

@@ -15,3 +15,4 @@ gpui-component-assets.workspace = true
 osc-core = { path = "../../crates/osc-core" }
 osc-platform = { path = "../../crates/osc-platform" }
 serde_json.workspace = true
+rust-embed = "8"
