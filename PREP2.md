@@ -405,3 +405,69 @@ error: could not compile `xattr` (lib) due to 1 previous error
 - 改动前已跑 `cargo fmt -p osc-gpui` 并在修复过程中复跑。
 - 图标解析的 usvg/resvg 同版本复现程序结果见上表（修复前后各跑一次）。
 - 链接与真机流畅度、图标真机显示仍需用户跑 Run-GPUI.bat 验收。
+
+## 对照修复（第 5 轮）：整行绘制 + 系统性并排对照
+
+用户真机反馈（第 4 轮构建，截图 `image-367612d4.png`）：「为什么行只画到内容结束而不是整行，其他继续对照吧」。本轮先修整行绘制，再按清单把当前实现与原版（原版截图 `image-39c4ff11.png` + CSS 三件套 + preset-selector.js / skin-list.js / index.html）做了一遍系统性并排对照。两张截图同为 1924×1247（1280×800 逻辑 @150%），量测可直接互比。
+
+### 一、整行绘制：根因在 uniform_list 的条目尺寸
+
+**像素实证**：选中皮肤行底色（accent-bg，两图同为 RGB(54,54,47)）的横向范围——原版 x=2→420（贯通 280px 侧栏全宽）；GPUI 版只到 x=331（逻辑 ≈220px，即「内容宽 + 行 padding」）。根因：`uniform_list` 按条目自身尺寸排版，行根 `div` 没有声明宽度时按内容收缩（shrink-wrap），hover/选中底色便只覆盖内容。预设列表的 `v_virtual_list` 会把条目拉伸至列表宽（截图中下划线与 veil 实际已全宽，量测 x=445→1290 与原版一致），未受影响，但其内层交互行（预设行/表格行/分组标题行）同样补上 `w_full` 作保证——GPUI 块级子元素默认拉伸虽已成立，不依赖该默认行为更稳妥。
+
+**修法**：`render_skin_row` 行根、预设行/表格行/分组标题行的内层行根，全部加 `.w_full()`。其余几何未动。
+
+### 二、对照表（原版依据 / 旧值 / 修后值 / 状态）
+
+| # | 项目 | 原版依据 | 旧值 | 修后值 | 状态 |
+|---|---|---|---|---|---|
+| 1.1 | 标题栏形态 | layout.css `.titlebar`：36px、bg-secondary、下边框；自绘（decorum 注入窗口按钮） | GPUI 原生标题栏（系统图标+标题+系统按钮，另占一行） | 自绘标题栏：窗口改 `appears_transparent: true`，render 首行复刻 .titlebar | 已修 |
+| 1.2 | 标题黄点 | `.titlebar__dot-core`：8px 圆、background: var(--accent)（随皮肤色相） | 无 | 8px 圆、`accent(accent_hue)`，随选中皮肤变色 | 已修 |
+| 1.3 | 标题文字 | `.titlebar__title`：13px、600、text-secondary、gap 8px、左 padding 12px | 原生标题（系统字体） | 13px/SEMIBOLD/text-secondary、gap 8、pl 12 | 已修 |
+| 1.4 | 窗口按钮 | decorum：46×36px 热区；hover 底色 overlay-hover、关闭 hover 红底 | 系统按钮 | 46×36 区域 + 自绘字形（14px），命中走 GPUI `WindowControlArea::{Min,Max,Close}` → OS 的 HTMINBUTTON/HTMAXBUTTON/HTCLOSE，拖拽/贴靠/双击最大化由系统非客户区机制完成（Drag 区同理）；最大化时 Max 区字形自动换 restore | 已修（附带差异见下） |
+| 1.5 | 窗口按钮 hover 高亮 | decorum CSS hover（关闭=红底） | — | 非客户区命中不经 GPUI，hover 样式不触发，无法复刻 | 已知差异（后续若必须复刻，需改走 FlyingPan 的全手动 Win32 消息方案） |
+| 1.6 | 更新提示白点脉冲 | `.titlebar__dot--update` 状态 | — | 属更新检查功能，本期无此功能 | 已知差异（功能缺失，非样式差异） |
+| 2.1 | 工具栏结构/高度 | `.toolbar` 48px、bg-secondary、padding 0 16px、左右组 gap 4px | 同 | 同 | 已对齐（前轮） |
+| 2.2 | 图标按钮 | `.toolbar__icon-btn` padding 5px、图标 16px；`.btn--ghost:hover` 底 bg-hover 且 color → text-primary | hover 只有底色，图标恒 text-secondary | 按钮加 group，图标 `group_hover` → text-primary | 已修 |
+| 2.3 | 路径文字 | `.toolbar__path`：12px、text-muted、max 400px、ml 8/pl 10/左分隔线 | 同 | 同 | 已对齐（前轮） |
+| 2.4 | 应用/模式按钮 | `.btn--secondary.btn--sm`：padding 4px 10px、12px/500、gap 6px、bg-tertiary、border、hover bg-hover+border-light；图标 1.15em≈14px | padding/字号/间隙/底色/边框同；hover 边框不变 | 同左（hover 边框 border-light 未复刻，1px 边框色微差） | 已对齐（hover 边框色为已知微差） |
+| 2.5 | 禁用态 | `.btn:disabled` opacity 0.4 | opacity 0.4 | 同 | 已对齐（前轮） |
+| 3.1 | 侧栏头 | `.sidebar__header`：padding 10px 14px、11px/600/uppercase、letter-spacing 0.5px、text-muted；左图标+标签、右 (n) | 同（字距除外） | 同 | 已对齐（letter-spacing GPUI 无对应项，已知差异，前轮已记） |
+| 3.2 | 搜索框 | `.search-input` margin 8px；input padding 6px 10px、bg-primary、border、radius 4、12px、placeholder text-muted；focus 时边框变 accent | 几何/颜色同；focus 边框不变色 | 同左 | 已对齐（focus 边框色为已知微差：gpui-component Input 关闭外观后无焦点边框钩子） |
+| 3.3 | 皮肤行 | `.skin-item`：padding 8px 10px、gap 10px、13px、text-secondary、名 600、行块全宽；图标 1.15em≈15px | 行高 36（8+8+名行高≈20 等效）、gap 10、px 10、名 600；图标 16px；**行宽收缩** | 行根加 w_full 整行绘制；图标改 15px | 已修 |
+| 3.4 | 选中行底色 | `.skin-item--active`：accent-bg（hsla(H,60%,65%,0.10)）叠 bg-secondary | 同公式 | 截图量测两图同为 RGB(54,54,47) | 已对齐（像素验证） |
+| 3.5 | pill 徽章 | `.skin-item__badge`：11px、bg-tertiary、text-muted、padding 1px 7px、radius 10px | 11px、bg-tertiary、text-muted、px 7/py 1、rounded_full | 同（radius 10 与全圆在 ~15px 高徽章上视觉等价） | 已对齐 |
+| 4.1 | 预设区头部 | `.preset-selector` padding 24px 16px；`__header` items-end、gap 16、mb 16；h3 16px/600（base h3 600 + 覆盖 16px） | 同 | 同 | 已对齐（前轮） |
+| 4.2 | 副标题 | JS 内联样式 12px、text-muted，与 h3 同列、h3 margin-bottom 4px | 12px、text-muted、列 gap 4 | 同 | 已对齐（前轮） |
+| 4.3 | 元信息 | `.preset-selector__skin-meta`：max-width 40%、gap 8；文字 12px/600/text-secondary、line-height 1.5（=18px）；右竖条 3px、radius 2、bg border | max-width 固定 480px；余同 | max-width 改 relative(0.40)；余同 | 已修 |
+| 4.4 | 元信息链接 hover | is-link 时文字 accent 渐变扫入、竖条变 accent | 无（链接点击本身未实现） | 无 | 已知差异（皮肤链接功能未实现，前轮已记） |
+| 5.1 | 分组标题行 | `.preset-group__header`：padding 8px 8px 6px（槽高 29 = 8+6+标签行高 15）；标签 10px/500/text-muted、letter-spacing 0.5px；hover 标签 → text-primary | 槽高 29、10px/MEDIUM、group_hover 变亮 | 同（字距除外，已知差异） | 已对齐 |
+| 5.2 | 展开下划线 | `__header-underline`：left 0/right 0（贯通全宽）、height 2px；渐变 hsl(H+d·25,60%,65%)→hsl(H+20+d·25,60%,45%) | 全宽 2px、渐变中点实色 hsl(H+d·25+10,60%,55%) | 同；截图量测：原版在 x=700 处 RGB(194,208,92)、GPUI (186,209,71)，为渐变沿程色差 | 已对齐（渐变以中点实色近似，已知差异） |
+| 5.3 | 预设行 | `.preset-group__item`：padding 6px 8px、margin 1px 0、gap 8px、radius 4（槽高 32 = 1+6+内容 18+6+1）；名 12px；选中（JS 加 `--editing` 类）底 accent-bg；hover bg-hover | 槽 32（py 1 + 行 30）、名 12px、选中 accent-bg、hover bg-hover、radius 4 | 同；本轮内层行补 w_full 保证底色整行 | 已对齐 |
+| 5.4 | radio | `.preset-radio`：16px、2px border；选中 border+bg accent 并带 6px 光晕；hover border accent-dim | 16px、2px border、选中同（无光晕） | 同 | 已对齐（光晕阴影未复刻，已知差异，前轮已记） |
+| 5.5 | 计数 [n] | `.preset-group__count`：12px、text-muted | 同 | 同 | 已对齐 |
+| 5.6 | 快捷键徽章 | `.preset-group__shortcut`：10px、色 hsl(H+20,60%,75%)、bg hsla(H+20,60%,65%,0.15)、border 同色 0.45、padding 1px 6px、radius 4 | 同 | 同 | 已对齐（前轮） |
+| 5.7 | veil 压暗 | `.preset-group__children`：黑 veil (depth+1)·17% 逐层叠加于 bg-primary(10%) | depth_shade 同公式 | 截图量测 depth1 处两图同为 RGB(21,21,21)（=25×0.83） | 已对齐（像素验证） |
+| 5.8 | 层级缩进 | 原版普通分组树无横向缩进（第 2 轮量测证伪后已删） | 无缩进 | 无 | 已对齐（前轮） |
+| 5.9 | 分组间距 | `.preset-group` margin-bottom 4px + `__children` padding-top 4px → 4px 间隔带（带所属层 veil 色） | Spacer 行 4px 同处理 | 同 | 已对齐（前轮） |
+| 5.10 | 表格组行 | 原版为 header + 标签/选项片（行激活里程碑内容） | radio 行近似（槽高 32，原版 header 槽 29） | 同左 | 已知差异（待行激活里程碑，前轮已记） |
+| 6.1 | 分栏比例 | `.preset-selector__body`：list flex 1 + divider 4px + panel flex 0 0 40% | list flex_1 + 4px + w 40% | 截图量测分隔位置两图同为 x=1311–1316 | 已对齐（像素验证） |
+| 6.2 | 分隔线 | `__divider`：宽 4、bg border、radius 2、上下 margin 8；hover/active → accent | 4px、border 色、radius 2、py 8；无 hover | 加 hover → accent(hue)；拖拽改宽未实现 | 已修（hover）；拖拽为已知差异 |
+| 6.3 | 提示文字 | `__empty`：13px、text-muted、居中、margin auto 0（垂直居中）；行序 hint/hint2/空行/三行操作说明；行高 = body 1.5 → 19.5px | 13px、muted、居中、空行 20px；行高为 GPUI 默认（≈1.3） | 每行加 line-height 1.5（19.5px） | 已修 |
+| 7.1 | 列表滚动条 | 两处列表均隐藏（`.sidebar__list` 与 `.preset-selector__list`：scrollbar-width none + ::-webkit-scrollbar display none） | 第 4 轮加了 16px gpui-component Scrollbar 浮层（截图右缘可见滑块） | **移除两处浮层**，与原版一致隐藏；列表内部滚动不受影响 | 已修 |
+| 7.2 | 全局滚动条样式 | base.css `::-webkit-scrollbar` 6px、thumb border-light/radius 3（作用于其他可滚区域，如编辑模式） | 本期无对应区域 | — | 已知差异（本期无其他滚动区，出现时再对照） |
+| 8.1 | 窗口底色 | --bg-primary hsl(0,0%,10%) | hsl(0,0%,10%) | 截图量测两图同为 RGB(25,25,25) | 已对齐（像素验证） |
+| 8.2 | 侧栏/工具栏底色 | --bg-secondary hsl(240,5%,15%) | 同 | 两图同为 RGB(36,36,40) | 已对齐（像素验证） |
+| 8.3 | 内容区底色 | .main-content = bg-primary | bg-primary | 同 8.1 | 已对齐（像素验证） |
+| 8.4 | 边框色 | --border hsl(240,4%,24%) | 同 | GPUI 分隔条量测 RGB(59,59,64) 与公式一致 | 已对齐（像素验证） |
+
+### 三、本轮新图标的解析验证
+
+自绘标题栏新增 4 个字形图标（win-min / win-max / win-restore / win-close，简单几何线条、自绘非提取）。用第 4 轮同法（usvg 0.45.1 + resvg 0.45.1 独立复现程序）对 `assets/icons/` 全部 14 个文件重跑解析+光栅化：**14/14 全部成功且 alpha 像素 > 0**（win-min 32、win-max 112、win-restore 144、win-close 132，其余 10 个与第 4 轮一致）。
+
+### 四、验证
+
+- `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc`（假 MSVC 垫片，方法同前）：**零错误、零警告**。
+- `cargo check --workspace --all-targets --profile release-fast --target x86_64-pc-windows-msvc`：**零错误、零警告**。
+- 改动前已跑 `cargo fmt -p osc-gpui`。
+- 功能与事件行为未变：仅动行宽、滚动条浮层、标题栏、hover 样式、元信息宽度与提示行高。
+- **真机注意**：本轮窗口改走透明标题栏 + 自绘标题栏，链接与运行时（拖拽、贴靠、双击最大化、三键功能、窗口缩放边框）必须由用户跑 Run-GPUI.bat 验收；若该路径在真机出现异常，回退方案为把 `appears_transparent` 改回 `false` 并删除 render 中的 titlebar 元素（一处开关 + 一行）。

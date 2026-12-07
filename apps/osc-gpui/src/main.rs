@@ -23,12 +23,11 @@ use gpui::{
     div, px, relative, size, svg, uniform_list, App, AppContext, Application, Bounds, Context,
     FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Pixels, Size, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions,
-    UniformListScrollHandle, Window, WindowBounds, WindowOptions,
+    Window, WindowBounds, WindowControlArea, WindowOptions,
 };
 use gpui_component::{
     input::{Input, InputEvent, InputState},
-    scroll::Scrollbar,
-    v_virtual_list, Root, Theme, ThemeMode, VirtualListScrollHandle,
+    v_virtual_list, Root, Theme, ThemeMode,
 };
 use osc_core::skin_scanner::SkinInfo;
 use osc_core::{config_store, i18n, osu_path, preset_applier, skin_scanner};
@@ -406,10 +405,6 @@ struct UseModeView {
     /// Slot sizes for the virtualised preset list, kept in sync with
     /// `rows` by rebuild_rows().
     row_sizes: Rc<Vec<Size<Pixels>>>,
-    /// Scroll handles for the two virtualised lists; they also drive
-    /// the overlaid gpui-component scrollbars.
-    skin_scroll: UniformListScrollHandle,
-    preset_scroll: VirtualListScrollHandle,
     /// Root focus handle: the original routed all program shortcuts
     /// through a document-level keydown listener; here the root view
     /// holds focus (when no input does) and does the same routing.
@@ -452,8 +447,6 @@ impl UseModeView {
             skin_query: String::new(),
             filtered_skins: Vec::new(),
             row_sizes: Rc::new(Vec::new()),
-            skin_scroll: UniformListScrollHandle::new(),
-            preset_scroll: VirtualListScrollHandle::new(),
             focus_handle,
             _subscriptions: subscriptions,
         };
@@ -838,6 +831,7 @@ impl UseModeView {
             .items_center()
             .gap(px(10.))
             .h(px(36.))
+            .w_full()
             .flex_none()
             .overflow_hidden()
             .px(px(10.))
@@ -855,7 +849,7 @@ impl UseModeView {
             }))
             .child(icon(
                 "folder",
-                16.,
+                15.,
                 if is_selected {
                     accent(hue)
                 } else {
@@ -918,6 +912,7 @@ impl UseModeView {
                         .items_center()
                         .gap_2()
                         .h(px(30.))
+                        .w_full()
                         .px(px(8.))
                         .rounded(px(4.))
                         .cursor_pointer()
@@ -959,6 +954,7 @@ impl UseModeView {
                         .items_center()
                         .gap_2()
                         .h(px(29.))
+                        .w_full()
                         .flex_none()
                         .overflow_hidden()
                         .px(px(8.))
@@ -1016,6 +1012,7 @@ impl UseModeView {
                         .items_center()
                         .gap_2()
                         .h(px(30.))
+                        .w_full()
                         .px(px(8.))
                         .rounded(px(4.))
                         .cursor_pointer()
@@ -1044,10 +1041,13 @@ impl UseModeView {
     }
 }
 /// Toolbar ghost icon button (original `.btn--ghost.btn--sm
-/// .toolbar__icon-btn`: 5px padding around a 16px icon, hover bg).
+/// .toolbar__icon-btn`: 5px padding around a 16px icon; hover adds
+/// the hover bg and brightens the icon to text-primary, per
+/// `.btn--ghost:hover { color: var(--text-primary) }`).
 fn toolbar_icon_btn(id: &'static str, icon_name: &'static str) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .group(id)
         .flex()
         .items_center()
         .justify_center()
@@ -1055,7 +1055,35 @@ fn toolbar_icon_btn(id: &'static str, icon_name: &'static str) -> gpui::Stateful
         .rounded(px(4.))
         .cursor_pointer()
         .hover(|el| el.bg(bg_hover()))
-        .child(icon(icon_name, 16., text_secondary()))
+        .child(
+            svg()
+                .path(format!("icons/{icon_name}.svg"))
+                .size(px(16.))
+                .text_color(text_secondary())
+                .group_hover(id, |el| el.text_color(text_primary()))
+                .flex_none(),
+        )
+}
+
+/// One caption button of the self-drawn titlebar (46×36px, the
+/// decorum/Win11 proportion). The element carries no GPUI click
+/// handler: its `window_control_area` hitbox makes the OS treat it
+/// as a non-client button (HTMINBUTTON / HTMAXBUTTON / HTCLOSE), so
+/// minimise / maximise / close — and their native press behaviour —
+/// are performed by Windows itself. The trade-off is that GPUI hover
+/// styles never fire on a non-client area, so the original's hover
+/// highlight (and the close button's red hover) is not reproduced;
+/// see PREP2.md round 5.
+fn win_caption_btn(icon_name: &'static str, area: WindowControlArea) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(46.))
+        .h_full()
+        .flex_none()
+        .window_control_area(area)
+        .child(icon(icon_name, 14., text_secondary()))
 }
 
 /// The original's `.preset-radio`: 16px circle, 2px border; selected
@@ -1100,7 +1128,8 @@ fn count_label(count: usize) -> gpui::Div {
 }
 
 impl gpui::Render for UseModeView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let hue = self.accent_hue;
         let selected_count = self.selected_presets.len();
         let apply_label = if selected_count > 1 {
             ui_text::text_with(
@@ -1111,6 +1140,62 @@ impl gpui::Render for UseModeView {
             ui_text::text("toolbar.apply")
         };
         let apply_enabled = selected_count > 0;
+
+        // ── titlebar (original .titlebar: 36px, bg-secondary) ──
+        // Self-drawn (the window is created with a transparent
+        // titlebar): accent dot + title on the left, native drag
+        // areas in between, and the three caption buttons on the
+        // right as OS window-control hitboxes (see win_caption_btn).
+        let titlebar = div()
+            .flex()
+            .items_center()
+            .h(px(36.))
+            .flex_none()
+            .bg(bg_secondary())
+            .border_b_1()
+            .border_color(border_color())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .pl(px(12.))
+                    .pr(px(8.))
+                    .h_full()
+                    .flex_none()
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(
+                        div()
+                            .size(px(8.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(accent(hue)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_secondary())
+                            .whitespace_nowrap()
+                            .child(ui_text::text("app.title")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            .child(win_caption_btn("win-min", WindowControlArea::Min))
+            .child(win_caption_btn(
+                if window.is_maximized() {
+                    "win-restore"
+                } else {
+                    "win-max"
+                },
+                WindowControlArea::Max,
+            ))
+            .child(win_caption_btn("win-close", WindowControlArea::Close));
 
         // ── toolbar (original .toolbar: 48px, bg-secondary) ──
         // Left, in index.html order: five ghost icon buttons (language,
@@ -1258,35 +1343,21 @@ impl gpui::Render for UseModeView {
         // satisfying the uniform-height constraint. The old list
         // container's 4px top padding is kept on the wrapper;
         // uniform_list has no end-of-scroll padding, so the old 4px
-        // bottom padding is dropped (see PREP2.md, round 4).
-        let skin_list = div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .pt(px(4.))
-            .child(
-                uniform_list(
-                    "skin-list",
-                    self.filtered_skins.len(),
-                    cx.processor(|this, range: Range<usize>, _window, cx| {
-                        range
-                            .map(|rix| this.render_skin_row(rix, cx))
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(self.skin_scroll.clone())
-                .size_full(),
+        // bottom padding is dropped (see PREP2.md, round 4). No
+        // scrollbar is drawn: the original hides the scrollbars of
+        // both lists (round 5 removed the round-4 overlays).
+        let skin_list = div().flex_1().min_h_0().w_full().pt(px(4.)).child(
+            uniform_list(
+                "skin-list",
+                self.filtered_skins.len(),
+                cx.processor(|this, range: Range<usize>, _window, cx| {
+                    range
+                        .map(|rix| this.render_skin_row(rix, cx))
+                        .collect::<Vec<_>>()
+                }),
             )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .bottom_0()
-                    .w(px(16.))
-                    .child(Scrollbar::vertical(&self.skin_scroll)),
-            );
+            .size_full(),
+        );
         let sidebar = div()
             .flex()
             .flex_col()
@@ -1347,262 +1418,260 @@ impl gpui::Render for UseModeView {
             .child(skin_list);
 
         // ── main area ──
-        let main_area: gpui::AnyElement =
-            if self.selected_skin.is_none() {
-                let (title, desc) = if self.cfg.osu_path.is_none() {
-                    (
-                        ui_text::text("app.pathUnset"),
-                        ui_text::text("welcome.setPathFirst"),
-                    )
-                } else {
-                    (
-                        ui_text::text("welcome.noSkinsTitle"),
-                        ui_text::text("welcome.noSkinsDesc"),
-                    )
-                };
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .justify_center()
-                    .p(px(40.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .w_full()
-                            .max_w(px(520.))
-                            .p(px(32.))
-                            .gap_2()
-                            .bg(bg_secondary())
-                            .border_1()
-                            .border_color(border_color())
-                            .rounded(px(12.))
-                            .child(
-                                div()
-                                    .text_size(px(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(text_primary())
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .text_color(text_secondary())
-                                    .child(desc),
-                            ),
-                    )
-                    .into_any_element()
+        let main_area: gpui::AnyElement = if self.selected_skin.is_none() {
+            let (title, desc) = if self.cfg.osu_path.is_none() {
+                (
+                    ui_text::text("app.pathUnset"),
+                    ui_text::text("welcome.setPathFirst"),
+                )
             } else {
-                // ── preset selector (original .preset-selector) ──
-                let mut header = div()
-                    .flex()
-                    .items_end()
-                    .justify_between()
-                    .gap_4()
-                    .flex_none()
-                    .mb(px(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .text_size(px(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(text_primary())
-                                    .child(ui_text::text("selector.heading")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(text_muted())
-                                    .child(ui_text::text("selector.headingHint")),
-                            ),
-                    );
-                if !self.custom_text1.is_empty() || !self.custom_text2.is_empty() {
-                    // .preset-selector__skin-meta: right-aligned lines
-                    // (12px, 600) with a 3px bar on the right edge.
-                    let mut lines = div().flex().flex_col().min_w_0();
-                    for line in [&self.custom_text1, &self.custom_text2] {
-                        if !line.is_empty() {
-                            lines = lines.child(
-                                div()
-                                    .truncate()
-                                    .text_right()
-                                    .text_size(px(12.))
-                                    .line_height(px(18.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(text_secondary())
-                                    .child(line.clone()),
-                            );
-                        }
-                    }
-                    header = header.child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .min_w_0()
-                            .max_w(px(480.))
-                            .child(lines)
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(px(3.))
-                                    .rounded(px(2.))
-                                    .bg(border_color()),
-                            ),
-                    );
-                }
-
-                let list_content: gpui::AnyElement = if self.rows.is_empty() {
+                (
+                    ui_text::text("welcome.noSkinsTitle"),
+                    ui_text::text("welcome.noSkinsDesc"),
+                )
+            };
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .justify_center()
+                .p(px(40.))
+                .child(
                     div()
                         .flex()
                         .flex_col()
                         .items_center()
-                        .justify_center()
                         .w_full()
-                        .h_full()
+                        .max_w(px(520.))
+                        .p(px(32.))
                         .gap_2()
+                        .bg(bg_secondary())
+                        .border_1()
+                        .border_color(border_color())
+                        .rounded(px(12.))
                         .child(
                             div()
-                                .text_size(px(14.))
+                                .text_size(px(16.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(text_primary())
-                                .child(ui_text::text("selector.none")),
+                                .child(title),
                         )
                         .child(
                             div()
                                 .text_size(px(13.))
                                 .text_color(text_secondary())
-                                .child(ui_text::text("selector.noneHint")),
+                                .child(desc),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            // ── preset selector (original .preset-selector) ──
+            let mut header = div()
+                .flex()
+                .items_end()
+                .justify_between()
+                .gap_4()
+                .flex_none()
+                .mb(px(16.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_primary())
+                                .child(ui_text::text("selector.heading")),
                         )
-                        .into_any_element()
-                } else {
-                    v_virtual_list(
-                        cx.entity(),
-                        "preset-list",
-                        self.row_sizes.clone(),
-                        |this, range: Range<usize>, _window, cx| {
-                            range
-                                .map(|ix| this.render_preset_row(ix, cx))
-                                .collect::<Vec<_>>()
-                        },
-                    )
-                    .track_scroll(&self.preset_scroll)
-                    .size_full()
-                    .into_any_element()
-                };
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(text_muted())
+                                .child(ui_text::text("selector.headingHint")),
+                        ),
+                );
+            if !self.custom_text1.is_empty() || !self.custom_text2.is_empty() {
+                // .preset-selector__skin-meta: right-aligned lines
+                // (12px, 600) with a 3px bar on the right edge.
+                let mut lines = div().flex().flex_col().min_w_0();
+                for line in [&self.custom_text1, &self.custom_text2] {
+                    if !line.is_empty() {
+                        lines = lines.child(
+                            div()
+                                .truncate()
+                                .text_right()
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_secondary())
+                                .child(line.clone()),
+                        );
+                    }
+                }
+                header = header.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .min_w_0()
+                        .max_w(relative(0.40))
+                        .child(lines)
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(3.))
+                                .rounded(px(2.))
+                                .bg(border_color()),
+                        ),
+                );
+            }
 
+            let list_content: gpui::AnyElement = if self.rows.is_empty() {
                 div()
                     .flex()
                     .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .px(px(16.))
-                    .pt(px(24.))
-                    .pb(px(24.))
-                    .child(header)
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .h_full()
+                    .gap_2()
                     .child(
-                        // .preset-selector__body: list + divider + panel.
                         div()
-                            .flex()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .child(
-                                // The container padding (8px vertical,
-                                // 12px right) now sits on the wrapper
-                                // instead of the scrolled content, so it
-                                // stays fixed while rows scroll under it
-                                // (see PREP2.md, round 4).
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .min_h_0()
-                                    .pt(px(8.))
-                                    .pr(px(12.))
-                                    .pb(px(8.))
-                                    .child(list_content)
-                                    .when(!self.rows.is_empty(), |el| {
-                                        el.child(
-                                            div()
-                                                .absolute()
-                                                .top_0()
-                                                .right_0()
-                                                .bottom_0()
-                                                .w(px(16.))
-                                                .child(Scrollbar::vertical(&self.preset_scroll)),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                // .preset-selector__divider (draggable in
-                                // the original; static here).
-                                div().flex().flex_col().flex_none().py(px(8.)).child(
-                                    div().w(px(4.)).flex_1().rounded(px(2.)).bg(border_color()),
-                                ),
-                            )
-                            .child(
-                                // .preset-preview-panel in its empty state:
-                                // centred hint text. Hover previews are a
-                                // later milestone.
-                                div()
-                                    .w(relative(0.40))
-                                    .flex_none()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .justify_center()
-                                    .p(px(20.))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.))
-                                                    .text_color(text_muted())
-                                                    .child(ui_text::text("selector.hoverHint")),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.))
-                                                    .text_color(text_muted())
-                                                    .child(ui_text::text("selector.hoverHint2")),
-                                            )
-                                            .child(div().h(px(20.)))
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.))
-                                                    .text_color(text_muted())
-                                                    .child(ui_text::text("selector.clickSelect")),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.))
-                                                    .text_color(text_muted())
-                                                    .child(ui_text::text(
-                                                        "selector.rightClickShortcut",
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.))
-                                                    .text_color(text_muted())
-                                                    .child(ui_text::text("selector.ctrlMulti")),
-                                            ),
-                                    ),
-                            ),
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_primary())
+                            .child(ui_text::text("selector.none")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(text_secondary())
+                            .child(ui_text::text("selector.noneHint")),
                     )
                     .into_any_element()
+            } else {
+                v_virtual_list(
+                    cx.entity(),
+                    "preset-list",
+                    self.row_sizes.clone(),
+                    |this, range: Range<usize>, _window, cx| {
+                        range
+                            .map(|ix| this.render_preset_row(ix, cx))
+                            .collect::<Vec<_>>()
+                    },
+                )
+                .size_full()
+                .into_any_element()
             };
+
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .px(px(16.))
+                .pt(px(24.))
+                .pb(px(24.))
+                .child(header)
+                .child(
+                    // .preset-selector__body: list + divider + panel.
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .child(
+                            // The container padding (8px vertical,
+                            // 12px right) now sits on the wrapper
+                            // instead of the scrolled content, so it
+                            // stays fixed while rows scroll under it
+                            // (see PREP2.md, round 4).
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .pt(px(8.))
+                                .pr(px(12.))
+                                .pb(px(8.))
+                                .child(list_content),
+                        )
+                        .child(
+                            // .preset-selector__divider: hover turns
+                            // it accent-coloured; dragging it to
+                            // resize the panel is not implemented
+                            // (see PREP2.md).
+                            div().flex().flex_col().flex_none().py(px(8.)).child(
+                                div()
+                                    .w(px(4.))
+                                    .flex_1()
+                                    .rounded(px(2.))
+                                    .bg(border_color())
+                                    .hover(move |el| el.bg(accent(hue))),
+                            ),
+                        )
+                        .child(
+                            // .preset-preview-panel in its empty state:
+                            // centred hint text. Hover previews are a
+                            // later milestone.
+                            div()
+                                .w(relative(0.40))
+                                .flex_none()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .p(px(20.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .line_height(relative(1.5))
+                                                .text_color(text_muted())
+                                                .child(ui_text::text("selector.hoverHint")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .line_height(relative(1.5))
+                                                .text_color(text_muted())
+                                                .child(ui_text::text("selector.hoverHint2")),
+                                        )
+                                        .child(div().h(px(20.)))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .line_height(relative(1.5))
+                                                .text_color(text_muted())
+                                                .child(ui_text::text("selector.clickSelect")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .line_height(relative(1.5))
+                                                .text_color(text_muted())
+                                                .child(ui_text::text(
+                                                    "selector.rightClickShortcut",
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .line_height(relative(1.5))
+                                                .text_color(text_muted())
+                                                .child(ui_text::text("selector.ctrlMulti")),
+                                        ),
+                                ),
+                        ),
+                )
+                .into_any_element()
+        };
 
         div()
             .flex()
@@ -1612,6 +1681,7 @@ impl gpui::Render for UseModeView {
             .text_color(text_primary())
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev, window, cx| this.handle_key_down(ev, window, cx)))
+            .child(titlebar)
             .child(toolbar)
             .child(
                 div()
@@ -1657,8 +1727,12 @@ fn main() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(1140.), px(638.))),
                     titlebar: Some(TitlebarOptions {
+                        // The real title stays set (taskbar / Alt+Tab
+                        // show it), but the visible bar is self-drawn
+                        // in render() to reproduce the original's
+                        // custom titlebar (round 5).
                         title: Some(ui_text::text("app.title").into()),
-                        appears_transparent: false,
+                        appears_transparent: true,
                         traffic_light_position: None,
                     }),
                     ..Default::default()
