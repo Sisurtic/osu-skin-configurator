@@ -431,6 +431,9 @@ impl UseModeView {
     fn new(startup: Startup, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle);
+        // One-time install of the WM_NCLBUTTONDOWN interception the
+        // titlebar drag relies on (round 7, see window_native.rs).
+        window_native::ensure_titlebar_subclass(window);
         let skin_search = cx
             .new(|cx| InputState::new(window, cx).placeholder(ui_text::text("sidebar.searchSkin")));
         let subscriptions =
@@ -493,7 +496,11 @@ impl UseModeView {
     /// 8 px), because the platform click count keeps incrementing
     /// past two for repeated clicks at the same spot. The top 7 px
     /// stay with the platform's top-edge resize handling while the
-    /// window is not maximised.
+    /// window is not maximised. Round 7: the posted caption press
+    /// can no longer re-enter this handler as a synthetic second
+    /// click — `window_native`'s subclass forwards it to
+    /// `DefWindowProcW` before GPUI can re-dispatch it — so one
+    /// physical press reaches this handler exactly once.
     fn handle_titlebar_mouse_down(&mut self, ev: &MouseDownEvent, window: &Window) {
         if !window_native::is_native_maximized(window) && f32::from(ev.position.y) <= 7.0 {
             return;
@@ -1217,6 +1224,11 @@ impl gpui::Render for UseModeView {
         // `WindowControlArea` hitboxes never fired on the user's
         // machine, leaving the whole bar dead. A right-click on the
         // drag area pops the native system menu, like FlyingPan.
+        // Round 7: brand and drag area are a single element carrying
+        // the only titlebar mouse handlers (FlyingPan likewise
+        // mounts its drag handler on exactly one element), and the
+        // caption buttons stay siblings outside it so their presses
+        // can never reach the drag handler.
         let titlebar = div()
             .flex()
             .items_center()
@@ -1227,14 +1239,14 @@ impl gpui::Render for UseModeView {
             .border_color(border_color())
             .child(
                 div()
-                    .id("tb-brand")
+                    .id("tb-drag")
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .pl(px(12.))
                     .pr(px(8.))
                     .h_full()
-                    .flex_none()
+                    .flex_1()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, ev, window, _| {
@@ -1259,21 +1271,6 @@ impl gpui::Render for UseModeView {
                             .whitespace_nowrap()
                             .child(ui_text::text("app.title")),
                     ),
-            )
-            .child(
-                div()
-                    .id("tb-drag")
-                    .flex_1()
-                    .h_full()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, ev, window, _| {
-                            this.handle_titlebar_mouse_down(ev, window);
-                        }),
-                    )
-                    .on_mouse_down(MouseButton::Right, |_, window, _| {
-                        window_native::show_native_system_menu(window);
-                    }),
             )
             .child(win_caption_btn(
                 "win-btn-min",

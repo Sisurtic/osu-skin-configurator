@@ -11,6 +11,16 @@
 //! elements, and every window action is *posted*, never sent
 //! synchronously, so no modal size/move loop can re-enter GPUI's
 //! event dispatch while it holds a borrow.
+//!
+//! Round 7: one half of FlyingPan's mechanism was still missing —
+//! its window subclass that forwards `WM_NCLBUTTONDOWN` (caption /
+//! resize hits) straight to `DefWindowProcW`. Without it, GPUI
+//! 0.2.2's own window proc translates that very message back into
+//! an application-level `MouseDownEvent` with an incremented click
+//! count, so the drag press re-entered the titlebar handler as a
+//! synthetic second click and toggled maximise on every press.
+//! `ensure_titlebar_subclass` below ports that single interception
+//! arm (FlyingPan `resize_subclass_proc`, `ui/backdrop.rs`).
 
 use gpui::Window;
 
@@ -27,6 +37,76 @@ pub(crate) fn get_hwnd(window: &Window) -> Option<isize> {
     match handle.as_raw() {
         RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
         _ => None,
+    }
+}
+
+/// Install the titlebar message subclass (Windows only,
+/// idempotent per HWND). See the module docs for why the
+/// `WM_NCLBUTTONDOWN` interception is required: it keeps the
+/// posted caption press inside the platform's default handling —
+/// exactly the arm FlyingPan's `ensure_window_subclass` installs
+/// on the user's machine — instead of letting GPUI re-dispatch it
+/// to the app as a second mouse press.
+pub(crate) fn ensure_titlebar_subclass(window: &Window) {
+    #[cfg(windows)]
+    {
+        if let Some(hwnd) = get_hwnd(window) {
+            unsafe { ensure_nc_down_subclass(hwnd) };
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+    }
+}
+
+#[cfg(windows)]
+const WM_NCDESTROY: u32 = 0x0082;
+#[cfg(windows)]
+const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+#[cfg(windows)]
+const HTCAPTION: usize = 2;
+#[cfg(windows)]
+const HTLEFT: usize = 10;
+#[cfg(windows)]
+const HTBOTTOMRIGHT: usize = 17;
+#[cfg(windows)]
+const TITLEBAR_SUBCLASS_ID: usize = 0x4F53_4307; // "OSC\x07"
+
+#[cfg(windows)]
+unsafe fn ensure_nc_down_subclass(hwnd: isize) {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    static INSTALLED_HWND: AtomicIsize = AtomicIsize::new(0);
+    if INSTALLED_HWND.swap(hwnd, Ordering::SeqCst) != hwnd {
+        let _ = unsafe {
+            SetWindowSubclass(hwnd, Some(nc_down_subclass_proc), TITLEBAR_SUBCLASS_ID, 0)
+        };
+    }
+}
+
+/// The one-arm port of FlyingPan's `resize_subclass_proc`:
+/// caption and resize-zone non-client presses go straight to
+/// `DefWindowProcW`, skipping GPUI's dispatch of the message as
+/// an application mouse event; everything else continues down
+/// the subclass chain untouched.
+#[cfg(windows)]
+unsafe extern "system" fn nc_down_subclass_proc(
+    hwnd: isize,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    _subclass_id: usize,
+    _ref_data: usize,
+) -> isize {
+    match msg {
+        WM_NCLBUTTONDOWN if wparam == HTCAPTION || (HTLEFT..=HTBOTTOMRIGHT).contains(&wparam) => unsafe {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        },
+        WM_NCDESTROY => unsafe {
+            let _ = RemoveWindowSubclass(hwnd, Some(nc_down_subclass_proc), TITLEBAR_SUBCLASS_ID);
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        },
+        _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
     }
 }
 
@@ -161,6 +241,16 @@ struct Point {
 }
 
 #[cfg(windows)]
+type SubclassProc = unsafe extern "system" fn(
+    hwnd: isize,
+    u_msg: u32,
+    w_param: usize,
+    l_param: isize,
+    u_id_subclass: usize,
+    dw_ref_data: usize,
+) -> isize;
+
+#[cfg(windows)]
 #[link(name = "user32")]
 extern "system" {
     fn ReleaseCapture() -> i32;
@@ -168,4 +258,22 @@ extern "system" {
     fn ShowWindowAsync(hwnd: isize, cmd_show: i32) -> i32;
     fn IsZoomed(hwnd: isize) -> i32;
     fn GetCursorPos(lp_point: *mut Point) -> i32;
+    fn DefWindowProcW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
+}
+
+#[cfg(windows)]
+#[link(name = "comctl32")]
+extern "system" {
+    fn SetWindowSubclass(
+        hwnd: isize,
+        pfn_subclass: Option<SubclassProc>,
+        u_id_subclass: usize,
+        dw_ref_data: usize,
+    ) -> i32;
+    fn RemoveWindowSubclass(
+        hwnd: isize,
+        pfn_subclass: Option<SubclassProc>,
+        u_id_subclass: usize,
+    ) -> i32;
+    fn DefSubclassProc(hwnd: isize, u_msg: u32, w_param: usize, l_param: isize) -> isize;
 }

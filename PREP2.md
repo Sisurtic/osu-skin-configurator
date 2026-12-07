@@ -511,3 +511,43 @@ FlyingPan（`apps/flyingpan`）在用户同一台机器上标题栏工作正常�
 - `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc`（假 MSVC 垫片，方法同前）：**零错误、零警告**。
 - `cargo check --workspace --all-targets --profile release-fast --target x86_64-pc-windows-msvc`：**零错误、零警告**。
 - 链接与真机行为仍需用户跑 Run-GPUI.bat 验收：重点确认三键可点、标题栏可拖（含贴靠与双击最大化）、右键系统菜单、且边缘缩放不回归。
+
+## 修复（第 7 轮）：标题栏单击即最大化——补上 FlyingPan 子类的 WM_NCLBUTTONDOWN 拦截
+
+### 一、根因（证实，非推测）
+
+用户真机现象：第 6 轮新标题栏上**单击一下就直接切换最大化**，100% 复现。根因在 gpui 0.2.2 平台源码里有实证（`gpui-0.2.2/src/platform/windows/events.rs`）：
+
+- 第 63 行：`WM_NCLBUTTONDBLCLK | WM_NCLBUTTONDOWN => self.handle_nc_mouse_down_msg(...)`——GPUI 的窗口过程把非客户区左键按下当作一条应用级鼠标按下处理；
+- `handle_nc_mouse_down_msg` 内先 `click_state.update(button, physical_point)`（共享点击计数自增），再把一条完整的 `MouseDownEvent` 派发进应用。
+
+于是每次物理单击的时序是：
+
+1. 物理按下（客户区 `WM_LBUTTONDOWN`）→ 派发 `MouseDownEvent(click_count=1)` → 本应用 handler 判非双击 → 记录 `last_titlebar_click` → `start_native_drag` 投递 `WM_NCLBUTTONDOWN/HTCAPTION`；
+2. 投递的消息到达 GPUI 窗口过程 → 被再次派发为第二条 `MouseDownEvent`，且位置相同、计数已自增为 **2**；
+3. handler 二次进入：`ev.click_count == 2` 与自维护判定（间隔≈0ms、位移≈0px）**同时**满足双击 → 清状态并 `toggle_native_maximize`。
+
+单击变最大化是这条链的必然结果，与点击速度、位置无关。
+
+### 二、任务给的嫌疑逐条核对
+
+- **嫌疑 1（嵌套冒泡重复调用）：证伪。** 第 6 轮的 `tb-brand` 与 `tb-drag` 是 flex 行内的**同级不重叠**元素，GPUI 按命中路径派发，任一物理按下至多命中其中一个的 handler，不存在一次点击两次调用。真正的二次调用来自平台对投递消息的再派发（见上）。
+- **嫌疑 2（状态初值）：证伪。** `last_titlebar_click` 初始化为 `None`（视图构造处），不存在「启动后第一击落入 450ms 窗口」。
+- **与 FlyingPan 的真实差异：** 其 `handle_titlebar_mouse_down` 与本应用**逐行相同**（含 450ms/8px 自维护判定、`platform_click_is_double` 本身就是 `click_count == 2`、初值同为 `None`、触发后清状态）。它不出问题的原因不在算法，而在它多装了一层：第 6 轮只搬了它的「普通回调 + 异步消息」一半，漏了 `ui/backdrop.rs` 的窗口子类 `resize_subclass_proc`——其中 `WM_NCLBUTTONDOWN if wparam == HTCAPTION || (HTLEFT..=HTBOTTOMRIGHT).contains(&wparam) => DefWindowProcW(...)` 一臂在 GPUI 窗口过程**之前**截走该消息（子类过程先于原窗口过程执行），GPUI 永远看不到这条投递消息，其注释原文即「直通 DefWindowProcW，跳过 GPUI 无效命中」。本应用第 6 轮的 `window_native.rs` 是「同构子集」，恰好把这一臂排除在外。
+
+### 三、修法
+
+- **window_native.rs**：新增 `ensure_titlebar_subclass(window)`（对应 FlyingPan 的 `ensure_window_subclass` 入口，静态 `AtomicIsize` 保证每 HWND 只装一次），子类过程 `nc_down_subclass_proc` 只移植上述一臂：`WM_NCLBUTTONDOWN` 的 HTCAPTION/缩放热区直通 `DefWindowProcW`，其余消息原样走 `DefSubclassProc`；`WM_NCDESTROY` 时自卸子类（与 FlyingPan 同臂处理一致）。子类 ID 取本应用独立值 `0x4F53_4307`。FlyingPan 子类的其余臂（`WM_NCCALCSIZE` 顶线修复、`WM_NCHITTEST` 顶部/角热区、`WM_MOVE` 拖拽期合并）与本问题无关，未搬，避免引入未验证行为。
+- **main.rs**：`UseModeView::new` 里在窗口聚焦后调用一次 `ensure_titlebar_subclass`；顺带按 FlyingPan 的挂载结构收敛——品牌区与拖拽区合并为**单一元素**（`tb-drag`，含圆点+标题视觉子元素）承载唯一的 Left/Right `on_mouse_down`，三键仍是其同级元素、在拖拽面之外，按钮按下不可能进入拖拽 handler。
+- **双击状态机未动一字**（本就是 FlyingPan 算法）：单击→记录+原生拖拽；真双击（平台第 2 击或自维护判定）→切换最大化并立即清状态，第三击是新一轮单击序列，不连环触发。右键系统菜单、未最大化时顶部 7px 放行边缘缩放均不受影响。
+
+### 四、与 FlyingPan 的一致性
+
+判定算法、状态字段、初值、清状态时机：与 FlyingPan 逐行一致（第 6 轮已如此，本轮未改）；消息截获：本轮补齐后与 FlyingPan 同机制、同消息、同去向（`DefWindowProcW`）；挂载结构：单一拖拽元素 + 按钮在外，与 FlyingPan 同构。两条腿（客户区普通事件、子类截获后的平台默认处理）均为已在该用户机器上证实可用的机制。
+
+### 五、验证
+
+- `cargo fmt --all` 已跑。
+- `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc`（假 MSVC 垫片，方法同前）：**零错误、零警告**。
+- `cargo check --workspace --all-targets --profile release-fast --target x86_64-pc-windows-msvc`：**零错误、零警告**。
+- 真机验收口径（跑新 Run-GPUI.bat）：标题栏单击只拖动不最大化；双击切换一次最大化/还原；连点第三下不连环切换；右键仍弹系统菜单；顶部 7px 与左/下/右边缘缩放不回归。
