@@ -9,6 +9,21 @@ members = [
 # Version pins shared by the shell. gpui / gpui-component combination is the
 # exact one FlyingPan uses and has verified on Windows (see PREP2.md):
 # gpui 0.2.2 (crates.io) + gpui-component 0.5.x (resolves to 0.5.1).
+# Round-3 performance profile: full release optimisation (opt-level 3)
+# with debug-assertions kept ON. Reason: gpui 0.2.2 precompiles its
+# DirectX shaders with fxc.exe at build time only when debug-assertions
+# are OFF, and its build script panics ("Failed to find fxc.exe") when
+# fxc is not on PATH / in the one SDK folder it probes. With assertions
+# on, gpui compiles the shaders at runtime instead — the same path the
+# debug builds of rounds 1-2 already ran fine — while all code still
+# gets release optimisation. (A RUSTFLAGS=-C debug-assertions=on
+# attempt failed: gpui_macros gates a proc-macro on the host's
+# debug_assertions, which RUSTFLAGS does not set consistently; a
+# profile sets it for host and target units alike.) See PREP2.md §"修复（第 3 轮）".
+[profile.release-fast]
+inherits = "release"
+debug-assertions = true
+
 [workspace.dependencies]
 gpui = "0.2.2"
 gpui-component = "0.5.0"

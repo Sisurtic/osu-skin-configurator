@@ -18,9 +18,10 @@ use std::path::PathBuf;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, relative, size, svg, App, AppContext, Application, Bounds, Context, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, px, relative, size, svg, App, AppContext, Application, Bounds, Context, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
+    WindowOptions,
 };
 use gpui_component::{
     input::{Input, InputEvent, InputState},
@@ -372,11 +373,23 @@ struct UseModeView {
     custom_text2: String,
     skin_search: gpui::Entity<InputState>,
     skin_query: String,
+    /// Indices into `skins` passing the search filter. Recomputed only
+    /// when the skin list or the query changes (rescan / keystroke),
+    /// never per frame — render() used to re-run the lowercase substring
+    /// filter over every skin on every render, which (stacked on the
+    /// debug build) was a visible chunk of the round-3 lag.
+    filtered_skins: Vec<usize>,
+    /// Root focus handle: the original routed all program shortcuts
+    /// through a document-level keydown listener; here the root view
+    /// holds focus (when no input does) and does the same routing.
+    focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl UseModeView {
     fn new(startup: Startup, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle);
         let skin_search = cx
             .new(|cx| InputState::new(window, cx).placeholder(ui_text::text("sidebar.searchSkin")));
         let subscriptions =
@@ -384,6 +397,7 @@ impl UseModeView {
                 cx.subscribe(&skin_search, |this, state, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
                         this.skin_query = state.read(cx).value().to_string();
+                        this.refilter();
                         cx.notify();
                     }
                 }),
@@ -405,10 +419,13 @@ impl UseModeView {
             custom_text2: String::new(),
             skin_search,
             skin_query: String::new(),
+            filtered_skins: Vec::new(),
+            focus_handle,
             _subscriptions: subscriptions,
         };
         if let Some(osu_path) = this.cfg.osu_path.clone() {
             this.skins = skin_scanner::scan_skins(&osu_path);
+            this.refilter();
             let initial = this
                 .cfg
                 .last_skin
@@ -423,6 +440,19 @@ impl UseModeView {
             this.status_is_error = true;
         }
         this
+    }
+
+    /// Recompute the search-filtered skin index list. Called only on
+    /// skin-list or query changes; render() reads the cache.
+    fn refilter(&mut self) {
+        let query = self.skin_query.trim().to_lowercase();
+        self.filtered_skins = self
+            .skins
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| query.is_empty() || s.name.to_lowercase().contains(&query))
+            .map(|(ix, _)| ix)
+            .collect();
     }
 
     fn set_status(&mut self, msg: String, is_error: bool) {
@@ -476,6 +506,7 @@ impl UseModeView {
     fn rescan(&mut self, cx: &mut Context<Self>) {
         if let Some(osu_path) = self.cfg.osu_path.clone() {
             self.skins = skin_scanner::scan_skins(&osu_path);
+            self.refilter();
             if let Some(name) = self.selected_skin.clone() {
                 if self.skins.iter().any(|s| s.name == name) {
                     self.load_skin(&name);
@@ -484,6 +515,170 @@ impl UseModeView {
             self.set_status(ui_text::text("toast.skinsRefreshed"), false);
         }
         cx.notify();
+    }
+
+    /// Feedback for controls whose feature is not implemented in the
+    /// GPUI build yet. Round 2 shipped these as dead buttons (icon
+    /// only, no handler); a click must at least say so.
+    fn not_implemented(&mut self, cx: &mut Context<Self>) {
+        self.set_status(ui_text::text("toast.notImplemented"), false);
+        cx.notify();
+    }
+
+    /// Toolbar language button: real zh-CN ↔ en toggle. Language state
+    /// lives in osc-core's i18n; the choice is persisted as cfg.locale
+    /// (the same field the Tauri app stored) and the search box
+    /// placeholder is re-localised in place.
+    fn toggle_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = if i18n::current() == "zh-CN" {
+            "en"
+        } else {
+            "zh-CN"
+        };
+        i18n::set_locale(next);
+        self.cfg.locale = Some(next.to_string());
+        config_store::save(&self.config_dir, &self.cfg);
+        self.skin_search.update(cx, |state, cx| {
+            state.set_placeholder(ui_text::text("sidebar.searchSkin"), window, cx)
+        });
+        cx.notify();
+    }
+
+    /// Escape layer 3 in the original (app.js): drop the skin
+    /// selection and return to the welcome state, clearing last_skin.
+    fn deselect_skin(&mut self, cx: &mut Context<Self>) {
+        self.selected_skin = None;
+        self.skin_path = None;
+        self.skin_data = None;
+        self.rows = Vec::new();
+        self.selected_presets.clear();
+        self.custom_text1.clear();
+        self.custom_text2.clear();
+        self.accent_hue = DEFAULT_ACCENT_HUE;
+        if self.cfg.last_skin.is_some() {
+            self.cfg.last_skin = None;
+            config_store::save(&self.config_dir, &self.cfg);
+        }
+        cx.notify();
+    }
+
+    // ── In-app keyboard shortcuts ────────────────────────────────────
+    // Verified against the original: shortcuts.js DEFAULTS (bindings
+    // user-customisable via config shortcut_bindings) + the app.js
+    // document keydown router. Use mode has exactly three program
+    // shortcuts — refresh (Ctrl+R), toggle-mode (Ctrl+E), apply
+    // (Space) — plus the layered Escape below. The preset/group badge
+    // keys are NOT in-app shortcuts: the original registered them as
+    // OS-level Tauri global shortcuts, which this build does not have
+    // yet (osc-platform global_shortcut is still a draft).
+
+    fn binding_for(&self, id: &str) -> Option<String> {
+        if let Some(v) = self.cfg.shortcut_bindings.get(id).and_then(|v| v.as_str()) {
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+        match id {
+            "refresh" => Some("Ctrl+R".to_string()),
+            "toggle-mode" => Some("Ctrl+E".to_string()),
+            "apply" => Some("Space".to_string()),
+            _ => None,
+        }
+    }
+
+    /// shortcuts.js keyToString(): canonical "Ctrl+Shift+A"-style
+    /// string for an event; None for bare modifier presses.
+    fn key_event_string(ev: &KeyDownEvent) -> Option<String> {
+        let ks = &ev.keystroke;
+        match ks.key.to_lowercase().as_str() {
+            "control" | "shift" | "alt" | "meta" => return None,
+            _ => {}
+        }
+        let mut parts: Vec<&str> = Vec::new();
+        if ks.modifiers.control || ks.modifiers.platform {
+            parts.push("Ctrl");
+        }
+        if ks.modifiers.alt {
+            parts.push("Alt");
+        }
+        if ks.modifiers.shift {
+            parts.push("Shift");
+        }
+        let key_name = match ks.key.as_str() {
+            " " | "space" => "Space".to_string(),
+            k if k.chars().count() == 1 => k.to_uppercase(),
+            k => k.to_string(),
+        };
+        let mut all: Vec<String> = parts.iter().map(|s| s.to_string()).collect();
+        all.push(key_name);
+        Some(all.join("+"))
+    }
+
+    /// shortcuts.js normalize(): order- and case-insensitive compare.
+    fn normalize_binding(s: &str) -> String {
+        let mut parts: Vec<String> = s
+            .split('+')
+            .map(|p| p.trim().to_lowercase())
+            .filter(|p| !p.is_empty())
+            .collect();
+        parts.sort();
+        parts.join("+")
+    }
+
+    fn match_action(&self, ev: &KeyDownEvent) -> Option<&'static str> {
+        let norm = Self::normalize_binding(&Self::key_event_string(ev)?);
+        for id in ["refresh", "toggle-mode", "apply"] {
+            if let Some(bound) = self.binding_for(id) {
+                if Self::normalize_binding(&bound) == norm {
+                    return Some(id);
+                }
+            }
+        }
+        None
+    }
+
+    fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let search_focused = self
+            .skin_search
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        // Use-mode Escape is layered (app.js): clear the preset
+        // selection first, then deselect the skin. While the search
+        // input is focused, Escape keeps the input's own behaviour
+        // (the original's focusable-target guard).
+        if ev.keystroke.key == "escape" {
+            if search_focused {
+                return;
+            }
+            if !self.selected_presets.is_empty() {
+                self.selected_presets.clear();
+                cx.notify();
+            } else if self.selected_skin.is_some() {
+                self.deselect_skin(cx);
+            }
+            return;
+        }
+        // Program shortcuts are inert until a skin is selected (app.js
+        // early return), and Space / Ctrl+E yield to a focused input
+        // (the original's isInput guard); Ctrl+R fires regardless.
+        if self.selected_skin.is_none() {
+            return;
+        }
+        match self.match_action(ev) {
+            Some("refresh") => self.rescan(cx),
+            Some("apply") => {
+                if !search_focused {
+                    self.apply_selected(cx);
+                }
+            }
+            Some("toggle-mode") => {
+                if !search_focused {
+                    self.not_implemented(cx);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn toggle_preset(&mut self, id: i64, cx: &mut Context<Self>) {
@@ -656,8 +851,14 @@ impl gpui::Render for UseModeView {
         // ── toolbar (original .toolbar: 48px, bg-secondary) ──
         // Left, in index.html order: five ghost icon buttons (language,
         // volume, shortcuts, colour variables, rescan) then the path
-        // text. Only rescan is functional in this milestone; the other
-        // four are placeholders matching the original's form.
+        // text. Language (real toggle) and rescan are functional;
+        // volume / shortcuts / colour variables answer with a
+        // not-implemented status (round 3 — they were dead in round 2).
+        // The click handler is attached unconditionally: with nothing
+        // selected, apply_selected() answers with the "select a preset
+        // first" status (round 2 attached no handler at all in the
+        // disabled state, so the button felt dead). Opacity alone
+        // carries the disabled look.
         let mut apply_btn = div()
             .id("apply-selected")
             .flex()
@@ -673,19 +874,18 @@ impl gpui::Render for UseModeView {
             .font_weight(FontWeight::MEDIUM)
             .text_color(text_primary())
             .whitespace_nowrap()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _ev, _window, cx| this.apply_selected(cx)))
             .child(icon("play", 14., text_primary()))
             .child(apply_label);
         if apply_enabled {
-            apply_btn = apply_btn
-                .cursor_pointer()
-                .hover(|el| el.bg(bg_hover()))
-                .on_click(cx.listener(|this, _ev, _window, cx| this.apply_selected(cx)));
+            apply_btn = apply_btn.hover(|el| el.bg(bg_hover()));
         } else {
             apply_btn = apply_btn.opacity(0.4);
         }
         // Mode toggle: form matches the original (secondary button,
-        // edit icon + label); edit mode is a later milestone, so the
-        // button intentionally has no action yet.
+        // edit icon + label); edit mode is a later milestone — the
+        // click reports that instead of doing nothing.
         let toggle_btn = div()
             .id("toggle-mode")
             .flex()
@@ -701,87 +901,97 @@ impl gpui::Render for UseModeView {
             .font_weight(FontWeight::MEDIUM)
             .text_color(text_primary())
             .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|el| el.bg(bg_hover()))
+            .on_click(cx.listener(|this, _ev, _window, cx| this.not_implemented(cx)))
             .child(icon("edit", 14., text_primary()))
             .child(ui_text::text("mode.edit"));
 
-        let toolbar = div()
-            .flex()
-            .items_center()
-            .h(px(48.))
-            .flex_none()
-            .px_4()
-            .gap_3()
-            .bg(bg_secondary())
-            .border_b_1()
-            .border_color(border_color())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(toolbar_icon_btn("btn-lang", "lang"))
-                    .child(toolbar_icon_btn("btn-volume", "volume"))
-                    .child(toolbar_icon_btn("btn-settings", "keyboard"))
-                    .child(toolbar_icon_btn("btn-vars", "palette"))
-                    .child(
-                        toolbar_icon_btn("btn-rescan", "refresh")
-                            .on_click(cx.listener(|this, _ev, _window, cx| this.rescan(cx))),
-                    )
-                    .child(
-                        // .toolbar__path: plain muted text (not an
-                        // input), left separator line, ellipsis.
-                        div()
-                            .max_w(px(400.))
-                            .min_w_0()
-                            .truncate()
-                            .ml(px(8.))
-                            .pl(px(10.))
-                            .border_l_1()
-                            .border_color(border_color())
-                            .text_size(px(12.))
-                            .text_color(text_muted())
-                            .child(
-                                self.cfg
-                                    .osu_path
-                                    .clone()
-                                    .unwrap_or_else(|| ui_text::text("app.pathUnset")),
-                            ),
-                    ),
-            )
-            .child(
-                // Status feedback (original: toasts; here a toolbar
-                // line — see the unequal-items table in PREP2.md).
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_right()
-                    .text_size(px(12.))
-                    .when(self.status_is_error, |el| el.text_color(danger()))
-                    .when(!self.status_is_error && !self.status.is_empty(), |el| {
-                        el.text_color(success())
-                    })
-                    .when(!self.status_is_error && self.status.is_empty(), |el| {
-                        el.text_color(text_muted())
-                    })
-                    .child(self.status.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(apply_btn)
-                    .child(toggle_btn),
-            );
+        let toolbar =
+            div()
+                .flex()
+                .items_center()
+                .h(px(48.))
+                .flex_none()
+                .px_4()
+                .gap_3()
+                .bg(bg_secondary())
+                .border_b_1()
+                .border_color(border_color())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(toolbar_icon_btn("btn-lang", "lang").on_click(
+                            cx.listener(|this, _ev, window, cx| this.toggle_language(window, cx)),
+                        ))
+                        .child(toolbar_icon_btn("btn-volume", "volume").on_click(
+                            cx.listener(|this, _ev, _window, cx| this.not_implemented(cx)),
+                        ))
+                        .child(toolbar_icon_btn("btn-settings", "keyboard").on_click(
+                            cx.listener(|this, _ev, _window, cx| this.not_implemented(cx)),
+                        ))
+                        .child(toolbar_icon_btn("btn-vars", "palette").on_click(
+                            cx.listener(|this, _ev, _window, cx| this.not_implemented(cx)),
+                        ))
+                        .child(
+                            toolbar_icon_btn("btn-rescan", "refresh")
+                                .on_click(cx.listener(|this, _ev, _window, cx| this.rescan(cx))),
+                        )
+                        .child(
+                            // .toolbar__path: plain muted text (not an
+                            // input), left separator line, ellipsis.
+                            div()
+                                .max_w(px(400.))
+                                .min_w_0()
+                                .truncate()
+                                .ml(px(8.))
+                                .pl(px(10.))
+                                .border_l_1()
+                                .border_color(border_color())
+                                .text_size(px(12.))
+                                .text_color(text_muted())
+                                .child(
+                                    self.cfg
+                                        .osu_path
+                                        .clone()
+                                        .unwrap_or_else(|| ui_text::text("app.pathUnset")),
+                                ),
+                        ),
+                )
+                .child(
+                    // Status feedback (original: toasts; here a toolbar
+                    // line — see the unequal-items table in PREP2.md).
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_right()
+                        .text_size(px(12.))
+                        .when(self.status_is_error, |el| el.text_color(danger()))
+                        .when(!self.status_is_error && !self.status.is_empty(), |el| {
+                            el.text_color(success())
+                        })
+                        .when(!self.status_is_error && self.status.is_empty(), |el| {
+                            el.text_color(text_muted())
+                        })
+                        .child(self.status.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(apply_btn)
+                        .child(toggle_btn),
+                );
 
         // ── sidebar (original .sidebar: 280px, bg-secondary) ──
-        let query = self.skin_query.trim().to_lowercase();
+        // Iterates the cached filtered index list (see refilter()).
         let mut skin_list = div().flex().flex_col().w_full().py_1();
-        for (ix, skin) in self.skins.iter().enumerate() {
-            if !query.is_empty() && !skin.name.to_lowercase().contains(&query) {
-                continue;
-            }
+        for &ix in &self.filtered_skins {
+            let skin = &self.skins[ix];
             let is_selected = self.selected_skin.as_deref() == Some(skin.name.as_str());
             let name = skin.name.clone();
             skin_list = skin_list.child(
@@ -1298,6 +1508,8 @@ impl gpui::Render for UseModeView {
             .size_full()
             .bg(bg_primary())
             .text_color(text_primary())
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev, window, cx| this.handle_key_down(ev, window, cx)))
             .child(toolbar)
             .child(
                 div()

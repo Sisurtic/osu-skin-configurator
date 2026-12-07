@@ -31,7 +31,8 @@
     "skinsRefreshed": "皮肤列表已刷新",
     "newPreset": "新建预设",
     "selectSkinFirst": "请先选择皮肤",
-    "selectPresetFirst": "请先在左侧选择要应用的预设"
+    "selectPresetFirst": "请先在左侧选择要应用的预设",
+    "notImplemented": "GPUI 版尚未实现此功能"
   },
   "toolbar": {
     "apply": "应用",

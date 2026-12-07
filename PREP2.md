@@ -309,3 +309,44 @@ error: could not compile `xattr` (lib) due to 1 previous error
 - `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc`（假 MSVC 垫片，方法同第 1 轮）：**零错误、零警告**；另跑 `cargo fmt --all` 统一格式后复检通过。
 - 功能行为未变：皮肤预选、重扫、三条应用路径与 i18n 反馈的调用代码未动；新增行为只有搜索过滤（原版同款）与主题色/元文本的读取显示。
 - 链接与真机布局仍需用户跑 Run-GPUI.bat 验收；建议与原版截图同窗口尺寸并排对照。
+
+## 修复（第 3 轮）：性能 + 按钮/快捷键失效
+
+用户真机反馈（第 2 轮构建）：① 界面卡顿「性能很差」；② 按钮和快捷键都用不了。本轮只动事件、状态缓存与构建脚本，布局/样式零改动。
+
+### 一、性能：根因按贡献排序
+
+1. **【主因】Run-GPUI.bat 是 debug 构建。** 旧脚本第 8 行 `cargo build`（无 `--release`），启动的是 `target\debug\osc-gpui.exe`。GPUI 的 debug 构建在文本塑形（text shaping）与绘制上比 release 慢约一个数量级——这是 GPUI 应用的已知性质，第 2 轮用户实际一直在用 debug 版验收，卡顿主因在此，与布局代码无关。**修法**：脚本改走工作区 Cargo.toml 新增的 `release-fast` 配置（`cargo build --profile release-fast`，启动 `target\release-fast\osc-gpui.exe`）：继承 release 的 opt-level 3，但保留 debug-assertions 为开。为何不用 stock `--release`：gpui 0.2.2 在 debug-assertions 关闭时要在构建期用 fxc.exe 预编译 DirectX 着色器（build.rs 的 `compile_shaders` 与 directx_renderer.rs 的 `include!(shaders_bytes.rs)` 都以 `#[cfg(not(debug_assertions))]` 门控），找不到 fxc.exe（不在 PATH、且只探一个写死的 SDK 10.0.26100.0 路径）就直接 panic；断言开启时改走运行时编译着色器——正是第 1/2 轮 debug 版在用户机器上已跑通的路径。另：`RUSTFLAGS=-C debug-assertions=on` 方案实测失败（gpui_macros 的一个过程宏以宿主 debug_assertions 门控，RUSTFLAGS 对宿主/目标设置不一致，报 E0433），profile 则对宿主与目标一致生效。代价：断言开启使 `windows_subsystem` 属性不生效，启动时带控制台窗口（与此前 debug 版相同）。若用户机器装了 fxc.exe（或设 GPUI_FXC_PATH），可自行改回 stock `--release`。
+2. **render() 每帧重算搜索过滤。** 旧 render() 侧栏循环里对全部皮肤逐个执行 `skin.name.to_lowercase().contains(&query)`，且 `query` 本身每帧 `trim().to_lowercase()` 一次；每次按键（InputEvent::Change → cx.notify()）都触发一次全量重渲染，过滤成本随之每帧重复。**修法**：新增 `filtered_skins: Vec<usize>` 状态缓存与 `refilter()`，只在皮肤列表变化（启动/重扫）或查询变化（Change 订阅）时重算；render() 只读缓存。行数据（`self.rows`/`build_rows`）第 1 轮起就已是缓存，本轮未动。
+3. 其余逐行成本（`depth_shade` 的浮点幂乘、行元素构建）量级很小，release 下不可感知，未做微优化。
+
+### 二、按钮用不了：逐项核对结果
+
+| 控件 | 第 2 轮状态（代码证据） | 第 3 轮修法 |
+|---|---|---|
+| 工具栏·语言 | `toolbar_icon_btn` 只画图标，全工程无 on_click | 挂真实处理：zh-CN ↔ en 切换（osc-core i18n 状态）、持久化 cfg.locale、搜索框 placeholder 同步重设 |
+| 工具栏·音量 / 快捷键 / 颜色变量 | 同上，死按钮 | 挂处理：点击在状态区显示「GPUI 版尚未实现此功能」（新 i18n 键 `toast.notImplemented`，中英双语） |
+| 工具栏·刷新 | 已挂 `rescan`（唯一活按钮） | 未动 |
+| 编辑模式按钮 | div 无任何 handler | 挂 not-implemented 反馈（编辑模式仍是后续里程碑） |
+| 应用按钮 | 链路完整：预设行 on_click → `toggle_preset` → `selected_presets` 非空才启用 → on_click → `apply_selected` → core apply；**但禁用态时 handler 根本不存在**，点之毫无反应，与死按钮无异 | handler 改为无条件挂载：无选中时 `apply_selected` 本就会回「请先在左侧选择要应用的预设」状态文本；透明度 0.4 只保留视觉禁用感 |
+| 预设行 / 分组行 / 表格组行点击 | on_click 均已挂（`toggle_preset` / `toggle_group`），代码核对无误 | 未动。第 2 轮「点了没反应」的主观感受主要来自 debug 卡顿下点击反馈延迟 + 应用按钮禁用态无反馈两点，已分别由主因 1 与上行修复覆盖 |
+
+### 三、快捷键用不了：原版语义查实与实现范围
+
+原版两类键盘行为（app.js + shortcuts.js 源码核对）：
+
+- **应用内程序快捷键**（shortcuts.js DEFAULTS，绑定存 config 的 shortcut_bindings，可自定义）：use 模式只有三条——`refresh` = Ctrl+R、`toggle-mode` = Ctrl+E、`apply` = Space；外加 app.js 里 use 模式的分层 Escape（清快捷键录制选区 → 清预设选区 → 取消皮肤选择）。**本轮已实现**：根视图 `track_focus` + `on_key_down` 路由（焦点句柄在视图创建时 `window.focus`，对应原版的 document 级监听）；匹配逻辑复刻 keyToString/normalize（顺序/大小写不敏感），绑定优先读 cfg.shortcut_bindings、缺省用默认值；护栏复刻原版：未选皮肤时程序快捷键整体失效、搜索框聚焦时 Space/Ctrl+E 让行（isInput 守卫）、Ctrl+R 不受输入聚焦影响；Escape 在搜索框聚焦时不动（原版 focusable-target 守卫）。Ctrl+E 与工具栏按钮一致，给出未实现反馈（编辑模式未到）。
+- **预设/分组徽章上的快捷键 = OS 级全局热键**，原版经 Tauri 插件注册（`api.bindGlobalShortcutBatch` / `reloadGlobalShortcuts`），在应用失焦时也生效。GPUI 版依赖 osc-platform 的 `global_shortcut` 引擎，该模块目前仍是接口草案——**本轮未实现，是已知缺口，不是故障**。徽章本身照常显示（数据来自 scan 结果）。
+
+### 四、仍未实现清单（已知缺口）
+
+- 全局热键（预设/分组徽章键的实际触发）——待 osc-platform global_shortcut 引擎落地。
+- 编辑模式（含 Ctrl+E 的真实切换、全部 edit 模式快捷键 Ctrl+S/N/G 等）。
+- 音量、快捷键设置页、颜色变量三个工具栏按钮背后的功能本体（本轮仅保证点击有明确反馈）。
+
+### 五、验证
+
+- `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc`（假 MSVC 垫片，方法同前）：**零错误、零警告**（首轮有一处 `Entity::update` 闭包签名错误已按编译器提示修正）；改动前已跑 `cargo fmt --all`。
+- `cargo check --workspace --all-targets --profile release-fast --target x86_64-pc-windows-msvc`（新 Run-GPUI.bat 的实际构建配置）：**零错误、零警告**。
+- 附带记录：stock `--release` 在本 VM 上无法完成 check——gpui 的 build.rs 只在构建脚本运行于 Windows 宿主时才生成 `shaders_bytes.rs`，Linux 宿主交叉检查时该文件不存在（directx_renderer.rs 的 release 专属 include 报错）。这是交叉检查环境的限制、非代码问题；但也印证了 stock release 对 fxc.exe 的硬依赖，故最终选择 release-fast。
+- 链接与真机流畅度仍需用户跑新版 Run-GPUI.bat 验收（首次 release-fast 构建耗时较长，属正常）。

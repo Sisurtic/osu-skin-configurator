@@ -31,7 +31,8 @@
     "skinsRefreshed": "Skin list refreshed",
     "newPreset": "New preset",
     "selectSkinFirst": "Select a skin first",
-    "selectPresetFirst": "Select a preset to apply on the left first"
+    "selectPresetFirst": "Select a preset to apply on the left first",
+    "notImplemented": "Not yet available in the GPUI version"
   },
   "toolbar": {
     "apply": "Apply",
