@@ -471,3 +471,43 @@ error: could not compile `xattr` (lib) due to 1 previous error
 - 改动前已跑 `cargo fmt -p osc-gpui`。
 - 功能与事件行为未变：仅动行宽、滚动条浮层、标题栏、hover 样式、元信息宽度与提示行高。
 - **真机注意**：本轮窗口改走透明标题栏 + 自绘标题栏，链接与运行时（拖拽、贴靠、双击最大化、三键功能、窗口缩放边框）必须由用户跑 Run-GPUI.bat 验收；若该路径在真机出现异常，回退方案为把 `appears_transparent` 改回 `false` 并删除 render 中的 titlebar 元素（一处开关 + 一行）。
+
+## 修复（第 6 轮）：标题栏三键/拖拽失效——改走 FlyingPan 普通回调方案
+
+**起因（用户真机反馈）**：第 5 轮的透明标题栏方案在真机上全灭——最小化/最大化/关闭三键点不动、标题栏拖拽移动无效。用户随后补充了关键诊断信息：**窗口左/下/右边缘的拖拽缩放全部正常，只有标题栏区域全灭**。即平台的边缘命中是通的、单独标题栏这条路断了。本轮按「功能优先于外观」处理，且第 5 轮的其他成果（整行 w_full、滚动条移除、工具栏 hover 变亮、元信息 40%、分隔条 hover、提示行高 1.5、文件夹图标 15px）全部保留，未回退任何一项。
+
+### 一、对照 FlyingPan 的定位结论
+
+FlyingPan（`apps/flyingpan`）在用户同一台机器上标题栏工作正常，其实现与我们第 5 轮写法的差异如下（逐项核对源码）：
+
+| 维度 | FlyingPan（真机可用） | 我们第 5 轮（真机全灭） |
+|---|---|---|
+| 窗口选项 | `appears_transparent: true` + 真实 title（`main.rs` open_window） | 同左（此项无差异，不是病因） |
+| 三键命中机制 | **不用 `WindowControlArea`**。三键是普通 `div`（46×36）+ `.on_click(...)` 元素回调（`ui/titlebar.rs`） | 三键与拖拽区全部用声明式 `.window_control_area(...)` 命中盒，元素本身无任何 GPUI 鼠标处理器 |
+| 窗口动作实现 | 回调里调 Win32 **异步**消息：最小化 `ShowWindowAsync(SW_MINIMIZE)`、最大化切换直读 `IsZoomed` 后 `ShowWindowAsync(SW_MAXIMIZE/SW_RESTORE)`、关闭 `PostMessageW(WM_CLOSE)`（`ui/backdrop.rs` 的 `native_minimize`/`toggle_native_maximize`/`native_close`）；HWND 经 `raw-window-handle` 的 `HasWindowHandle` 取得 | 无动作实现，依赖 OS 把命中盒当非客户区按钮（HTMINBUTTON 等）自行处理 |
+| 拖拽触发 | 拖拽区 `on_mouse_down(Left)` → `handle_titlebar_mouse_down`：自维护双击判定（平台 `click_count == 2` 或 450ms/8px 内连点）→ 双击切换最大化；单击 → `start_native_drag`：`ReleaseCapture` + `PostMessageW(WM_NCLBUTTONDOWN, HTCAPTION)` 发起原生标题栏拖拽（Aero Snap、最大化下拉还原均为系统行为）；右键另挂 `WM_POPUPSYSTEMMENU` 弹原生系统菜单 | 拖拽区只有 `.window_control_area(Drag)`，同样依赖平台回调把命中转成 HTCAPTION |
+| 边缘缩放 | 另装窗口子类（`WM_NCHITTEST` 补顶部缩放区、`WM_NCCALCSIZE` 等）增强无边框窗口 | 依赖 GPUI 平台自身的 `DefWindowProcW` 边缘路径——用户实测左/下/右缩放正常，证明这条路在本机是通的 |
+
+**对 gpui 0.2.2 源码的复核**（registry 内的 gpui-0.2.2）：平台 `WM_NCHITTEST` 处理（`platform/windows/events.rs::handle_hit_test_msg`）先取走注册的 `hit_test_window_control` 回调，回调（`src/window.rs`）遍历 `rendered_frame.window_control_hitboxes` 并要求当前 `mouse_hit_test.ids` 含该命中盒 id，命中才返回 HTCAPTION/HTMINBUTTON 等；未命中才落到后面的 `DefWindowProcW` 边缘缩放路径。这一结构与用户现象完全吻合：边缘缩放走后一条路所以正常；标题栏走前一条回调路，在本机/本应用组合下始终未返回任何区域，于是标题栏整片落回 HTCLIENT，而我们的元素又没有任何鼠标处理器——表现为全灭。回调为何始终不命中（`mouse_hit_test` 的时序/命中盒 id 对应关系）未能从源码静态定位到确凿的一行，**如实记录为未定位**；疑似 gpui 0.2.2 Windows 透明窗口下该回调路径未生效。鉴于 FlyingPan 的普通回调方案同机已验证，本轮不继续赌声明式路径。
+
+**遮挡排查（阴性）**：我们的标题栏是根 `v_flex` 的第一个子元素，其后没有任何同级元素与之重叠；`gpui_component::Root` 的浮层（对话框/通知）在空闲时不绘制全窗拦截层；根视图的 `track_focus`/`on_key_down` 只处理键盘。故不存在上层元素遮挡或拦截标题栏鼠标事件的路径，普通元素处理器在本应用内已被工具栏按钮等反复验证可用。
+
+### 二、最终方案（方案 A：普通回调，保留自绘外观）
+
+未回退系统标题栏。`appears_transparent: true` 保持不变（与 FlyingPan 相同），自绘标题栏的视觉（36px 高、bg-secondary、主题色 8px 圆点随皮肤色相、13px/600 标题、46×36 三键与 14px 字形）全部保留，机制整体换成 FlyingPan 同款：
+
+- **新增 `apps/osc-gpui/src/window_native.rs`**：FlyingPan `ui/backdrop.rs` 的对应子集，逐函数同构——`get_hwnd`（raw-window-handle）、`start_native_drag`（ReleaseCapture + PostMessageW WM_NCLBUTTONDOWN/HTCAPTION）、`is_native_maximized`（IsZoomed 直读）、`toggle_native_maximize` / `native_minimize`（ShowWindowAsync）、`native_close`（PostMessageW WM_CLOSE）、`show_native_system_menu`（PostMessageW WM_POPUPSYSTEMMENU）；非 Windows 构建回退到 GPUI 自带 `start_window_move`/`zoom_window`/`minimize_window`/`remove_window`。所有动作均为异步投递，不在鼠标处理器借用期内进入同步模态循环。`Cargo.toml` 新增 `[target.'cfg(windows)'.dependencies] raw-window-handle = "0.6"`（解析为 0.6.2，与 FlyingPan 工作区同一版本线）。
+- **三键改普通元素**：`win_caption_btn(id, icon, close, action: fn(&Window))`——带 id/group 的 `Stateful<Div>`，`.on_click(...)` 直接调 `window_native::{native_minimize, toggle_native_maximize, native_close}`；最大化键字形按 `is_native_maximized(window)` 在 win-max/win-restore 间切换（原用 GPUI 的 `window.is_maximized()`，改直读 Win32 与 FlyingPan 一致）。
+- **附带修复第 5 轮已知差异 1.5**：按钮回到客户区后 hover 样式生效——普通键 hover 底色 `--overlay-hover`（hsla(0,0%,100%,0.08)）、关闭键 hover 底色 `--danger-important`（hsl(0,90%,55%)），图标均经 `group_hover` 亮至 text-primary（原版 `button.decorum-tb-btn:hover` / `button#decorum-tb-close:hover`）。新增调色板助手 `overlay_hover()` / `danger_important()`。
+- **拖拽区改普通元素**：品牌区（圆点+标题）与中间弹性区都加 id 并挂 `on_mouse_down`：左键 → `UseModeView::handle_titlebar_mouse_down`（与 FlyingPan 同算法：未最大化时顶部 7px 放行给平台边缘缩放；`click_count == 2` 或自维护 450ms/8px 连点判双击 → 切换最大化；否则记录时刻并 `start_native_drag`）；右键 → 原生系统菜单。新增视图字段 `last_titlebar_click: Option<(Instant, Point<Pixels>)>`。
+
+### 三、第 5 轮方案为什么失败（结论）
+
+第 5 轮把三键与拖拽完全押在 gpui 0.2.2 的 `WindowControlArea` 声明式命中上：该路径要求平台在 `WM_NCHITTEST` 时调用 GPUI 注册的回调、且回调内 `rendered_frame.window_control_hitboxes` 与 `mouse_hit_test` 的 id 集合恰好对应。在用户机器上该回调始终未给出区域（标题栏全灭、而与之独立的 `DefWindowProcW` 边缘路径正常，即左/下/右缩放可用，两路分离与源码结构互证）。具体断点未能静态定位到确凿代码行，如实记为：**未能定位，疑似 gpui 0.2.2 Windows 透明窗口的命中测试回调未生效**。新方案不依赖该路径：按钮与拖拽都是普通客户区元素事件（本应用工具栏已反复验证可用）+ 异步 Win32 窗口消息（FlyingPan 同机已验证），两条腿均为已证实可用的机制。
+
+### 四、验证
+
+- `cargo fmt --all` 已跑。
+- `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc`（假 MSVC 垫片，方法同前）：**零错误、零警告**。
+- `cargo check --workspace --all-targets --profile release-fast --target x86_64-pc-windows-msvc`：**零错误、零警告**。
+- 链接与真机行为仍需用户跑 Run-GPUI.bat 验收：重点确认三键可点、标题栏可拖（含贴靠与双击最大化）、右键系统菜单、且边缘缩放不回归。

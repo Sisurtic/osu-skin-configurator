@@ -4062,6 +4062,7 @@ dependencies = [
  "gpui-component-assets",
  "osc-core",
  "osc-platform",
+ "raw-window-handle",
  "rust-embed",
  "serde_json",
 ]

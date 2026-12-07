@@ -16,3 +16,8 @@ osc-core = { path = "../../crates/osc-core" }
 osc-platform = { path = "../../crates/osc-platform" }
 serde_json.workspace = true
 rust-embed = "8"
+
+# HWND access for the self-drawn titlebar's native window controls
+# (src/window_native.rs, the FlyingPan approach — round 6).
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"

@@ -12,18 +12,20 @@
 
 mod assets;
 mod ui_text;
+mod window_native;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     div, px, relative, size, svg, uniform_list, App, AppContext, Application, Bounds, Context,
-    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, Size, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions,
-    Window, WindowBounds, WindowControlArea, WindowOptions,
+    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, Size, StatefulInteractiveElement, Styled,
+    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use gpui_component::{
     input::{Input, InputEvent, InputState},
@@ -359,6 +361,15 @@ fn accent_bg(hue: f32) -> gpui::Hsla {
 fn danger() -> gpui::Hsla {
     hsl(0., 80., 65.)
 }
+/// `--danger-important` (the close button's hover background).
+fn danger_important() -> gpui::Hsla {
+    hsl(0., 90., 55.)
+}
+/// `--overlay-hover`: white at 8%, composited over what is beneath
+/// (the caption buttons' hover background).
+fn overlay_hover() -> gpui::Hsla {
+    gpui::hsla(0., 0., 1., 0.08)
+}
 fn success() -> gpui::Hsla {
     hsl(120., 80., 65.)
 }
@@ -409,6 +420,10 @@ struct UseModeView {
     /// through a document-level keydown listener; here the root view
     /// holds focus (when no input does) and does the same routing.
     focus_handle: FocusHandle,
+    /// Last titlebar drag-area press, for the self-maintained
+    /// double-click detection (450 ms / 8 px) that FlyingPan's
+    /// titlebar runs alongside the platform click count (round 6).
+    last_titlebar_click: Option<(Instant, Point<Pixels>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -448,6 +463,7 @@ impl UseModeView {
             filtered_skins: Vec::new(),
             row_sizes: Rc::new(Vec::new()),
             focus_handle,
+            last_titlebar_click: None,
             _subscriptions: subscriptions,
         };
         if let Some(osu_path) = this.cfg.osu_path.clone() {
@@ -467,6 +483,36 @@ impl UseModeView {
             this.status_is_error = true;
         }
         this
+    }
+
+    /// Titlebar drag-area press (round 6, mirroring FlyingPan's
+    /// `handle_titlebar_mouse_down`): a double-click toggles
+    /// maximise, a single press starts the native caption drag
+    /// (Aero Snap included). The double-click test accepts the
+    /// platform's second click or a self-timed repeat (450 ms,
+    /// 8 px), because the platform click count keeps incrementing
+    /// past two for repeated clicks at the same spot. The top 7 px
+    /// stay with the platform's top-edge resize handling while the
+    /// window is not maximised.
+    fn handle_titlebar_mouse_down(&mut self, ev: &MouseDownEvent, window: &Window) {
+        if !window_native::is_native_maximized(window) && f32::from(ev.position.y) <= 7.0 {
+            return;
+        }
+        let now = Instant::now();
+        let is_double = ev.click_count == 2
+            || self.last_titlebar_click.is_some_and(|(prev_t, prev_pos)| {
+                let dt_ms = now.duration_since(prev_t).as_millis();
+                let dx = (f32::from(ev.position.x) - f32::from(prev_pos.x)).abs();
+                let dy = (f32::from(ev.position.y) - f32::from(prev_pos.y)).abs();
+                dt_ms <= 450 && dx <= 8.0 && dy <= 8.0
+            });
+        if is_double {
+            self.last_titlebar_click = None;
+            window_native::toggle_native_maximize(window);
+        } else {
+            self.last_titlebar_click = Some((now, ev.position));
+            window_native::start_native_drag(window);
+        }
     }
 
     /// Recompute the search-filtered skin index list. Called only on
@@ -1066,24 +1112,45 @@ fn toolbar_icon_btn(id: &'static str, icon_name: &'static str) -> gpui::Stateful
 }
 
 /// One caption button of the self-drawn titlebar (46×36px, the
-/// decorum/Win11 proportion). The element carries no GPUI click
-/// handler: its `window_control_area` hitbox makes the OS treat it
-/// as a non-client button (HTMINBUTTON / HTMAXBUTTON / HTCLOSE), so
-/// minimise / maximise / close — and their native press behaviour —
-/// are performed by Windows itself. The trade-off is that GPUI hover
-/// styles never fire on a non-client area, so the original's hover
-/// highlight (and the close button's red hover) is not reproduced;
-/// see PREP2.md round 5.
-fn win_caption_btn(icon_name: &'static str, area: WindowControlArea) -> gpui::Div {
-    div()
+/// decorum/Win11 proportion). Round 6: an ordinary clickable element
+/// whose handler performs the window action through `window_native`
+/// (asynchronous Win32 messages — the FlyingPan approach). Round 5's
+/// declarative `WindowControlArea` hitboxes never fired on the
+/// user's machine, which left these buttons dead. Because the
+/// buttons are client-area elements now, the original's hover styles
+/// apply again: `--overlay-hover` background with the icon
+/// brightening to text-primary, and `--danger-important` behind the
+/// close button (`button.decorum-tb-btn:hover` /
+/// `button#decorum-tb-close:hover` in layout.css).
+fn win_caption_btn(
+    id: &'static str,
+    icon_name: &'static str,
+    close: bool,
+    action: fn(&Window),
+) -> gpui::Stateful<gpui::Div> {
+    let btn = div()
+        .id(id)
+        .group(id)
         .flex()
         .items_center()
         .justify_center()
         .w(px(46.))
         .h_full()
         .flex_none()
-        .window_control_area(area)
-        .child(icon(icon_name, 14., text_secondary()))
+        .cursor_pointer();
+    let btn = if close {
+        btn.hover(|el| el.bg(danger_important()))
+    } else {
+        btn.hover(|el| el.bg(overlay_hover()))
+    };
+    btn.on_click(move |_, window, _| action(window)).child(
+        svg()
+            .path(format!("icons/{icon_name}.svg"))
+            .size(px(14.))
+            .text_color(text_secondary())
+            .group_hover(id, |el| el.text_color(text_primary()))
+            .flex_none(),
+    )
 }
 
 /// The original's `.preset-radio`: 16px circle, 2px border; selected
@@ -1143,9 +1210,13 @@ impl gpui::Render for UseModeView {
 
         // ── titlebar (original .titlebar: 36px, bg-secondary) ──
         // Self-drawn (the window is created with a transparent
-        // titlebar): accent dot + title on the left, native drag
-        // areas in between, and the three caption buttons on the
-        // right as OS window-control hitboxes (see win_caption_btn).
+        // titlebar): accent dot + title on the left, a drag area
+        // across the middle, and the three caption buttons on the
+        // right. Round 6: drag and buttons are plain mouse handlers
+        // over `window_native` (the FlyingPan approach) — round 5's
+        // `WindowControlArea` hitboxes never fired on the user's
+        // machine, leaving the whole bar dead. A right-click on the
+        // drag area pops the native system menu, like FlyingPan.
         let titlebar = div()
             .flex()
             .items_center()
@@ -1156,6 +1227,7 @@ impl gpui::Render for UseModeView {
             .border_color(border_color())
             .child(
                 div()
+                    .id("tb-brand")
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -1163,7 +1235,15 @@ impl gpui::Render for UseModeView {
                     .pr(px(8.))
                     .h_full()
                     .flex_none()
-                    .window_control_area(WindowControlArea::Drag)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev, window, _| {
+                            this.handle_titlebar_mouse_down(ev, window);
+                        }),
+                    )
+                    .on_mouse_down(MouseButton::Right, |_, window, _| {
+                        window_native::show_native_system_menu(window);
+                    })
                     .child(
                         div()
                             .size(px(8.))
@@ -1182,20 +1262,41 @@ impl gpui::Render for UseModeView {
             )
             .child(
                 div()
+                    .id("tb-drag")
                     .flex_1()
                     .h_full()
-                    .window_control_area(WindowControlArea::Drag),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev, window, _| {
+                            this.handle_titlebar_mouse_down(ev, window);
+                        }),
+                    )
+                    .on_mouse_down(MouseButton::Right, |_, window, _| {
+                        window_native::show_native_system_menu(window);
+                    }),
             )
-            .child(win_caption_btn("win-min", WindowControlArea::Min))
             .child(win_caption_btn(
-                if window.is_maximized() {
+                "win-btn-min",
+                "win-min",
+                false,
+                window_native::native_minimize,
+            ))
+            .child(win_caption_btn(
+                "win-btn-max",
+                if window_native::is_native_maximized(window) {
                     "win-restore"
                 } else {
                     "win-max"
                 },
-                WindowControlArea::Max,
+                false,
+                window_native::toggle_native_maximize,
             ))
-            .child(win_caption_btn("win-close", WindowControlArea::Close));
+            .child(win_caption_btn(
+                "win-btn-close",
+                "win-close",
+                true,
+                window_native::native_close,
+            ));
 
         // ── toolbar (original .toolbar: 48px, bg-secondary) ──
         // Left, in index.html order: five ghost icon buttons (language,
@@ -1730,7 +1831,9 @@ fn main() {
                         // The real title stays set (taskbar / Alt+Tab
                         // show it), but the visible bar is self-drawn
                         // in render() to reproduce the original's
-                        // custom titlebar (round 5).
+                        // custom titlebar; its drag area and caption
+                        // buttons are client-side mouse handlers over
+                        // native window messages (round 6).
                         title: Some(ui_text::text("app.title").into()),
                         appears_transparent: true,
                         traffic_light_position: None,
