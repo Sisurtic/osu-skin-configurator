@@ -738,21 +738,31 @@
         if (!layer) return;
         const hadOpenPopover = !!document.querySelector('.cp-popover');
         const nowVar = !layer.varMode;
+        // Shared tail: sound, re-render, and the live-mode popover swap (close
+        // the OLD popover, re-open on the rebuilt swatch so it reflects the new
+        // mode; closeAllForce sweeps every .cp-popover so no zombie survives).
+        const finish = () => {
+          if (window.Sfx) Sfx.play(nowVar ? 'check-on' : 'check-off');
+          render(document.getElementById('tab-layer'));
+          if (hadOpenPopover) {
+            if (window.ColorPicker) window.ColorPicker.closeAllForce(true);
+            const freshSw = stages.querySelector(`.layer-tint-swatch[data-idx="${k}"]`);
+            if (freshSw) freshSw.click();
+          }
+        };
         if (nowVar) {
+          // Entering var mode binds the FIRST variable immediately (the field
+          // lands usable without opening the manager); an empty var list keeps
+          // the current literal color.
           patchLayer(k, { varMode: true });
+          ColorVarCache.list(currentSkin(), 'tint').then(vars => {
+            if (vars.length) patchLayer(k, layerVarPartial(vars[0].name));
+            finish();
+          });
         } else {
           const reset = VarRef.isVarRef(layer.color) ? { color: '255,255,255,255', mode: 'replace', hueShift: 0, satShift: 0, lightShift: 0 } : {};
           patchLayer(k, { varMode: false, ...reset });
-        }
-        if (window.Sfx) Sfx.play(nowVar ? 'check-on' : 'check-off');
-        render(document.getElementById('tab-layer'));
-        if (hadOpenPopover) {
-          // Close the OLD popover first, then re-open on the rebuilt swatch so it
-          // reflects the new mode. closeAllForce sweeps every .cp-popover so no
-          // zombie from a prior toggle survives.
-          if (window.ColorPicker) window.ColorPicker.closeAllForce(true);
-          const freshSw = stages.querySelector(`.layer-tint-swatch[data-idx="${k}"]`);
-          if (freshSw) freshSw.click();
+          finish();
         }
       });
     });
@@ -988,6 +998,24 @@
   // Open the tint-variable picker on a layer swatch. Picking a tint var writes
   // color + mode + HSL as ONE unit (the var carries all of them) and flips the
   // field into variable mode.
+  // Build the write-partial for binding tint variable `name` to layer k: the
+  // `var:` ref plus the var's own mode/HSL so the live GL preview renders the
+  // resolved tint immediately. Shared by the picker's onPickVar and the
+  // right-click toggle's immediate first-var bind.
+  function layerVarPartial(name) {
+    const skin = currentSkin();
+    const ref = VarRef.formatVarRef('tint', name);
+    const resolved = ColorVarCache.resolveSync(skin, ref);
+    const partial = { color: ref, varMode: true };
+    if (resolved) {
+      if (resolved.mode) partial.mode = resolved.mode;
+      if (resolved.hueShift != null) partial.hueShift = resolved.hueShift;
+      if (resolved.satShift != null) partial.satShift = resolved.satShift;
+      if (resolved.lightShift != null) partial.lightShift = resolved.lightShift;
+    }
+    return partial;
+  }
+
   function openLayerVarPicker(k, sw) {
     const skin = currentSkin();
     if (!skin) return;
@@ -996,23 +1024,15 @@
       const selectedName = (layer && VarRef.parseVarRef(layer.color))
         ? { kind: 'tint', name: VarRef.parseVarRef(layer.color).name } : null;
       ColorPicker.attach(sw, {
+        // Re-resolve the live row swatch after this picker's writes re-render
+        // the stack (the popover re-anchors + keeps its open-state ring).
+        getLiveTrigger: () => container.querySelector(`.layer-tint-swatch[data-idx="${k}"]`),
         variableMode: {
           kind: 'tint',
           vars,
           selectedName,
           onPickVar: (_kind, name) => {
-            const ref = VarRef.formatVarRef('tint', name);
-            const resolved = ColorVarCache.resolveSync(skin, ref);
-            // Write the var ref into color, and pull mode/HSL from the var so
-            // the live GL preview renders the resolved tint immediately.
-            const partial = { color: ref, varMode: true };
-            if (resolved) {
-              if (resolved.mode) partial.mode = resolved.mode;
-              if (resolved.hueShift != null) partial.hueShift = resolved.hueShift;
-              if (resolved.satShift != null) partial.satShift = resolved.satShift;
-              if (resolved.lightShift != null) partial.lightShift = resolved.lightShift;
-            }
-            patchLayer(k, partial);
+            patchLayer(k, layerVarPartial(name));
             render(document.getElementById('tab-layer'));
           },
           onAdd: async (_kind, name) => {

@@ -1809,6 +1809,24 @@
 
   // Open the tint-variable picker on the stage swatch. Picking a tint var writes
   // color + mode + HSL as one unit (the var carries all) and flips varMode on.
+  // Build the write-partial for binding tint variable `name` to the edit
+  // targets: the `var:` ref plus the var's own mode/HSL so the live preview
+  // renders the resolved tint immediately. Shared by the picker's onPickVar
+  // and the right-click toggle's immediate first-var bind.
+  function tintVarPartial(name) {
+    const skin = currentSkin();
+    const ref = VarRef.formatVarRef('tint', name);
+    const resolved = ColorVarCache.resolveSync(skin, ref);
+    const partial = { color: ref, varMode: true };
+    if (resolved) {
+      if (resolved.mode) partial.mode = resolved.mode;
+      if (resolved.hueShift != null) partial.hueShift = resolved.hueShift;
+      if (resolved.satShift != null) partial.satShift = resolved.satShift;
+      if (resolved.lightShift != null) partial.lightShift = resolved.lightShift;
+    }
+    return partial;
+  }
+
   function openTintVarPicker(sw) {
     const skin = currentSkin();
     if (!skin) return;
@@ -1817,21 +1835,15 @@
       const selectedName = (t && VarRef.parseVarRef(t.color))
         ? { kind: 'tint', name: VarRef.parseVarRef(t.color).name } : null;
       ColorPicker.attach(sw, {
+        // Re-resolve the live stage swatch after this picker's writes rebuild
+        // the stages (the popover re-anchors + keeps its open-state ring).
+        getLiveTrigger: () => container.querySelector('#tint-stages .tint-color-swatch'),
         variableMode: {
           kind: 'tint',
           vars,
           selectedName,
           onPickVar: (_kind, name) => {
-            const ref = VarRef.formatVarRef('tint', name);
-            const resolved = ColorVarCache.resolveSync(skin, ref);
-            const partial = { color: ref, varMode: true };
-            if (resolved) {
-              if (resolved.mode) partial.mode = resolved.mode;
-              if (resolved.hueShift != null) partial.hueShift = resolved.hueShift;
-              if (resolved.satShift != null) partial.satShift = resolved.satShift;
-              if (resolved.lightShift != null) partial.lightShift = resolved.lightShift;
-            }
-            applyToTargets(partial);
+            applyToTargets(tintVarPartial(name));
             refreshStagesLite();
             schedulePreview(false);
           },
@@ -2459,8 +2471,29 @@
       if (!t || !t.tintEnabled) return;
       const hadOpenPopover = !!document.querySelector('.cp-popover');
       const nowVar = !t.varMode;
+      // Shared tail: sound, stage repaint, preview, and the live-mode popover
+      // swap (close the OLD popover, re-open on the rebuilt swatch so it
+      // reflects the new mode; closeAllForce sweeps EVERY .cp-popover so no
+      // zombie can survive a prior toggle whose close path didn't fully run).
+      const finish = () => {
+        if (window.Sfx) Sfx.play(nowVar ? 'check-on' : 'check-off');
+        refreshStagesLite();
+        schedulePreview(false);
+        if (hadOpenPopover) {
+          if (window.ColorPicker) window.ColorPicker.closeAllForce(true);
+          const freshSw = stages.querySelector('.tint-color-swatch');
+          if (freshSw) freshSw.click();
+        }
+      };
       if (nowVar) {
+        // Entering var mode binds the FIRST variable immediately (the field
+        // lands usable without opening the manager); an empty var list keeps
+        // the current literal color.
         applyToTargets({ varMode: true });
+        ColorVarCache.list(currentSkin(), 'tint').then(vars => {
+          if (vars.length) applyToTargets(tintVarPartial(vars[0].name));
+          finish();
+        });
       } else {
         // Leaving var mode: if color is still a `var:` ref, reset to a neutral
         // literal so apply never sees a raw ref from a non-var field.
@@ -2468,19 +2501,7 @@
           ? { color: '255,255,255,255', mode: 'multiply', hueShift: 0, satShift: 0, lightShift: 0 }
           : {};
         applyToTargets({ varMode: false, ...reset });
-      }
-      if (window.Sfx) Sfx.play(nowVar ? 'check-on' : 'check-off');
-      refreshStagesLite();
-      schedulePreview(false);
-      if (hadOpenPopover) {
-        // Per design: close the OLD popover, then re-open on the rebuilt swatch
-        // so the popover reflects the new mode (var manager ↔ normal/hue-shift
-        // picker). closeAllForce sweeps EVERY .cp-popover from the DOM (not just
-        // the one _activeClose tracks) so no zombie can survive a prior toggle
-        // whose close path didn't fully run.
-        if (window.ColorPicker) window.ColorPicker.closeAllForce(true);
-        const freshSw = stages.querySelector('.tint-color-swatch');
-        if (freshSw) freshSw.click();
+        finish();
       }
     });
     // Tint mode — custom dropdown (native <select> can't style dividers or

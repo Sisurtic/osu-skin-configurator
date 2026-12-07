@@ -193,6 +193,16 @@
     // popover is open, and the global dropdown coordinator's outside-click check
     // matches it to detect a popover→popover switch (so the switch stays silent).
     if (triggerEl) triggerEl.classList.add('cp-trigger');
+    // Host editors rebuild their swatch nodes when a pick writes data back
+    // (onPickVar → apply/render). getLiveTrigger re-resolves the CURRENT node
+    // for the field this picker is anchored to, so the open-state ring class
+    // (.cp-trigger--open, the dashed var indicator) and repositioning follow
+    // the replacement instead of sticking to a detached node.
+    const getLiveTrigger = typeof opts.getLiveTrigger === 'function'
+      ? () => {
+          try { const el = opts.getLiveTrigger(); return el || triggerEl; } catch (_) { return triggerEl; }
+        }
+      : () => triggerEl;
     const type = opts.type || 'rgb';
     const alphaPercent = !!opts.alphaPercent; // tint picker shows alpha as 0..100 (ini stays 0..255)
     const adjust = !!opts.adjust;             // PS-style hue/sat/light offset picker (hue-shift mode)
@@ -258,18 +268,10 @@
         const v = (vm.vars || []).find(x => vm.selectedName && x.kind === vm.selectedName.kind && x.name === vm.selectedName.name);
         selectedId = v ? v.id : null;
       }
-      // Default selection (open/enable time only, NOT on later refreshes — a
-      // rename/delete dropping the selection must not silently rebind): nothing
-      // bound yet but vars exist → auto-select the first var, COMMITTING it to
-      // the field like a manual pick (per user request) so edits always target
-      // a bound variable.
-      const applyDefaultSelection = () => {
-        if (vm.selectedName || !(vm.vars || []).length) return;
-        const first = vm.vars[0];
-        vm.selectedName = { kind: first.kind, name: first.name };
-        selectedId = first.id;
-        if (vm.onPickVar) vm.onPickVar(first.kind, first.name);
-      };
+      // NOTE: no default selection here. The first-var bind happens in the
+      // host editors' right-click toggle handlers AT TOGGLE TIME (an empty var
+      // list keeps the literal color), so the field is always bound by the
+      // time this picker opens — vm.selectedName carries the binding.
 
       // Pending value-edit flush of the NESTED picker (see onSwatchClick). CRUD
       // handlers AWAIT it first: an in-flight upsert targeting (kind, OLD name)
@@ -300,6 +302,14 @@
               r.classList.toggle('cvm__row--selected', sel);
             });
             if (vm.onPickVar) vm.onPickVar(v.kind, v.name);
+            // onPickVar re-renders the host and replaces the trigger swatch —
+            // re-stamp the open ring on the live node so the dashed var
+            // indicator survives the pick.
+            const live = getLiveTrigger();
+            if (live && live !== triggerEl) {
+              live.classList.add('cp-trigger', 'cp-trigger--open');
+              activeTrigger = live;
+            }
           },
           // Adding a var creates it, then refreshes the list IN PLACE (re-fetch
           // from the cache). The picker stays open — no close/reopen flicker.
@@ -450,11 +460,20 @@
       let lastPos = null;
       const variableReposition = () => {
         if (!popover.parentNode) return;
-        const attached = triggerEl.parentNode && triggerEl.isConnected;
-        const r = attached ? triggerEl.getBoundingClientRect() : null;
+        // Anchor to the LIVE trigger (the host may have replaced the node this
+        // picker was opened on); fall back to lastPos while it is unhealthy.
+        const live = getLiveTrigger();
+        const r = (live && live.isConnected) ? live.getBoundingClientRect() : null;
         const healthy = r && (r.width > 1 || r.height > 1);
         if (!healthy) {
           if (lastPos) { popover.style.left = lastPos.left + 'px'; popover.style.top = lastPos.top + 'px'; }
+          else {
+            // Never positioned (trigger already detached at install time):
+            // fall back to a visible clamped spot instead of the popover's
+            // unpositioned flow location (bottom-left, mostly offscreen).
+            popover.style.left = Math.max(8, window.innerWidth - popover.offsetWidth - 20) + 'px';
+            popover.style.top = Math.max(8, window.innerHeight - popover.offsetHeight - 20) + 'px';
+          }
           return;
         }
         const pw = popover.offsetWidth, ph = popover.offsetHeight;
@@ -499,9 +518,6 @@
           refresh();
         });
       }
-      // Default selection runs BEFORE the first render so the first row is
-      // highlighted (and bound) from the very first paint.
-      applyDefaultSelection();
       // Render content FIRST so popover.offsetHeight is accurate when the
       // controller positions on install(). refresh() intentionally knows nothing
       // about positioning — re-anchoring on every content change was the jitter
@@ -511,6 +527,7 @@
       const controller = createPopoverController({
         triggerEl,
         popover,
+        liveTrigger: getLiveTrigger,
         onClose: (...a) => { if (unsubVars) { unsubVars(); unsubVars = null; } if (pendingFlush) { pendingFlush(); pendingFlush = null; } if (userOnClose) userOnClose(...a); },
         reposition: variableReposition,
       });
@@ -1317,7 +1334,12 @@
         popover.remove();
         // Drop the open-state highlight — every close path must clear it (the
         // popover's own Enter/Escape handlers bypass module-level closeAll()).
+        // Clear BOTH the original trigger and its live replacement (a host
+        // re-render can have swapped the node mid-open) so the ring never
+        // sticks to a rebuilt swatch.
         triggerEl.classList.remove('cp-trigger--open');
+        const liveT = ctx.liveTrigger ? ctx.liveTrigger() : null;
+        if (liveT && liveT !== triggerEl) liveT.classList.remove('cp-trigger--open');
         activeTrigger = null;
         activeForward = null;
         _activeClose = null;
@@ -1420,8 +1442,13 @@
           document.addEventListener('mousedown', onOutside);
         }, 0);
 
-        activeTrigger = triggerEl;
+        // Stamp the open-state ring on the LIVE trigger — the host may have
+        // replaced the node between attach() and here (deferred var pick).
+        const liveT = ctx.liveTrigger ? ctx.liveTrigger() : null;
+        activeTrigger = (liveT && liveT.isConnected) ? liveT : triggerEl;
+        activeTrigger.classList.add('cp-trigger');   // rebuilt node lacks the base class
         triggerEl.classList.add('cp-trigger--open');
+        activeTrigger.classList.add('cp-trigger--open');
         _activeClose = api.close;
         api.repositionNow();
         popover.focus();

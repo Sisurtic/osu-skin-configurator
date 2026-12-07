@@ -51,6 +51,10 @@
     const kind = type === 'rgba' ? 'rgba' : 'rgb';
     ColorVarCache.list(skin, kind).then(vars => {
       ColorPicker.attach(swatch, {
+        // Re-resolve the live swatch after this picker's writes re-render the
+        // table (the popover re-anchors + keeps its open-state ring).
+        getLiveTrigger: () => (hostContainer || document.getElementById('tab-ini'))
+          .querySelector(`.ini-color-swatch[data-idx="${idx}"]`),
         variableMode: {
           kind,
           vars,
@@ -898,26 +902,35 @@
         const a = getActions ? getActions() : [];
         const hadOpenPopover = !!document.querySelector('.cp-popover');
         const nowVar = !a[idx].varMode;
+        // Shared tail: sound, commit, re-render, and the live-mode popover swap
+        // (close the OLD popover, reopen on the fresh swatch in the new mode;
+        // closeAllForce sweeps every .cp-popover so no zombie survives).
+        const finish = () => {
+          if (window.Sfx) Sfx.play(nowVar ? 'check-on' : 'check-off');
+          setActions([...a]);
+          render(document.getElementById('tab-ini'));
+          if (hadOpenPopover) {
+            if (window.ColorPicker) window.ColorPicker.closeAllForce(true);
+            const freshSw = container.querySelector(`.ini-color-swatch[data-idx="${idx}"]`);
+            if (freshSw) freshSw.click();
+          }
+        };
         if (nowVar) {
+          // Entering var mode binds the FIRST variable immediately (the field
+          // lands usable without opening the manager); an empty var list keeps
+          // the current literal color.
           a[idx].varMode = true;
+          const kind = type === 'rgba' ? 'rgba' : 'rgb';
+          ColorVarCache.list(currentSkin(), kind).then(vars => {
+            if (vars.length) a[idx].value = VarRef.formatVarRef(kind, vars[0].name);
+            finish();
+          });
         } else {
           delete a[idx].varMode;
           if (VarRef.isVarRef(a[idx].value)) {
             a[idx].value = type === 'rgba' ? '0,0,0,255' : '0,0,0';
           }
-        }
-        setActions([...a]);
-        if (window.Sfx) Sfx.play(nowVar ? 'check-on' : 'check-off');
-        render(document.getElementById('tab-ini'));
-        // If a popover was open, close the OLD one then reopen on the fresh
-        // swatch in the new mode so the toggle is reflected immediately
-        // (closing explicitly first avoids the old popover lingering).
-        if (hadOpenPopover) {
-          // Close the OLD popover, then reopen on the fresh swatch. closeAllForce
-          // sweeps every .cp-popover so no zombie from a prior toggle survives.
-          if (window.ColorPicker) window.ColorPicker.closeAllForce(true);
-          const freshSw = container.querySelector(`.ini-color-swatch[data-idx="${idx}"]`);
-          if (freshSw) freshSw.click();
+          finish();
         }
       });
     });
