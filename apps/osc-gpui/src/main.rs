@@ -14,19 +14,21 @@ mod assets;
 mod ui_text;
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, relative, size, svg, App, AppContext, Application, Bounds, Context, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
-    WindowOptions,
+    div, px, relative, size, svg, uniform_list, App, AppContext, Application, Bounds, Context,
+    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Pixels, Size, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions,
+    UniformListScrollHandle, Window, WindowBounds, WindowOptions,
 };
 use gpui_component::{
     input::{Input, InputEvent, InputState},
-    scroll::ScrollableElement,
-    Root, Theme, ThemeMode,
+    scroll::Scrollbar,
+    v_virtual_list, Root, Theme, ThemeMode, VirtualListScrollHandle,
 };
 use osc_core::skin_scanner::SkinInfo;
 use osc_core::{config_store, i18n, osu_path, preset_applier, skin_scanner};
@@ -277,6 +279,28 @@ fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
     rows
 }
 
+/// Slot height of a display row. The preset list is virtualised
+/// (`v_virtual_list`, round 4), so every row's height must be known
+/// without measuring; these are exactly the heights the
+/// pre-virtualisation flex column produced: spacer bands are the
+/// original 4px container spacing, group headers are 29px plus the
+/// 2px underline when expanded, preset and table-group rows are a
+/// 30px row inside 1px of vertical padding.
+fn row_height(row: &Row, collapsed: &HashSet<i64>) -> f32 {
+    match row.kind {
+        RowKind::Spacer => 4.,
+        RowKind::Group if row.group_kind == "table" => 32.,
+        RowKind::Group => {
+            if collapsed.contains(&row.id) {
+                29.
+            } else {
+                31.
+            }
+        }
+        RowKind::Preset => 32.,
+    }
+}
+
 // ── Original palette (src/renderer/css/variables.css) ──────────────────
 // The shell reproduces the Tauri UI's colours directly instead of using
 // the gpui-component theme, so the two builds look the same. The accent
@@ -379,6 +403,13 @@ struct UseModeView {
     /// filter over every skin on every render, which (stacked on the
     /// debug build) was a visible chunk of the round-3 lag.
     filtered_skins: Vec<usize>,
+    /// Slot sizes for the virtualised preset list, kept in sync with
+    /// `rows` by rebuild_rows().
+    row_sizes: Rc<Vec<Size<Pixels>>>,
+    /// Scroll handles for the two virtualised lists; they also drive
+    /// the overlaid gpui-component scrollbars.
+    skin_scroll: UniformListScrollHandle,
+    preset_scroll: VirtualListScrollHandle,
     /// Root focus handle: the original routed all program shortcuts
     /// through a document-level keydown listener; here the root view
     /// holds focus (when no input does) and does the same routing.
@@ -420,6 +451,9 @@ impl UseModeView {
             skin_search,
             skin_query: String::new(),
             filtered_skins: Vec::new(),
+            row_sizes: Rc::new(Vec::new()),
+            skin_scroll: UniformListScrollHandle::new(),
+            preset_scroll: VirtualListScrollHandle::new(),
             focus_handle,
             _subscriptions: subscriptions,
         };
@@ -490,8 +524,8 @@ impl UseModeView {
                     .collect()
             })
             .unwrap_or_default();
-        self.rows = build_rows(&data, &self.collapsed);
         self.skin_data = Some(data);
+        self.rebuild_rows();
         self.skin_path = Some(skin_path);
         self.selected_skin = Some(name.to_string());
         self.selected_presets.clear();
@@ -501,6 +535,21 @@ impl UseModeView {
             self.cfg.last_skin = Some(name.to_string());
             config_store::save(&self.config_dir, &self.cfg);
         }
+    }
+
+    /// Rebuild the flattened row list — and the virtual list's slot
+    /// sizes — from the current scan data and collapsed set.
+    fn rebuild_rows(&mut self) {
+        let rows = match &self.skin_data {
+            Some(data) => build_rows(data, &self.collapsed),
+            None => Vec::new(),
+        };
+        self.row_sizes = Rc::new(
+            rows.iter()
+                .map(|r| size(px(0.), px(row_height(r, &self.collapsed))))
+                .collect(),
+        );
+        self.rows = rows;
     }
 
     fn rescan(&mut self, cx: &mut Context<Self>) {
@@ -550,7 +599,7 @@ impl UseModeView {
         self.selected_skin = None;
         self.skin_path = None;
         self.skin_data = None;
-        self.rows = Vec::new();
+        self.rebuild_rows();
         self.selected_presets.clear();
         self.custom_text1.clear();
         self.custom_text2.clear();
@@ -692,9 +741,7 @@ impl UseModeView {
         if !self.collapsed.insert(id) {
             self.collapsed.remove(&id);
         }
-        if let Some(data) = &self.skin_data {
-            self.rows = build_rows(data, &self.collapsed);
-        }
+        self.rebuild_rows();
         cx.notify();
     }
 
@@ -776,8 +823,226 @@ impl UseModeView {
         }
         cx.notify();
     }
-}
+    /// One skin row (36px — the skin list is a uniform_list, so
+    /// every row must share one height). The body is the
+    /// pre-virtualisation row rendering, unchanged.
+    fn render_skin_row(&mut self, rix: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let ix = self.filtered_skins[rix];
+        let hue = self.accent_hue;
+        let skin = &self.skins[ix];
+        let is_selected = self.selected_skin.as_deref() == Some(skin.name.as_str());
+        let name = skin.name.clone();
+        return (div()
+            .id(("skin-row", ix))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .h(px(36.))
+            .flex_none()
+            .overflow_hidden()
+            .px(px(10.))
+            .cursor_pointer()
+            .when(is_selected, |el| {
+                el.bg(accent_bg(hue)).text_color(accent(hue))
+            })
+            .when(!is_selected, |el| {
+                el.text_color(text_secondary())
+                    .hover(|el| el.bg(bg_hover()))
+            })
+            .on_click(cx.listener(move |this, _ev, _window, cx| {
+                this.load_skin(&name);
+                cx.notify();
+            }))
+            .child(icon(
+                "folder",
+                16.,
+                if is_selected {
+                    accent(hue)
+                } else {
+                    text_secondary()
+                },
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(skin.name.clone()),
+            )
+            .when(skin.preset_count > 0, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .px(px(7.))
+                        .py(px(1.))
+                        .rounded_full()
+                        .bg(bg_tertiary())
+                        .text_size(px(11.))
+                        .text_color(text_muted())
+                        .child(ui_text::text_with(
+                            "skinlist.presetCount",
+                            &[("count", &skin.preset_count.to_string())],
+                        )),
+                )
+            }))
+        .into_any_element();
+    }
 
+    /// One preset-list row at its declared slot height (see
+    /// row_height). The virtual list calls this for visible rows
+    /// only; the body is the pre-virtualisation row rendering,
+    /// unchanged.
+    fn render_preset_row(&mut self, ix: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let hue = self.accent_hue;
+        let row = self.rows[ix].clone();
+        let shade = depth_shade(row.depth);
+        match row.kind {
+            RowKind::Spacer => {
+                return div()
+                    .h(px(4.))
+                    .flex_none()
+                    .w_full()
+                    .bg(shade)
+                    .into_any_element();
+            }
+            RowKind::Group if row.group_kind == "table" => {
+                let gid = row.id;
+                let expanded = !self.collapsed.contains(&gid);
+                return (div().flex_none().w_full().bg(shade).py(px(1.)).child(
+                    div()
+                        .id(("table-row", ix))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(30.))
+                        .px(px(8.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .when(expanded, |el| el.bg(accent_bg(hue)))
+                        .when(!expanded, |el| el.hover(|s| s.bg(bg_hover())))
+                        .on_click(
+                            cx.listener(move |this, _ev, _window, cx| this.toggle_group(gid, cx)),
+                        )
+                        .child(radio(expanded, hue))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(text_muted())
+                                .child(row.name.clone()),
+                        )
+                        .when(row.preset_count > 0, |el| {
+                            el.child(count_label(row.preset_count))
+                        })
+                        .when(!row.shortcut.is_empty(), |el| {
+                            el.child(shortcut_badge(&row.shortcut, hue))
+                        }),
+                ))
+                .into_any_element();
+            }
+            RowKind::Group => {
+                let gid = row.id;
+                let is_collapsed = self.collapsed.contains(&gid);
+                let group_id = format!("gh{ix}");
+                let mut block = div().flex().flex_col().flex_none().w_full().bg(shade);
+                block = block.child(
+                    div()
+                        .id(("group-row", ix))
+                        .group(group_id.clone())
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(29.))
+                        .flex_none()
+                        .overflow_hidden()
+                        .px(px(8.))
+                        .cursor_pointer()
+                        .on_click(
+                            cx.listener(move |this, _ev, _window, cx| this.toggle_group(gid, cx)),
+                        )
+                        .child(icon(
+                            if is_collapsed {
+                                "caret-right"
+                            } else {
+                                "caret-down"
+                            },
+                            16.,
+                            text_muted(),
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(text_muted())
+                                .group_hover(group_id, |el| el.text_color(text_primary()))
+                                .child(row.name.clone()),
+                        )
+                        .when(row.preset_count > 0, |el| {
+                            el.child(count_label(row.preset_count))
+                        })
+                        .when(!row.shortcut.is_empty(), |el| {
+                            el.child(shortcut_badge(&row.shortcut, hue))
+                        }),
+                );
+                if !is_collapsed {
+                    // .preset-group__header-underline: 2px
+                    // gradient hsl(H+d*25,60%,65%) →
+                    // hsl(H+20+d*25,60%,45%); rendered as its
+                    // midpoint solid (see PREP2.md).
+                    block = block.child(div().h(px(2.)).flex_none().w_full().bg(hsl(
+                        hue + row.depth as f32 * 25. + 10.,
+                        60.,
+                        55.,
+                    )));
+                }
+                return block.into_any_element();
+            }
+            RowKind::Preset => {
+                let pid = row.id;
+                let is_selected = self.selected_presets.contains(&pid);
+                return (div().flex_none().w_full().bg(shade).py(px(1.)).child(
+                    div()
+                        .id(("preset-row", ix))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(30.))
+                        .px(px(8.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .when(is_selected, |el| el.bg(accent_bg(hue)))
+                        .when(!is_selected, |el| el.hover(|s| s.bg(bg_hover())))
+                        .on_click(
+                            cx.listener(move |this, _ev, _window, cx| this.toggle_preset(pid, cx)),
+                        )
+                        .child(radio(is_selected, hue))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(text_primary())
+                                .child(row.name.clone()),
+                        )
+                        .when(!row.shortcut.is_empty(), |el| {
+                            el.child(shortcut_badge(&row.shortcut, hue))
+                        }),
+                ))
+                .into_any_element();
+            }
+        }
+    }
+}
 /// Toolbar ghost icon button (original `.btn--ghost.btn--sm
 /// .toolbar__icon-btn`: 5px padding around a 16px icon, hover bg).
 fn toolbar_icon_btn(id: &'static str, icon_name: &'static str) -> gpui::Stateful<gpui::Div> {
@@ -836,7 +1101,6 @@ fn count_label(count: usize) -> gpui::Div {
 
 impl gpui::Render for UseModeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hue = self.accent_hue;
         let selected_count = self.selected_presets.len();
         let apply_label = if selected_count > 1 {
             ui_text::text_with(
@@ -988,72 +1252,41 @@ impl gpui::Render for UseModeView {
                 );
 
         // ── sidebar (original .sidebar: 280px, bg-secondary) ──
-        // Iterates the cached filtered index list (see refilter()).
-        let mut skin_list = div().flex().flex_col().w_full().py_1();
-        for &ix in &self.filtered_skins {
-            let skin = &self.skins[ix];
-            let is_selected = self.selected_skin.as_deref() == Some(skin.name.as_str());
-            let name = skin.name.clone();
-            skin_list = skin_list.child(
-                div()
-                    .id(("skin-row", ix))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .h(px(36.))
-                    .flex_none()
-                    .overflow_hidden()
-                    .px(px(10.))
-                    .cursor_pointer()
-                    .when(is_selected, |el| {
-                        el.bg(accent_bg(hue)).text_color(accent(hue))
-                    })
-                    .when(!is_selected, |el| {
-                        el.text_color(text_secondary())
-                            .hover(|el| el.bg(bg_hover()))
-                    })
-                    .on_click(cx.listener(move |this, _ev, _window, cx| {
-                        this.load_skin(&name);
-                        cx.notify();
-                    }))
-                    .child(icon(
-                        "folder",
-                        16.,
-                        if is_selected {
-                            accent(hue)
-                        } else {
-                            text_secondary()
-                        },
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(skin.name.clone()),
-                    )
-                    .when(skin.preset_count > 0, |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .whitespace_nowrap()
-                                .px(px(7.))
-                                .py(px(1.))
-                                .rounded_full()
-                                .bg(bg_tertiary())
-                                .text_size(px(11.))
-                                .text_color(text_muted())
-                                .child(ui_text::text_with(
-                                    "skinlist.presetCount",
-                                    &[("count", &skin.preset_count.to_string())],
-                                )),
-                        )
+        // Skin list (virtualised, round 4): uniform_list builds and
+        // shapes only the visible rows instead of the whole filtered
+        // list every frame. Every row is 36px (see render_skin_row),
+        // satisfying the uniform-height constraint. The old list
+        // container's 4px top padding is kept on the wrapper;
+        // uniform_list has no end-of-scroll padding, so the old 4px
+        // bottom padding is dropped (see PREP2.md, round 4).
+        let skin_list = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .pt(px(4.))
+            .child(
+                uniform_list(
+                    "skin-list",
+                    self.filtered_skins.len(),
+                    cx.processor(|this, range: Range<usize>, _window, cx| {
+                        range
+                            .map(|rix| this.render_skin_row(rix, cx))
+                            .collect::<Vec<_>>()
                     }),
+                )
+                .track_scroll(self.skin_scroll.clone())
+                .size_full(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .w(px(16.))
+                    .child(Scrollbar::vertical(&self.skin_scroll)),
             );
-        }
-
         let sidebar = div()
             .flex()
             .flex_col()
@@ -1111,396 +1344,265 @@ impl gpui::Render for UseModeView {
                     .text_color(text_primary())
                     .child(Input::new(&self.skin_search).appearance(false)),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(skin_list),
-            );
+            .child(skin_list);
 
         // ── main area ──
-        let main_area: gpui::AnyElement = if self.selected_skin.is_none() {
-            let (title, desc) = if self.cfg.osu_path.is_none() {
-                (
-                    ui_text::text("app.pathUnset"),
-                    ui_text::text("welcome.setPathFirst"),
-                )
+        let main_area: gpui::AnyElement =
+            if self.selected_skin.is_none() {
+                let (title, desc) = if self.cfg.osu_path.is_none() {
+                    (
+                        ui_text::text("app.pathUnset"),
+                        ui_text::text("welcome.setPathFirst"),
+                    )
+                } else {
+                    (
+                        ui_text::text("welcome.noSkinsTitle"),
+                        ui_text::text("welcome.noSkinsDesc"),
+                    )
+                };
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .justify_center()
+                    .p(px(40.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .w_full()
+                            .max_w(px(520.))
+                            .p(px(32.))
+                            .gap_2()
+                            .bg(bg_secondary())
+                            .border_1()
+                            .border_color(border_color())
+                            .rounded(px(12.))
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text_primary())
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(text_secondary())
+                                    .child(desc),
+                            ),
+                    )
+                    .into_any_element()
             } else {
-                (
-                    ui_text::text("welcome.noSkinsTitle"),
-                    ui_text::text("welcome.noSkinsDesc"),
-                )
-            };
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .justify_center()
-                .p(px(40.))
-                .child(
+                // ── preset selector (original .preset-selector) ──
+                let mut header = div()
+                    .flex()
+                    .items_end()
+                    .justify_between()
+                    .gap_4()
+                    .flex_none()
+                    .mb(px(16.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text_primary())
+                                    .child(ui_text::text("selector.heading")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(text_muted())
+                                    .child(ui_text::text("selector.headingHint")),
+                            ),
+                    );
+                if !self.custom_text1.is_empty() || !self.custom_text2.is_empty() {
+                    // .preset-selector__skin-meta: right-aligned lines
+                    // (12px, 600) with a 3px bar on the right edge.
+                    let mut lines = div().flex().flex_col().min_w_0();
+                    for line in [&self.custom_text1, &self.custom_text2] {
+                        if !line.is_empty() {
+                            lines = lines.child(
+                                div()
+                                    .truncate()
+                                    .text_right()
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text_secondary())
+                                    .child(line.clone()),
+                            );
+                        }
+                    }
+                    header = header.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .min_w_0()
+                            .max_w(px(480.))
+                            .child(lines)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(3.))
+                                    .rounded(px(2.))
+                                    .bg(border_color()),
+                            ),
+                    );
+                }
+
+                let list_content: gpui::AnyElement = if self.rows.is_empty() {
                     div()
                         .flex()
                         .flex_col()
                         .items_center()
+                        .justify_center()
                         .w_full()
-                        .max_w(px(520.))
-                        .p(px(32.))
+                        .h_full()
                         .gap_2()
-                        .bg(bg_secondary())
-                        .border_1()
-                        .border_color(border_color())
-                        .rounded(px(12.))
                         .child(
                             div()
-                                .text_size(px(16.))
+                                .text_size(px(14.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(text_primary())
-                                .child(title),
+                                .child(ui_text::text("selector.none")),
                         )
                         .child(
                             div()
                                 .text_size(px(13.))
                                 .text_color(text_secondary())
-                                .child(desc),
-                        ),
-                )
-                .into_any_element()
-        } else {
-            // ── preset selector (original .preset-selector) ──
-            let mut header = div()
-                .flex()
-                .items_end()
-                .justify_between()
-                .gap_4()
-                .flex_none()
-                .mb(px(16.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(text_primary())
-                                .child(ui_text::text("selector.heading")),
+                                .child(ui_text::text("selector.noneHint")),
                         )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(text_muted())
-                                .child(ui_text::text("selector.headingHint")),
-                        ),
-                );
-            if !self.custom_text1.is_empty() || !self.custom_text2.is_empty() {
-                // .preset-selector__skin-meta: right-aligned lines
-                // (12px, 600) with a 3px bar on the right edge.
-                let mut lines = div().flex().flex_col().min_w_0();
-                for line in [&self.custom_text1, &self.custom_text2] {
-                    if !line.is_empty() {
-                        lines = lines.child(
-                            div()
-                                .truncate()
-                                .text_right()
-                                .text_size(px(12.))
-                                .line_height(px(18.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(text_secondary())
-                                .child(line.clone()),
-                        );
-                    }
-                }
-                header = header.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .min_w_0()
-                        .max_w(px(480.))
-                        .child(lines)
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(3.))
-                                .rounded(px(2.))
-                                .bg(border_color()),
-                        ),
-                );
-            }
+                        .into_any_element()
+                } else {
+                    v_virtual_list(
+                        cx.entity(),
+                        "preset-list",
+                        self.row_sizes.clone(),
+                        |this, range: Range<usize>, _window, cx| {
+                            range
+                                .map(|ix| this.render_preset_row(ix, cx))
+                                .collect::<Vec<_>>()
+                        },
+                    )
+                    .track_scroll(&self.preset_scroll)
+                    .size_full()
+                    .into_any_element()
+                };
 
-            // Row list (flat; see build_rows for the spacing model).
-            let mut list = div().flex().flex_col().w_full();
-            for (ix, row) in self.rows.iter().enumerate() {
-                let shade = depth_shade(row.depth);
-                match row.kind {
-                    RowKind::Spacer => {
-                        list = list.child(div().h(px(4.)).flex_none().w_full().bg(shade));
-                    }
-                    RowKind::Group if row.group_kind == "table" => {
-                        let gid = row.id;
-                        let expanded = !self.collapsed.contains(&gid);
-                        list = list.child(
-                            div().flex_none().w_full().bg(shade).py(px(1.)).child(
-                                div()
-                                    .id(("table-row", ix))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .h(px(30.))
-                                    .px(px(8.))
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
-                                    .when(expanded, |el| el.bg(accent_bg(hue)))
-                                    .when(!expanded, |el| el.hover(|s| s.bg(bg_hover())))
-                                    .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                        this.toggle_group(gid, cx)
-                                    }))
-                                    .child(radio(expanded, hue))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(10.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(text_muted())
-                                            .child(row.name.clone()),
-                                    )
-                                    .when(row.preset_count > 0, |el| {
-                                        el.child(count_label(row.preset_count))
-                                    })
-                                    .when(!row.shortcut.is_empty(), |el| {
-                                        el.child(shortcut_badge(&row.shortcut, hue))
-                                    }),
-                            ),
-                        );
-                    }
-                    RowKind::Group => {
-                        let gid = row.id;
-                        let is_collapsed = self.collapsed.contains(&gid);
-                        let group_id = format!("gh{ix}");
-                        let mut block = div().flex().flex_col().flex_none().w_full().bg(shade);
-                        block = block.child(
-                            div()
-                                .id(("group-row", ix))
-                                .group(group_id.clone())
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .h(px(29.))
-                                .flex_none()
-                                .overflow_hidden()
-                                .px(px(8.))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                    this.toggle_group(gid, cx)
-                                }))
-                                .child(icon(
-                                    if is_collapsed {
-                                        "caret-right"
-                                    } else {
-                                        "caret-down"
-                                    },
-                                    16.,
-                                    text_muted(),
-                                ))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(10.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(text_muted())
-                                        .group_hover(group_id, |el| el.text_color(text_primary()))
-                                        .child(row.name.clone()),
-                                )
-                                .when(row.preset_count > 0, |el| {
-                                    el.child(count_label(row.preset_count))
-                                })
-                                .when(!row.shortcut.is_empty(), |el| {
-                                    el.child(shortcut_badge(&row.shortcut, hue))
-                                }),
-                        );
-                        if !is_collapsed {
-                            // .preset-group__header-underline: 2px
-                            // gradient hsl(H+d*25,60%,65%) →
-                            // hsl(H+20+d*25,60%,45%); rendered as its
-                            // midpoint solid (see PREP2.md).
-                            block = block.child(div().h(px(2.)).flex_none().w_full().bg(hsl(
-                                hue + row.depth as f32 * 25. + 10.,
-                                60.,
-                                55.,
-                            )));
-                        }
-                        list = list.child(block);
-                    }
-                    RowKind::Preset => {
-                        let pid = row.id;
-                        let is_selected = self.selected_presets.contains(&pid);
-                        list = list.child(
-                            div().flex_none().w_full().bg(shade).py(px(1.)).child(
-                                div()
-                                    .id(("preset-row", ix))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .h(px(30.))
-                                    .px(px(8.))
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
-                                    .when(is_selected, |el| el.bg(accent_bg(hue)))
-                                    .when(!is_selected, |el| el.hover(|s| s.bg(bg_hover())))
-                                    .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                        this.toggle_preset(pid, cx)
-                                    }))
-                                    .child(radio(is_selected, hue))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(12.))
-                                            .text_color(text_primary())
-                                            .child(row.name.clone()),
-                                    )
-                                    .when(!row.shortcut.is_empty(), |el| {
-                                        el.child(shortcut_badge(&row.shortcut, hue))
-                                    }),
-                            ),
-                        );
-                    }
-                }
-            }
-
-            let list_content: gpui::AnyElement = if self.rows.is_empty() {
                 div()
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .w_full()
-                    .h_full()
-                    .gap_2()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .px(px(16.))
+                    .pt(px(24.))
+                    .pb(px(24.))
+                    .child(header)
                     .child(
+                        // .preset-selector__body: list + divider + panel.
                         div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(text_primary())
-                            .child(ui_text::text("selector.none")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(text_secondary())
-                            .child(ui_text::text("selector.noneHint")),
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .child(
+                                // The container padding (8px vertical,
+                                // 12px right) now sits on the wrapper
+                                // instead of the scrolled content, so it
+                                // stays fixed while rows scroll under it
+                                // (see PREP2.md, round 4).
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .pt(px(8.))
+                                    .pr(px(12.))
+                                    .pb(px(8.))
+                                    .child(list_content)
+                                    .when(!self.rows.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .right_0()
+                                                .bottom_0()
+                                                .w(px(16.))
+                                                .child(Scrollbar::vertical(&self.preset_scroll)),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                // .preset-selector__divider (draggable in
+                                // the original; static here).
+                                div().flex().flex_col().flex_none().py(px(8.)).child(
+                                    div().w(px(4.)).flex_1().rounded(px(2.)).bg(border_color()),
+                                ),
+                            )
+                            .child(
+                                // .preset-preview-panel in its empty state:
+                                // centred hint text. Hover previews are a
+                                // later milestone.
+                                div()
+                                    .w(relative(0.40))
+                                    .flex_none()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .p(px(20.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.))
+                                                    .text_color(text_muted())
+                                                    .child(ui_text::text("selector.hoverHint")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.))
+                                                    .text_color(text_muted())
+                                                    .child(ui_text::text("selector.hoverHint2")),
+                                            )
+                                            .child(div().h(px(20.)))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.))
+                                                    .text_color(text_muted())
+                                                    .child(ui_text::text("selector.clickSelect")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.))
+                                                    .text_color(text_muted())
+                                                    .child(ui_text::text(
+                                                        "selector.rightClickShortcut",
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.))
+                                                    .text_color(text_muted())
+                                                    .child(ui_text::text("selector.ctrlMulti")),
+                                            ),
+                                    ),
+                            ),
                     )
                     .into_any_element()
-            } else {
-                list.into_any_element()
             };
-
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .px(px(16.))
-                .pt(px(24.))
-                .pb(px(24.))
-                .child(header)
-                .child(
-                    // .preset-selector__body: list + divider + panel.
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .min_h_0()
-                                .overflow_y_scrollbar()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .w_full()
-                                        .pt(px(8.))
-                                        .pr(px(12.))
-                                        .pb(px(8.))
-                                        .child(list_content),
-                                ),
-                        )
-                        .child(
-                            // .preset-selector__divider (draggable in
-                            // the original; static here).
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_none()
-                                .py(px(8.))
-                                .child(div().w(px(4.)).flex_1().rounded(px(2.)).bg(border_color())),
-                        )
-                        .child(
-                            // .preset-preview-panel in its empty state:
-                            // centred hint text. Hover previews are a
-                            // later milestone.
-                            div()
-                                .w(relative(0.40))
-                                .flex_none()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .p(px(20.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .text_color(text_muted())
-                                                .child(ui_text::text("selector.hoverHint")),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .text_color(text_muted())
-                                                .child(ui_text::text("selector.hoverHint2")),
-                                        )
-                                        .child(div().h(px(20.)))
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .text_color(text_muted())
-                                                .child(ui_text::text("selector.clickSelect")),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .text_color(text_muted())
-                                                .child(ui_text::text(
-                                                    "selector.rightClickShortcut",
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .text_color(text_muted())
-                                                .child(ui_text::text("selector.ctrlMulti")),
-                                        ),
-                                ),
-                        ),
-                )
-                .into_any_element()
-        };
 
         div()
             .flex()

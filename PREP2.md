@@ -350,3 +350,58 @@ error: could not compile `xattr` (lib) due to 1 previous error
 - `cargo check --workspace --all-targets --profile release-fast --target x86_64-pc-windows-msvc`（新 Run-GPUI.bat 的实际构建配置）：**零错误、零警告**。
 - 附带记录：stock `--release` 在本 VM 上无法完成 check——gpui 的 build.rs 只在构建脚本运行于 Windows 宿主时才生成 `shaders_bytes.rs`，Linux 宿主交叉检查时该文件不存在（directx_renderer.rs 的 release 专属 include 报错）。这是交叉检查环境的限制、非代码问题；但也印证了 stock release 对 fxc.exe 的硬依赖，故最终选择 release-fast。
 - 链接与真机流畅度仍需用户跑新版 Run-GPUI.bat 验收（首次 release-fast 构建耗时较长，属正常）。
+
+## 修复（第 4 轮）：SVG 图标缺失 + 列表虚拟化
+
+用户真机反馈（第 3 轮构建）：① 性能还是很差；② SVG 图标都没有。逐项查实结果如下。
+
+### 一、图标：断点是两个 SVG 文件本身畸形，与管线无关
+
+**先排除管线**：把 `apps/osc-gpui/src/assets.rs` 与 FlyingPan 的 `apps/flyingpan/src/ui/assets.rs` 逐段对照——`CompositeAssets` 结构、`#[folder = "assets"] #[include = "icons/*"]`、`Application::new().with_assets(assets::CompositeAssets)` 注册（main.rs `fn main`）、`svg().path("icons/{name}.svg")` 拼法，与 FlyingPan 的已验证实现完全同构。且用户截图里工具栏 5 个图标（lang/volume/keyboard/palette/refresh）与应用按钮的 play 图标实际都渲染出来了——管线是通的。缺失的只有 folder（皮肤行 + 侧栏头部）与 edit（编辑模式按钮）两个图标，且其布局位置留有正确的空白（图标盒在场、只是没画出像素）。
+
+**实证定位**：GPUI 的 svg 元素在 `paint` 里调 `window.paint_svg(...).log_err()`——出错只记日志、静默不画（gpui-0.2.2 `src/elements/svg.rs`）。其 `SvgRenderer`（`src/svg_renderer.rs`）用 usvg 0.45 解析、resvg 光栅化后只取 alpha 通道作遮罩、再用元素文字色着色。用与 gpui 0.2.2 完全同版本的 usvg 0.45.1/resvg 0.45.1 写了独立复现程序，对 `assets/icons/` 全部 10 个文件逐个解析+光栅化统计 alpha 覆盖：
+
+| 文件 | 结果 |
+|---|---|
+| folder.svg | **PARSE ERROR**: `expected 'path' tag, not 'svg' at 1:262` |
+| edit.svg | **PARSE ERROR**: `expected 'path' tag, not 'svg' at 2:183` |
+| 其余 8 个 | 正常，alpha>0 像素 96–480 / 1024 |
+
+**根因**：folder.svg 与 edit.svg 的最后一个 `<path>` 标签没有闭合——文件尾是 `fill="currentColor"></svg>`，少了自闭合的 `/`（应为 `fill="currentColor"/></svg>`），XML 嵌套畸形，usvg 直接拒绝解析（十六进制转储已核对文件尾字节）。这两个文件是第 2 轮从原版 sprite 提取时手工落盘的产物，提取时丢了闭合斜杠；其余 8 个文件是合规的，所以只有这两个图标在真机上从来没显示过。路径数据本身无误。
+
+**修法**：只补闭合斜杠，路径数据逐字不动。修复后同一复现程序重跑：10/10 全部解析成功（folder alpha 555/1024、edit 333/1024，其余不变）。
+
+### 二、性能：两个列表全量渲染 → 虚拟化
+
+第 3 轮已排除 debug 构建（主因）与搜索过滤（次因，已缓存）。本轮攻渲染量本身：
+
+**改动前**：皮肤列表把 `filtered_skins` 全部行（101+）构建成 flex 子元素挂在滚动容器里；预设列表把 `build_rows` 的全部行同样全量构建。GPUI 对滚动容器内的全部子元素逐个塑形/布局/绘制，皮肤名含大量生僻 Unicode（上标数字、CJK、装饰符号），Windows 字体回退塑形昂贵——每帧对上百行重复全量塑形是最可能的剩余卡顿源。
+
+**改动后**：
+
+| 列表 | 虚拟化手段 | 每帧构建行数 |
+|---|---|---|
+| 皮肤列表 | gpui `uniform_list`（行高统一 36px，沿用第 2 轮规格；用法照 FlyingPan `pages/conflicts.rs` 的 `cx.processor` + `.track_scroll(handle.clone())` + `.size_full()` 先例） | 仅可见行（800px 窗口约 20 行）+ 测量行 |
+| 预设列表 | gpui-component `v_virtual_list`（逐项可变高） | 仅可见行（约 25 行） |
+
+- 预设行有四种高度（间隔带 4px、折叠分组 29px、展开分组 29+2px 下划线、预设/表格行 32px），不满足 uniform 前提，故用可变高的 `v_virtual_list`：新增 `row_height()` 给出每行精确槽高，`rebuild_rows()`（由原 `build_rows` 调用点收敛而来：load_skin / toggle_group / deselect_skin 三处统一走它）同时产出 `row_sizes: Rc<Vec<Size<Pixels>>>`。行渲染本体抽成 `render_skin_row()` / `render_preset_row()` 两个方法，内部写法与虚拟化前逐字一致（仅入口形式不同），功能与事件行为未变。
+- 滚动条：虚拟列表不能再用 Div 的 `.overflow_y_scrollbar()`（`ScrollableElement` 只实现于 Div），改用 FlyingPan 同款做法——把 handle 存进视图字段（`skin_scroll: UniformListScrollHandle` / `preset_scroll: VirtualListScrollHandle`），在相对定位的包装层右缘叠加 `gpui_component::scroll::Scrollbar::vertical(&handle)`（16px 条带，与 FlyingPan 诊断列表的已验证写法一致）。
+
+**虚拟化导致的等价调整（如实记录，布局规格其余部分未动）**：
+
+1. 皮肤列表旧容器上下各 4px padding：上 4px 保留在包装层；`uniform_list` 没有滚动末尾 padding，底部 4px 去掉（列表滚到底时最后一行贴边，相差 4px）。
+2. 预设列表旧容器 padding（上下 8px、右 12px）原在被滚动的内容上，现移到不滚动的包装层：静止时几何一致；滚动时 padding 固定不动、行从其下方穿过（旧行为是 padding 随内容滚走、行可顶到容器上缘）。视觉上更接近固定内边距，分隔效果无实质差异。
+
+**持续重绘源排查（阴性）**：全量搜 `apps/osc-gpui/src` 的 `cx.notify` / `cx.spawn` / 定时器——notify 全部由点击、按键、搜索输入 Change 事件触发，无一无条件或循环调用；唯一的 spawn 是启动时开窗。搜索框光标闪烁由 gpui-component 的 InputState 实体自理，不触发本视图重渲染。本轮未发现需要改的条件触发。
+
+**无法在 VM 证实的嫌疑**：字体回退塑形的绝对成本只能真机验证——虚拟化把每帧塑形量从「全部行」压到「可见行」后，若真机仍卡，下一步嫌疑是可见行内的生僻字形塑形与纹理上传，需要真机数据再定位。
+
+**用户真机复测口径**（跑新版 Run-GPUI.bat，release-fast）：分别感受三个场景——① 滚动皮肤列表（长列表快速拖动滚动条到底）；② 滚动预设列表（选一个预设多的皮肤，展开多个分组后滚动）；③ 在搜索框连续打字（观察输入跟手程度）。并确认皮肤行文件夹图标、侧栏头部文件夹图标、编辑模式按钮的铅笔图标已出现。
+
+### 三、验证
+
+- `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc`（假 MSVC 垫片，方法同前）：**零错误、零警告**。
+- `cargo check --workspace --all-targets --profile release-fast --target x86_64-pc-windows-msvc`（Run-GPUI.bat 的实际构建配置）：**零错误、零警告**。
+- 改动前已跑 `cargo fmt -p osc-gpui` 并在修复过程中复跑。
+- 图标解析的 usvg/resvg 同版本复现程序结果见上表（修复前后各跑一次）。
+- 链接与真机流畅度、图标真机显示仍需用户跑 Run-GPUI.bat 验收。
