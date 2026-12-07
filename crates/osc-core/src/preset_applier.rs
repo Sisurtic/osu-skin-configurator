@@ -4,12 +4,12 @@
 // Uses lexical normalization (not canonicalize) to match JS path.normalize and
 // to work on not-yet-created destination dirs.
 
+use crate::preset_manager::{path_matches_case, Group};
 use indexmap::IndexMap;
+use rayon::prelude::*;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use rayon::prelude::*;
-use crate::preset_manager::{Group, path_matches_case};
 
 // No-hyphen sequence-frame allowlist, generated from the single source
 // seq-nohyphen.json in the crate root (mirrors the renderer's
@@ -37,7 +37,9 @@ fn normalize_lexical(p: &str) -> String {
     for part in p_norm_sep.split('/') {
         match part {
             "" | "." => {}
-            ".." => { segs.pop(); }
+            ".." => {
+                segs.pop();
+            }
             s => segs.push(s.to_string()),
         }
     }
@@ -60,8 +62,12 @@ fn is_within(dest: &str, skin_root: &str) -> bool {
     let n_root = normalize_lexical(skin_root);
     // An empty skin_root would make starts_with("") trivially true for every
     // dest, defeating the path-containment check. Treat it as "not contained".
-    if n_root.is_empty() { return false; }
-    if n_dest == n_root { return true; }
+    if n_root.is_empty() {
+        return false;
+    }
+    if n_dest == n_root {
+        return true;
+    }
     let with_sep = if n_root.ends_with('/') || n_root.is_empty() {
         format!("{}{}", n_root, "")
     } else {
@@ -97,7 +103,10 @@ fn without_2x(p: &Path) -> Option<PathBuf> {
 // (a byte copy to a stem with no extension is useless to osu!). Returns "" when
 // the source has neither, so callers append nothing.
 fn source_suffix(source_name: &str) -> String {
-    let base = Path::new(source_name).file_name().and_then(|n| n.to_str()).unwrap_or(source_name);
+    let base = Path::new(source_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(source_name);
     // Start of the suffix = earliest of the "@2x" marker or the first '.'.
     let at = base.rfind("@2x");
     let dot = base.find('.');
@@ -125,7 +134,11 @@ fn apply_source_suffix(dest_rel: &str, source_name: &str) -> String {
     // Strip any user-typed suffix from the last segment before re-attaching the
     // source's, so "custom.gif" + source "x@2x.png" → "custom@2x.png".
     let p = PathBuf::from(dest_rel);
-    let stem = p.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string()).unwrap_or_else(|| dest_rel.to_string());
+    let stem = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| dest_rel.to_string());
     // file_stem already strips "@2x"/extension, so just re-attach the suffix.
     let base = format!("{}{}", stem, suffix);
     match p.parent().filter(|pp| !pp.as_os_str().is_empty()) {
@@ -154,33 +167,49 @@ fn apply_index_and_suffix(dest_rel: &str, use_src_name: &str) -> String {
 // the allowlist (no prefix matching).
 fn parse_seq_index(source_name: &str) -> Option<(&'static str, i64)> {
     // Operate on the file NAME, then strip extension + @2x + format suffix.
-    let base_full = Path::new(source_name).file_name().and_then(|n| n.to_str()).unwrap_or(source_name);
+    let base_full = Path::new(source_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(source_name);
     let mut b = match base_full.rfind('.') {
         Some(dot) => &base_full[..dot],
         None => base_full,
     };
-    if let Some(stripped) = b.strip_suffix("@2x") { b = stripped; }
+    if let Some(stripped) = b.strip_suffix("@2x") {
+        b = stripped;
+    }
     // Strip an osu! format suffix ("-x"/"-dot"/"-comma"/"-percent") so e.g.
     // "sliderb-0-dot" still classifies as frame index 0.
     for suf in ["-x", "-dot", "-comma", "-percent"] {
-        if let Some(stripped) = b.strip_suffix(suf) { b = stripped; break; }
+        if let Some(stripped) = b.strip_suffix(suf) {
+            b = stripped;
+            break;
+        }
     }
     // "-N" style (hyphenated): any base, e.g. "sliderb-0".
     if let Some(idx) = b.rfind('-') {
         if let Ok(n) = b[idx + 1..].parse::<i64>() {
             // Make sure there's a base before the hyphen (not "-0" alone).
-            if idx > 0 { return Some(("-", n)); }
+            if idx > 0 {
+                return Some(("-", n));
+            }
         }
     }
     // "N" style (no hyphen): ONLY for the fixed allowlist, e.g. "sliderb0".
     // Find the trailing digit run; the entire non-digit prefix must be allowlisted.
-    let digits_start = b.bytes().rposition(|c| !c.is_ascii_digit()).map(|p| p + 1).unwrap_or(0);
+    let digits_start = b
+        .bytes()
+        .rposition(|c| !c.is_ascii_digit())
+        .map(|p| p + 1)
+        .unwrap_or(0);
     if digits_start > 0 && digits_start < b.len() {
         let prefix = &b[..digits_start];
         let digits = &b[digits_start..];
         const NOHYPHEN: &[&str] = SEQ_NOHYPHEN.as_slice();
         if NOHYPHEN.contains(&prefix) {
-            if let Ok(n) = digits.parse::<i64>() { return Some(("", n)); }
+            if let Ok(n) = digits.parse::<i64>() {
+                return Some(("", n));
+            }
         }
     }
     None
@@ -210,16 +239,21 @@ fn apply_seq_index(dest_rel: &str, source_name: &str) -> String {
     format!("{}{}{}", dest_rel, sep, index)
 }
 
-
 // Parse a "r,g,b[,a]" color string into (r,g,b,a) u8. Missing r/g/b default
 // to 0, missing alpha to 255 (opaque); out-of-range values clamp to 0..255
 // (NOT the `as u8` wraparound, e.g. 300→255 not 44). This rule MIRRORS the
 // renderer's TintPipeline.parseColorUniforms so live preview and applied PNG
 // agree on every input. Backend is the canonical source — see [[tint-action-field-whitelist]].
 fn parse_color(s: &str) -> (u8, u8, u8, u8) {
-    let parts: Vec<f64> = s.split(',').filter_map(|t| t.trim().parse::<f64>().ok()).collect();
+    let parts: Vec<f64> = s
+        .split(',')
+        .filter_map(|t| t.trim().parse::<f64>().ok())
+        .collect();
     let chan = |i: usize, default: u8| -> u8 {
-        parts.get(i).map(|v| v.round().clamp(0.0, 255.0) as u8).unwrap_or(default)
+        parts
+            .get(i)
+            .map(|v| v.round().clamp(0.0, 255.0) as u8)
+            .unwrap_or(default)
     };
     (chan(0, 0), chan(1, 0), chan(2, 0), chan(3, 255))
 }
@@ -229,23 +263,51 @@ fn rgb_to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
     let l = (max + min) / 2.0;
-    if (max - min).abs() < 1e-9 { return (0.0, 0.0, l); }
+    if (max - min).abs() < 1e-9 {
+        return (0.0, 0.0, l);
+    }
     let d = max - min;
-    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
-    let h = if max == r { (g - b) / d + (if g < b { 6.0 } else { 0.0 }) }
-        else if max == g { (b - r) / d + 2.0 }
-        else { (r - g) / d + 4.0 };
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let h = if max == r {
+        (g - b) / d + (if g < b { 6.0 } else { 0.0 })
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
     (h / 6.0, s, l)
 }
 fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
-    if s.abs() < 1e-9 { return (l, l, l); }
-    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    if s.abs() < 1e-9 {
+        return (l, l, l);
+    }
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
     let p = 2.0 * l - q;
     let hue_to = |t: f64| {
-        let t = if t < 0.0 { t + 1.0 } else if t > 1.0 { t - 1.0 } else { t };
-        if t < 1.0 / 6.0 { return p + (q - p) * 6.0 * t; }
-        if t < 0.5 { return q; }
-        if t < 2.0 / 3.0 { return p + (q - p) * (2.0 / 3.0 - t) * 6.0; }
+        let t = if t < 0.0 {
+            t + 1.0
+        } else if t > 1.0 {
+            t - 1.0
+        } else {
+            t
+        };
+        if t < 1.0 / 6.0 {
+            return p + (q - p) * 6.0 * t;
+        }
+        if t < 0.5 {
+            return q;
+        }
+        if t < 2.0 / 3.0 {
+            return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+        }
         p
     };
     (hue_to(h + 1.0 / 3.0), hue_to(h), hue_to(h - 1.0 / 3.0))
@@ -307,52 +369,61 @@ fn apply_tint(src: &str, dest: &str, op: &TintOp) -> Result<(), String> {
         // (mirrors the pre-cropD behaviour: one linear stretch of the entire body,
         // no 1:1 bottom). So b=0 only when the body itself is empty.
         let crop_d = op.crop_d.round().max(0.0) as u64;
-        let b = (if crop_d > 0 { crop_d.min(body_src_h as u64) } else { body_src_h as u64 }) as usize;
-        let mid_bot = tail_h + b;                       // middle source bottom
+        let b = (if crop_d > 0 {
+            crop_d.min(body_src_h as u64)
+        } else {
+            body_src_h as u64
+        }) as usize;
+        let mid_bot = tail_h + b; // middle source bottom
         let bot_src = (h as usize).saturating_sub(mid_bot); // bottom source span (1:1)
-        let pin_out_top = out_h.saturating_sub(bot_src);    // bottom output start
-        let stretch_out = pin_out_top.saturating_sub(y0);   // stretched output span
+        let pin_out_top = out_h.saturating_sub(bot_src); // bottom output start
+        let stretch_out = pin_out_top.saturating_sub(y0); // stretched output span
 
         // Fill each output row in parallel: tail (1:1) or body (stretch/tile).
-        out_buf.par_chunks_mut(stride).enumerate().for_each(|(oy, orow)| {
-            if oy < blank { return; } // blank → leave zeroed
-            let src_row_bytes: &[u8] = if oy < y0 {
-                // Tail: 1:1 from source top.
-                let sy = oy - blank;
-                &src_buf[sy * stride .. sy * stride + stride]
-            } else if body_src_h == 0 {
-                return;
-            } else {
-                // Body region.
-                let into = oy - y0;
-                let sy = if tile {
-                    if tile_up {
-                        // Tile upward from the bottom edge.
-                        let from_bottom = out_h - 1 - oy;
-                        body_src_h - (from_bottom % body_src_h) - 1
-                    } else {
-                        tail_h + (into % body_src_h)
-                    }
+        out_buf
+            .par_chunks_mut(stride)
+            .enumerate()
+            .for_each(|(oy, orow)| {
+                if oy < blank {
+                    return;
+                } // blank → leave zeroed
+                let src_row_bytes: &[u8] = if oy < y0 {
+                    // Tail: 1:1 from source top.
+                    let sy = oy - blank;
+                    &src_buf[sy * stride..sy * stride + stride]
+                } else if body_src_h == 0 {
+                    return;
                 } else {
-                    // Three-segment fill: stretched middle [y0, pin_out_top),
-                    // 1:1 bottom [pin_out_top, out_h).
-                    if oy >= pin_out_top && bot_src > 0 {
-                        // 1:1 bottom: anchored to source/source-bottom.
-                        mid_bot + (oy - pin_out_top)
-                    } else if b > 0 && stretch_out > 0 {
-                        // Stretched middle: map output row into the middle source [tail_h, mid_bot).
-                        tail_h + into * b / stretch_out
+                    // Body region.
+                    let into = oy - y0;
+                    let sy = if tile {
+                        if tile_up {
+                            // Tile upward from the bottom edge.
+                            let from_bottom = out_h - 1 - oy;
+                            body_src_h - (from_bottom % body_src_h) - 1
+                        } else {
+                            tail_h + (into % body_src_h)
+                        }
                     } else {
-                        // Degenerate gap (empty body, no stretch source): copy the
-                        // tail's last source row so the gap isn't zeroed/black.
-                        tail_h.saturating_sub(1)
-                    }
+                        // Three-segment fill: stretched middle [y0, pin_out_top),
+                        // 1:1 bottom [pin_out_top, out_h).
+                        if oy >= pin_out_top && bot_src > 0 {
+                            // 1:1 bottom: anchored to source/source-bottom.
+                            mid_bot + (oy - pin_out_top)
+                        } else if b > 0 && stretch_out > 0 {
+                            // Stretched middle: map output row into the middle source [tail_h, mid_bot).
+                            tail_h + into * b / stretch_out
+                        } else {
+                            // Degenerate gap (empty body, no stretch source): copy the
+                            // tail's last source row so the gap isn't zeroed/black.
+                            tail_h.saturating_sub(1)
+                        }
+                    };
+                    let sy = sy.min(h as usize - 1);
+                    &src_buf[sy * stride..sy * stride + stride]
                 };
-                let sy = sy.min(h as usize - 1);
-                &src_buf[sy * stride .. sy * stride + stride]
-            };
-            orow[..stride].copy_from_slice(src_row_bytes);
-        });
+                orow[..stride].copy_from_slice(src_row_bytes);
+            });
         // Wrap into RgbaImage (dimensions = w × out_h).
         rgba = image::ImageBuffer::from_raw(w, out_h as u32, out.into_vec()).unwrap_or(rgba);
     }
@@ -368,7 +439,9 @@ fn apply_tint(src: &str, dest: &str, op: &TintOp) -> Result<(), String> {
     if op.crop_enabled && op.darken_opacity > 0.0 {
         let shift = op.darken_d.round() as i64;
         let (w, h) = rgba.dimensions();
-        let alpha = (255.0 * (op.darken_opacity / 100.0)).round().clamp(0.0, 255.0) as u8;
+        let alpha = (255.0 * (op.darken_opacity / 100.0))
+            .round()
+            .clamp(0.0, 255.0) as u8;
         let af = alpha as f64 / 255.0;
         let src = rgba.clone();
         let mut out = image::RgbaImage::new(w, h);
@@ -376,32 +449,50 @@ fn apply_tint(src: &str, dest: &str, op: &TintOp) -> Result<(), String> {
         let src_buf: &[u8] = src.as_raw();
         let out_buf: &mut [u8] = out.as_mut();
         // Pair each output row with its source row index for the parallel iter.
-        out_buf.par_chunks_mut(stride).enumerate().for_each(|(y, orow)| {
-            let sy_opaque = y as i64 - shift;
-            for (ox, opx) in orow.chunks_exact_mut(4).enumerate() {
-                let gi = y * stride + ox * 4;
-                let (gr, gg, gb, ga) = (src_buf[gi], src_buf[gi+1], src_buf[gi+2], src_buf[gi+3]);
-                let ga_f = ga as f64 * af;
-                if sy_opaque < 0 || sy_opaque >= h as i64 {
-                    // Top strip: ghost only.
-                    opx[0] = gr; opx[1] = gg; opx[2] = gb;
-                    opx[3] = ga_f.round() as u8;
-                    continue;
+        out_buf
+            .par_chunks_mut(stride)
+            .enumerate()
+            .for_each(|(y, orow)| {
+                let sy_opaque = y as i64 - shift;
+                for (ox, opx) in orow.chunks_exact_mut(4).enumerate() {
+                    let gi = y * stride + ox * 4;
+                    let (gr, gg, gb, ga) = (
+                        src_buf[gi],
+                        src_buf[gi + 1],
+                        src_buf[gi + 2],
+                        src_buf[gi + 3],
+                    );
+                    let ga_f = ga as f64 * af;
+                    if sy_opaque < 0 || sy_opaque >= h as i64 {
+                        // Top strip: ghost only.
+                        opx[0] = gr;
+                        opx[1] = gg;
+                        opx[2] = gb;
+                        opx[3] = ga_f.round() as u8;
+                        continue;
+                    }
+                    let oi = sy_opaque as usize * stride + ox * 4;
+                    let (orr, org, orb, oa) = (
+                        src_buf[oi],
+                        src_buf[oi + 1],
+                        src_buf[oi + 2],
+                        src_buf[oi + 3],
+                    );
+                    // over-composite opaque (top) over ghost (bottom).
+                    let oa_f = oa as f64;
+                    let out_a = oa_f + ga_f * (1.0 - oa_f / 255.0);
+                    if out_a <= 0.0 {
+                        opx[3] = 0;
+                        continue;
+                    }
+                    let s = 1.0 / out_a;
+                    let ng = 1.0 - oa_f / 255.0;
+                    opx[0] = ((orr as f64 * oa_f + gr as f64 * ga_f * ng) * s).round() as u8;
+                    opx[1] = ((org as f64 * oa_f + gg as f64 * ga_f * ng) * s).round() as u8;
+                    opx[2] = ((orb as f64 * oa_f + gb as f64 * ga_f * ng) * s).round() as u8;
+                    opx[3] = out_a.round() as u8;
                 }
-                let oi = sy_opaque as usize * stride + ox * 4;
-                let (orr, org, orb, oa) = (src_buf[oi], src_buf[oi+1], src_buf[oi+2], src_buf[oi+3]);
-                // over-composite opaque (top) over ghost (bottom).
-                let oa_f = oa as f64;
-                let out_a = oa_f + ga_f * (1.0 - oa_f / 255.0);
-                if out_a <= 0.0 { opx[3] = 0; continue; }
-                let s = 1.0 / out_a;
-                let ng = 1.0 - oa_f / 255.0;
-                opx[0] = ((orr as f64 * oa_f + gr as f64 * ga_f * ng) * s).round() as u8;
-                opx[1] = ((org as f64 * oa_f + gg as f64 * ga_f * ng) * s).round() as u8;
-                opx[2] = ((orb as f64 * oa_f + gb as f64 * ga_f * ng) * s).round() as u8;
-                opx[3] = out_a.round() as u8;
-            }
-        });
+            });
         rgba = out;
     }
 
@@ -418,7 +509,9 @@ fn apply_tint(src: &str, dest: &str, op: &TintOp) -> Result<(), String> {
             let stride = (cw as usize) * 4;
             let last = (ch as usize - 1) * stride;
             let buf = rgba.as_mut();
-            for b in &mut buf[last .. last + stride] { *b = 0; }
+            for b in &mut buf[last..last + stride] {
+                *b = 0;
+            }
         }
     }
 
@@ -437,23 +530,34 @@ fn apply_tint(src: &str, dest: &str, op: &TintOp) -> Result<(), String> {
 // transparent composite exported as JPEG would show artefacts.
 fn write_image_by_ext(dest: &str, rgba: &image::RgbaImage, w: u32, h: u32) -> Result<(), String> {
     use image::ImageEncoder;
-    let ext = Path::new(dest).extension()
-        .and_then(|e| e.to_str()).map(|e| e.to_lowercase())
+    let ext = Path::new(dest)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
         .unwrap_or_default();
     let raw = rgba.as_raw();
     let f = std::fs::File::create(dest).map_err(|e| e.to_string())?;
     if ext == "jpg" || ext == "jpeg" {
         // JpegEncoder rejects Rgba8 (JPEG has no alpha) — strip to RGB first.
-        let rgb: Vec<u8> = raw.chunks_exact(4).flat_map(|px| &px[..3]).copied().collect();
+        let rgb: Vec<u8> = raw
+            .chunks_exact(4)
+            .flat_map(|px| &px[..3])
+            .copied()
+            .collect();
         let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(f, 90);
-        enc.write_image(&rgb, w, h, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())
+        enc.write_image(&rgb, w, h, image::ExtendedColorType::Rgb8)
+            .map_err(|e| e.to_string())
     } else {
         // PNG path (also the fallback for extensionless dest). zune-png was faster
         // but crashed (STATUS_STACK_BUFFER_OVERRUN) on very tall outputs under
         // debug builds, so we use the stable flate2 encoder.
         let enc = image::codecs::png::PngEncoder::new_with_quality(
-            f, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Adaptive);
-        enc.write_image(raw, w, h, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())
+            f,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::Adaptive,
+        );
+        enc.write_image(raw, w, h, image::ExtendedColorType::Rgba8)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -471,10 +575,14 @@ fn write_image_by_ext(dest: &str, rgba: &image::RgbaImage, w: u32, h: u32) -> Re
 // blend_drift_tests below; regenerate via that test's `regenerate_golden` case
 // after an intentional change, then re-verify JS matches.
 pub fn apply_tint_stage1(rgba: &mut image::RgbaImage, op: &TintOp) {
-    if !op.tint_enabled { return; }
+    if !op.tint_enabled {
+        return;
+    }
     let (cr, cg, cb, ca) = parse_color(&op.color);
     let cf = |c: u8| c as f64 / 255.0;
-    let crf = cf(cr); let cgf = cf(cg); let cbf = cf(cb);
+    let crf = cf(cr);
+    let cgf = cf(cg);
+    let cbf = cf(cb);
     let t = cf(ca);
     let lerp = |orig: f64, blended: f64| orig + (blended - orig) * t;
     let mode = op.mode.clone();
@@ -484,51 +592,107 @@ pub fn apply_tint_stage1(rgba: &mut image::RgbaImage, op: &TintOp) {
     buf.par_chunks_mut(stride).for_each(|row| {
         for px in row.chunks_exact_mut(4) {
             let pa = px[3];
-            if pa == 0 { continue; }
+            if pa == 0 {
+                continue;
+            }
             let (prf, pgf, pbf) = (px[0] as f64, px[1] as f64, px[2] as f64);
             let (nr, ng, nb) = match mode.as_str() {
                 "multiply" => {
                     let m = |p: f64, c: f64| p * c;
-                    (lerp(prf, m(prf, crf)), lerp(pgf, m(pgf, cgf)), lerp(pbf, m(pbf, cbf)))
+                    (
+                        lerp(prf, m(prf, crf)),
+                        lerp(pgf, m(pgf, cgf)),
+                        lerp(pbf, m(pbf, cbf)),
+                    )
                 }
                 "screen" => {
                     let s = |p: f64, c: f64| 255.0 - (255.0 - p) * (255.0 - c * 255.0) / 255.0;
-                    (lerp(prf, s(prf, crf)), lerp(pgf, s(pgf, cgf)), lerp(pbf, s(pbf, cbf)))
+                    (
+                        lerp(prf, s(prf, crf)),
+                        lerp(pgf, s(pgf, cgf)),
+                        lerp(pbf, s(pbf, cbf)),
+                    )
                 }
                 "overlay" => {
                     let o = |p: f64, c: f64| {
-                        if p < 128.0 { 2.0 * p * (c * 255.0) / 255.0 } else { 255.0 - 2.0 * (255.0 - p) * (255.0 - c * 255.0) / 255.0 }
+                        if p < 128.0 {
+                            2.0 * p * (c * 255.0) / 255.0
+                        } else {
+                            255.0 - 2.0 * (255.0 - p) * (255.0 - c * 255.0) / 255.0
+                        }
                     };
-                    (lerp(prf, o(prf, crf)), lerp(pgf, o(pgf, cgf)), lerp(pbf, o(pbf, cbf)))
+                    (
+                        lerp(prf, o(prf, crf)),
+                        lerp(pgf, o(pgf, cgf)),
+                        lerp(pbf, o(pbf, cbf)),
+                    )
                 }
                 "darken" => {
                     let d = |p: f64, c: f64| p.min(c) * 255.0;
-                    (lerp(prf, d(prf / 255.0, crf)), lerp(pgf, d(pgf / 255.0, cgf)), lerp(pbf, d(pbf / 255.0, cbf)))
+                    (
+                        lerp(prf, d(prf / 255.0, crf)),
+                        lerp(pgf, d(pgf / 255.0, cgf)),
+                        lerp(pbf, d(pbf / 255.0, cbf)),
+                    )
                 }
                 "lighten" => {
                     let l = |p: f64, c: f64| p.max(c) * 255.0;
-                    (lerp(prf, l(prf / 255.0, crf)), lerp(pgf, l(pgf / 255.0, cgf)), lerp(pbf, l(pbf / 255.0, cbf)))
+                    (
+                        lerp(prf, l(prf / 255.0, crf)),
+                        lerp(pgf, l(pgf / 255.0, cgf)),
+                        lerp(pbf, l(pbf / 255.0, cbf)),
+                    )
                 }
                 "soft-light" => {
-                    let sl = |a: f64, b: f64| if b <= 0.5 { 2.0 * a * b + a * a * (1.0 - 2.0 * b) } else { 2.0 * a * (1.0 - b) + a * a * (2.0 * b - 1.0) };
-                    (lerp(prf, sl(prf / 255.0, crf) * 255.0), lerp(pgf, sl(pgf / 255.0, cgf) * 255.0), lerp(pbf, sl(pbf / 255.0, cbf) * 255.0))
+                    let sl = |a: f64, b: f64| {
+                        if b <= 0.5 {
+                            2.0 * a * b + a * a * (1.0 - 2.0 * b)
+                        } else {
+                            2.0 * a * (1.0 - b) + a * a * (2.0 * b - 1.0)
+                        }
+                    };
+                    (
+                        lerp(prf, sl(prf / 255.0, crf) * 255.0),
+                        lerp(pgf, sl(pgf / 255.0, cgf) * 255.0),
+                        lerp(pbf, sl(pbf / 255.0, cbf) * 255.0),
+                    )
                 }
                 "hard-light" => {
-                    let hl = |a: f64, b: f64| if b <= 0.5 { 2.0 * a * b } else { 1.0 - 2.0 * (1.0 - a) * (1.0 - b) };
-                    (lerp(prf, hl(prf / 255.0, crf) * 255.0), lerp(pgf, hl(pgf / 255.0, cgf) * 255.0), lerp(pbf, hl(pbf / 255.0, cbf) * 255.0))
+                    let hl = |a: f64, b: f64| {
+                        if b <= 0.5 {
+                            2.0 * a * b
+                        } else {
+                            1.0 - 2.0 * (1.0 - a) * (1.0 - b)
+                        }
+                    };
+                    (
+                        lerp(prf, hl(prf / 255.0, crf) * 255.0),
+                        lerp(pgf, hl(pgf / 255.0, cgf) * 255.0),
+                        lerp(pbf, hl(pbf / 255.0, cbf) * 255.0),
+                    )
                 }
-                "difference" => {
-                    (lerp(prf, (prf / 255.0 - crf).abs() * 255.0), lerp(pgf, (pgf / 255.0 - cgf).abs() * 255.0), lerp(pbf, (pbf / 255.0 - cbf).abs() * 255.0))
-                }
+                "difference" => (
+                    lerp(prf, (prf / 255.0 - crf).abs() * 255.0),
+                    lerp(pgf, (pgf / 255.0 - cgf).abs() * 255.0),
+                    lerp(pbf, (pbf / 255.0 - cbf).abs() * 255.0),
+                ),
                 "exclusion" => {
                     let ex = |a: f64, b: f64| a + b - 2.0 * a * b;
-                    (lerp(prf, ex(prf / 255.0, crf) * 255.0), lerp(pgf, ex(pgf / 255.0, cgf) * 255.0), lerp(pbf, ex(pbf / 255.0, cbf) * 255.0))
+                    (
+                        lerp(prf, ex(prf / 255.0, crf) * 255.0),
+                        lerp(pgf, ex(pgf / 255.0, cgf) * 255.0),
+                        lerp(pbf, ex(pbf / 255.0, cbf) * 255.0),
+                    )
                 }
                 "hue" => {
                     let (ch, _, _) = rgb_to_hsl(crf, cgf, cbf);
                     let (_, ps, pl) = rgb_to_hsl(cf(px[0]), cf(px[1]), cf(px[2]));
                     let (rr, rg, rb) = hsl_to_rgb(ch, ps, pl);
-                    (lerp(prf, rr * 255.0), lerp(pgf, rg * 255.0), lerp(pbf, rb * 255.0))
+                    (
+                        lerp(prf, rr * 255.0),
+                        lerp(pgf, rg * 255.0),
+                        lerp(pbf, rb * 255.0),
+                    )
                 }
                 "hue-shift" => {
                     let (ph, ps, pl) = rgb_to_hsl(cf(px[0]), cf(px[1]), cf(px[2]));
@@ -536,27 +700,47 @@ pub fn apply_tint_stage1(rgba: &mut image::RgbaImage, op: &TintOp) {
                     let s = (ps + op.sat_shift / 100.0).clamp(0.0, 1.0);
                     let l = (pl + op.light_shift / 100.0).clamp(0.0, 1.0);
                     let (rr, rg, rb) = hsl_to_rgb(h, s, l);
-                    (lerp(prf, rr * 255.0), lerp(pgf, rg * 255.0), lerp(pbf, rb * 255.0))
+                    (
+                        lerp(prf, rr * 255.0),
+                        lerp(pgf, rg * 255.0),
+                        lerp(pbf, rb * 255.0),
+                    )
                 }
                 "saturation" => {
                     let (_, cs, _) = rgb_to_hsl(crf, cgf, cbf);
                     let (ph, _, pl) = rgb_to_hsl(cf(px[0]), cf(px[1]), cf(px[2]));
                     let (rr, rg, rb) = hsl_to_rgb(ph, cs, pl);
-                    (lerp(prf, rr * 255.0), lerp(pgf, rg * 255.0), lerp(pbf, rb * 255.0))
+                    (
+                        lerp(prf, rr * 255.0),
+                        lerp(pgf, rg * 255.0),
+                        lerp(pbf, rb * 255.0),
+                    )
                 }
                 "color" => {
                     let (ch, cs, _) = rgb_to_hsl(crf, cgf, cbf);
                     let (_, _, pl) = rgb_to_hsl(cf(px[0]), cf(px[1]), cf(px[2]));
                     let (rr, rg, rb) = hsl_to_rgb(ch, cs, pl);
-                    (lerp(prf, rr * 255.0), lerp(pgf, rg * 255.0), lerp(pbf, rb * 255.0))
+                    (
+                        lerp(prf, rr * 255.0),
+                        lerp(pgf, rg * 255.0),
+                        lerp(pbf, rb * 255.0),
+                    )
                 }
                 "luminosity" => {
                     let (_, _, cl) = rgb_to_hsl(crf, cgf, cbf);
                     let (ph, ps, _) = rgb_to_hsl(cf(px[0]), cf(px[1]), cf(px[2]));
                     let (rr, rg, rb) = hsl_to_rgb(ph, ps, cl);
-                    (lerp(prf, rr * 255.0), lerp(pgf, rg * 255.0), lerp(pbf, rb * 255.0))
+                    (
+                        lerp(prf, rr * 255.0),
+                        lerp(pgf, rg * 255.0),
+                        lerp(pbf, rb * 255.0),
+                    )
                 }
-                _ => (lerp(prf, cr as f64), lerp(pgf, cg as f64), lerp(pbf, cb as f64)),
+                _ => (
+                    lerp(prf, cr as f64),
+                    lerp(pgf, cg as f64),
+                    lerp(pbf, cb as f64),
+                ),
             };
             px[0] = nr.round() as u8;
             px[1] = ng.round() as u8;
@@ -579,10 +763,22 @@ pub fn apply_tint_stage1(rgba: &mut image::RgbaImage, op: &TintOp) {
 // accumulator with strength = layerOpacity * layerPixelAlpha. 'normal' = plain
 // alpha-over (no blend).
 fn apply_layers(skin_path: &str, stack: &Value) -> Result<(), String> {
-    let dest_rel = stack.get("destination").and_then(|v| v.as_str()).unwrap_or("");
-    let canvas_mode = stack.get("canvasMode").and_then(|v| v.as_str()).unwrap_or("bottom");
-    let layers = stack.get("layers").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    if layers.is_empty() { return Err("no layers".to_string()); }
+    let dest_rel = stack
+        .get("destination")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let canvas_mode = stack
+        .get("canvasMode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("bottom");
+    let layers = stack
+        .get("layers")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if layers.is_empty() {
+        return Err("no layers".to_string());
+    }
 
     // Resolve every layer's source PNG (skin-relative, @2x fallback). Keep their
     // RGBA buffers + sizes + per-layer params; skip layers that fail to load.
@@ -591,10 +787,11 @@ fn apply_layers(skin_path: &str, stack: &Value) -> Result<(), String> {
         let source = l.get("source").and_then(|v| v.as_str()).unwrap_or("");
         let exact = l.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
         let origin = stack.get("origin").and_then(|v| v.as_str()).unwrap_or("");
-        let (use_src, _name) = match resolve_source(skin_path, source, dest_rel, exact, origin, &mut Vec::new()) {
-            Some(v) => v,
-            None => continue,
-        };
+        let (use_src, _name) =
+            match resolve_source(skin_path, source, dest_rel, exact, origin, &mut Vec::new()) {
+                Some(v) => v,
+                None => continue,
+            };
         let mut img = match image::open(&use_src) {
             Ok(i) => i.to_rgba8(),
             Err(_) => continue,
@@ -602,21 +799,38 @@ fn apply_layers(skin_path: &str, stack: &Value) -> Result<(), String> {
         // Per-layer tint pre-pass: when the layer's tint is enabled, run Stage-1
         // (solid blend or hue-shift) on the layer's own pixels BEFORE compositing.
         // Crop/darken are not part of layers — their TintOp fields stay default.
-        let tint_enabled = l.get("tintEnabled").and_then(|v| v.as_bool()).unwrap_or(false);
+        let tint_enabled = l
+            .get("tintEnabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         if tint_enabled {
             let top = TintOp {
                 tint_enabled: true,
-                color: l.get("color").and_then(|v| v.as_str()).unwrap_or("255,255,255,255").to_string(),
+                color: l
+                    .get("color")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("255,255,255,255")
+                    .to_string(),
                 // 'replace' is the tint-mode default (mirrors normalizeTint). Note
                 // 'normal' is a BLENDMODE, not a tint mode — legacy presets may carry
                 // it here; the backend's _-fallback happens to be replace-equivalent,
                 // but the GL PREVIEW misreads 'normal' as multiply, so we normalize
                 // on the frontend (preset-editor) to keep preview == apply.
-                mode: l.get("mode").and_then(|v| v.as_str()).unwrap_or("replace").to_string(),
+                mode: l
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("replace")
+                    .to_string(),
                 crop_enabled: false,
-                crop_a: 0.0, crop_b: 0.0, crop_c: 32768.0, crop_d: 0.0,
-                crop_tile: false, crop_tile_dir: "down".to_string(),
-                darken_enabled: false, darken_d: 0.0, darken_opacity: 0.0,
+                crop_a: 0.0,
+                crop_b: 0.0,
+                crop_c: 32768.0,
+                crop_d: 0.0,
+                crop_tile: false,
+                crop_tile_dir: "down".to_string(),
+                darken_enabled: false,
+                darken_d: 0.0,
+                darken_opacity: 0.0,
                 hue_shift: l.get("hueShift").and_then(|v| v.as_f64()).unwrap_or(0.0),
                 sat_shift: l.get("satShift").and_then(|v| v.as_f64()).unwrap_or(0.0),
                 light_shift: l.get("lightShift").and_then(|v| v.as_f64()).unwrap_or(0.0),
@@ -626,7 +840,9 @@ fn apply_layers(skin_path: &str, stack: &Value) -> Result<(), String> {
         let (w, h) = img.dimensions();
         resolved.push((img, w, h, l));
     }
-    if resolved.is_empty() { return Err("no resolvable layers".to_string()); }
+    if resolved.is_empty() {
+        return Err("no resolvable layers".to_string());
+    }
 
     // Canvas size: 'bottom' = lowest layer (resolved[last]); 'max' = max w×h.
     let (cw, ch) = if canvas_mode == "max" {
@@ -643,21 +859,38 @@ fn apply_layers(skin_path: &str, stack: &Value) -> Result<(), String> {
     // last, so layers[0] ends up on top — matching the visual list order.
     let mut acc = image::RgbaImage::new(cw, ch);
     for (limg, lw, lh, l) in resolved.iter().rev() {
-        let mode = l.get("blendMode").and_then(|v| v.as_str()).unwrap_or("normal");
+        let mode = l
+            .get("blendMode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("normal");
         let opacity = l.get("opacity").and_then(|v| v.as_f64()).unwrap_or(100.0) / 100.0;
-        let ox = l.get("offsetX").and_then(|v| v.as_f64()).unwrap_or(0.0).round() as i64;
-        let oy = l.get("offsetY").and_then(|v| v.as_f64()).unwrap_or(0.0).round() as i64;
+        let ox = l
+            .get("offsetX")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            .round() as i64;
+        let oy = l
+            .get("offsetY")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            .round() as i64;
         let strength = opacity.clamp(0.0, 1.0);
         // For each layer pixel, find the accumulator pixel under it and blend.
         for ly in 0..*lh {
             let ay = oy + ly as i64;
-            if ay < 0 || ay >= ch as i64 { continue; }
+            if ay < 0 || ay >= ch as i64 {
+                continue;
+            }
             for lx in 0..*lw {
                 let ax = ox + lx as i64;
-                if ax < 0 || ax >= cw as i64 { continue; }
+                if ax < 0 || ax >= cw as i64 {
+                    continue;
+                }
                 let lp = limg.get_pixel(lx, ly);
                 let la = lp[3] as f64 / 255.0;
-                if la == 0.0 { continue; }
+                if la == 0.0 {
+                    continue;
+                }
                 let bp = acc.get_pixel_mut(ax as u32, ay as u32);
                 // blended RGB per the active mode (B = base, S = layer).
                 let (br, bg, bb) = blend_rgb(bp, lp, mode, strength * la);
@@ -665,11 +898,15 @@ fn apply_layers(skin_path: &str, stack: &Value) -> Result<(), String> {
                 let sa = (strength * la).clamp(0.0, 1.0);
                 let ba = bp[3] as f64 / 255.0;
                 let out_a = sa + ba * (1.0 - sa);
-                if out_a <= 0.0 { continue; }
+                if out_a <= 0.0 {
+                    continue;
+                }
                 let or = (br * sa + bp[0] as f64 * ba * (1.0 - sa)) / out_a;
                 let og = (bg * sa + bp[1] as f64 * ba * (1.0 - sa)) / out_a;
                 let ob = (bb * sa + bp[2] as f64 * ba * (1.0 - sa)) / out_a;
-                bp[0] = or.round() as u8; bp[1] = og.round() as u8; bp[2] = ob.round() as u8;
+                bp[0] = or.round() as u8;
+                bp[1] = og.round() as u8;
+                bp[2] = ob.round() as u8;
                 bp[3] = (out_a * 255.0).round() as u8;
             }
         }
@@ -678,13 +915,23 @@ fn apply_layers(skin_path: &str, stack: &Value) -> Result<(), String> {
     // Destination path (mirrors tint's three-branch resolution). Uses the
     // LOWEST layer (last in the array) for the source filename + in-place output.
     let bottom = layers.last().unwrap(); // layers non-empty (checked above)
-    let src_filename = bottom.get("source").and_then(|v| v.as_str())
-        .map(|s| Path::new(s).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
+    let src_filename = bottom
+        .get("source")
+        .and_then(|v| v.as_str())
+        .map(|s| {
+            Path::new(s)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default()
+        })
         .unwrap_or_default();
     let dest_path = if dest_rel.is_empty() {
         // Empty destination = overwrite the bottom layer's resolved source in place.
         let s0 = bottom.get("source").and_then(|v| v.as_str()).unwrap_or("");
-        let e0 = bottom.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
+        let e0 = bottom
+            .get("exact")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         match resolve_source(skin_path, s0, "", e0, "", &mut Vec::new()) {
             Some((p, _)) => p,
             None => return Err("cannot resolve bottom source for in-place output".to_string()),
@@ -692,17 +939,30 @@ fn apply_layers(skin_path: &str, stack: &Value) -> Result<(), String> {
     } else {
         let is_dir = dest_rel.ends_with('/') || dest_rel.ends_with('\\');
         let dest_name = if is_dir {
-            PathBuf::from(dest_rel).join(&src_filename).to_string_lossy().to_string()
+            PathBuf::from(dest_rel)
+                .join(&src_filename)
+                .to_string_lossy()
+                .to_string()
         } else {
             let with_suffix = apply_index_and_suffix(dest_rel, &src_filename);
-            if Path::new(&with_suffix).extension().is_some() { with_suffix }
-            else { format!("{}.png", with_suffix) }
+            if Path::new(&with_suffix).extension().is_some() {
+                with_suffix
+            } else {
+                format!("{}.png", with_suffix)
+            }
         };
-        PathBuf::from(skin_path).join(dest_name).to_string_lossy().to_string()
+        PathBuf::from(skin_path)
+            .join(dest_name)
+            .to_string_lossy()
+            .to_string()
     };
-    if !is_within(&dest_path, skin_path) { return Err("destination outside skin".to_string()); }
+    if !is_within(&dest_path, skin_path) {
+        return Err("destination outside skin".to_string());
+    }
     if let Some(parent) = Path::new(&dest_path).parent() {
-        if !parent.exists() { let _ = std::fs::create_dir_all(parent); }
+        if !parent.exists() {
+            let _ = std::fs::create_dir_all(parent);
+        }
     }
 
     write_image_by_ext(&dest_path, &acc, cw, ch)
@@ -720,32 +980,86 @@ fn blend_rgb(b: &image::Rgba<u8>, s: &image::Rgba<u8>, mode: &str, t: f64) -> (f
     if b[3] == 0 {
         return (f(s[0]), f(s[1]), f(s[2]));
     }
-    let bf = (f(b[0]), f(b[1]), f(b[2]));           // base 0..255
-    let n = |v: f64| v / 255.0;                       // → 0..1
+    let bf = (f(b[0]), f(b[1]), f(b[2])); // base 0..255
+    let n = |v: f64| v / 255.0; // → 0..1
     let bn = (n(bf.0), n(bf.1), n(bf.2));
     let sn = (n(f(s[0])), n(f(s[1])), n(f(s[2])));
     let lerp = |o: f64, bl: f64| o + (bl - o) * t;
     let out255 = |v: f64| v * 255.0;
     let m = match mode {
         "normal" => (f(s[0]), f(s[1]), f(s[2])),
-        "multiply" => (out255(bn.0 * sn.0), out255(bn.1 * sn.1), out255(bn.2 * sn.2)),
-        "screen" => (out255(1.0 - (1.0 - bn.0) * (1.0 - sn.0)), out255(1.0 - (1.0 - bn.1) * (1.0 - sn.1)), out255(1.0 - (1.0 - bn.2) * (1.0 - sn.2))),
+        "multiply" => (
+            out255(bn.0 * sn.0),
+            out255(bn.1 * sn.1),
+            out255(bn.2 * sn.2),
+        ),
+        "screen" => (
+            out255(1.0 - (1.0 - bn.0) * (1.0 - sn.0)),
+            out255(1.0 - (1.0 - bn.1) * (1.0 - sn.1)),
+            out255(1.0 - (1.0 - bn.2) * (1.0 - sn.2)),
+        ),
         "overlay" => {
-            let o = |b: f64, s: f64| if b < 0.5 { 2.0 * b * s } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - s) };
-            (out255(o(bn.0, sn.0)), out255(o(bn.1, sn.1)), out255(o(bn.2, sn.2)))
+            let o = |b: f64, s: f64| {
+                if b < 0.5 {
+                    2.0 * b * s
+                } else {
+                    1.0 - 2.0 * (1.0 - b) * (1.0 - s)
+                }
+            };
+            (
+                out255(o(bn.0, sn.0)),
+                out255(o(bn.1, sn.1)),
+                out255(o(bn.2, sn.2)),
+            )
         }
-        "darken" => (out255(bn.0.min(sn.0)), out255(bn.1.min(sn.1)), out255(bn.2.min(sn.2))),
-        "lighten" => (out255(bn.0.max(sn.0)), out255(bn.1.max(sn.1)), out255(bn.2.max(sn.2))),
+        "darken" => (
+            out255(bn.0.min(sn.0)),
+            out255(bn.1.min(sn.1)),
+            out255(bn.2.min(sn.2)),
+        ),
+        "lighten" => (
+            out255(bn.0.max(sn.0)),
+            out255(bn.1.max(sn.1)),
+            out255(bn.2.max(sn.2)),
+        ),
         "soft-light" => {
-            let sl = |b: f64, s: f64| if s <= 0.5 { 2.0 * b * s + b * b * (1.0 - 2.0 * s) } else { 2.0 * b * (1.0 - s) + b * b * (2.0 * s - 1.0) };
-            (out255(sl(bn.0, sn.0)), out255(sl(bn.1, sn.1)), out255(sl(bn.2, sn.2)))
+            let sl = |b: f64, s: f64| {
+                if s <= 0.5 {
+                    2.0 * b * s + b * b * (1.0 - 2.0 * s)
+                } else {
+                    2.0 * b * (1.0 - s) + b * b * (2.0 * s - 1.0)
+                }
+            };
+            (
+                out255(sl(bn.0, sn.0)),
+                out255(sl(bn.1, sn.1)),
+                out255(sl(bn.2, sn.2)),
+            )
         }
         "hard-light" => {
-            let hl = |b: f64, s: f64| if s <= 0.5 { 2.0 * b * s } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - s) };
-            (out255(hl(bn.0, sn.0)), out255(hl(bn.1, sn.1)), out255(hl(bn.2, sn.2)))
+            let hl = |b: f64, s: f64| {
+                if s <= 0.5 {
+                    2.0 * b * s
+                } else {
+                    1.0 - 2.0 * (1.0 - b) * (1.0 - s)
+                }
+            };
+            (
+                out255(hl(bn.0, sn.0)),
+                out255(hl(bn.1, sn.1)),
+                out255(hl(bn.2, sn.2)),
+            )
         }
-        "difference" => (out255((bn.0 - sn.0).abs()), out255((bn.1 - sn.1).abs()), out255((bn.2 - sn.2).abs())),
-        "exclusion" => (out255(bn.0 + sn.0 - 2.0 * bn.0 * sn.0), out255(bn.1 + sn.1 - 2.0 * bn.1 * sn.1), out255(bn.2 + sn.2 - 2.0 * bn.2 * sn.2)),
+        "difference" => (
+            out255((bn.0 - sn.0).abs()),
+            out255((bn.1 - sn.1).abs()),
+            out255((bn.2 - sn.2).abs()),
+        ),
+        "exclusion" => (
+            out255(bn.0 + sn.0 - 2.0 * bn.0 * sn.0),
+            out255(bn.1 + sn.1 - 2.0 * bn.1 * sn.1),
+            out255(bn.2 + sn.2 - 2.0 * bn.2 * sn.2),
+        ),
         "hue" | "saturation" | "color" | "luminosity" => {
             let (bh, bs, bl) = rgb_to_hsl(bf.0, bf.1, bf.2);
             let (sh, ss, sl) = rgb_to_hsl(f(s[0]), f(s[1]), f(s[2]));
@@ -763,7 +1077,6 @@ fn blend_rgb(b: &image::Rgba<u8>, s: &image::Rgba<u8>, mode: &str, t: f64) -> (f
     (lerp(bf.0, m.0), lerp(bf.1, m.1), lerp(bf.2, m.2))
 }
 
-
 // Shared source-resolution for copy + tint: validate the dest path, resolve the
 // (possibly skin-relative) source to absolute, fall back to the non-@2x variant
 // when the @2x source is missing and not exact-match, and compute the final
@@ -779,22 +1092,34 @@ fn resolve_source(
     origin: &str,
     warnings: &mut Vec<Value>,
 ) -> Option<(String, String)> {
-    let source_name = Path::new(source).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let source_name = Path::new(source)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
     if dest_rel.contains("..") || is_absolute_js(dest_rel) {
-        push_warn(warnings, origin, crate::i18n::t("warn.copy_invalid_path", &[("name", &source_name)]));
+        push_warn(
+            warnings,
+            origin,
+            crate::i18n::t("warn.copy_invalid_path", &[("name", &source_name)]),
+        );
         return None;
     }
     // Source is stored as a skin-relative path; resolve to absolute.
     let source_abs = if is_absolute_js(source) || Path::new(source).is_absolute() {
         source.to_string()
     } else {
-        PathBuf::from(skin_path).join(source).to_string_lossy().to_string()
+        PathBuf::from(skin_path)
+            .join(source)
+            .to_string_lossy()
+            .to_string()
     };
     // Fallback: if the @2x source is missing and not exact-match, try the non-@2x variant.
     let mut use_src = source_abs.clone();
     if !Path::new(&use_src).exists() && !exact {
         if let Some(alt) = without_2x(Path::new(&use_src)) {
-            if alt.exists() { use_src = alt.to_string_lossy().to_string(); }
+            if alt.exists() {
+                use_src = alt.to_string_lossy().to_string();
+            }
         }
     }
     let use_src_path = Path::new(&use_src);
@@ -803,13 +1128,20 @@ fn resolve_source(
     // on-disk casing to match every segment of the stored path exactly, else
     // treat it as a missing source rather than silently applying a stale path.
     if !use_src_path.exists() || !path_matches_case(use_src_path) {
-        push_warn(warnings, origin, crate::i18n::t("warn.copy_source_missing", &[("name", &source_name)]));
+        push_warn(
+            warnings,
+            origin,
+            crate::i18n::t("warn.copy_source_missing", &[("name", &source_name)]),
+        );
         return None;
     }
     // Destination suffix follows the ACTUAL source used (use_src), so a fallback
     // to the non-@2x variant produces a non-@2x output (not an @2x-named file
     // with SD content).
-    let use_src_name = Path::new(&use_src).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| source_name.clone());
+    let use_src_name = Path::new(&use_src)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| source_name.clone());
     Some((use_src, use_src_name))
 }
 
@@ -839,17 +1171,29 @@ fn resolve_vars(
         Ok(m) => m,
         Err(_) => return, // no color_vars table / unreadable → leave as-is
     };
-    if vars.is_empty() { return; }
+    if vars.is_empty() {
+        return;
+    }
 
     // ini edit: resolve value (rgb/rgba) in place; drop the edit on miss.
     let mut i = 0;
     while i < skin_ini.len() {
         let val = match skin_ini[i].get("value").and_then(|v| v.as_str()) {
             Some(s) => s.to_string(),
-            None => { i += 1; continue; } // non-string value — leave untouched
+            None => {
+                i += 1;
+                continue;
+            } // non-string value — leave untouched
         };
-        let Some((kind, name)) = crate::preset_manager::parse_var_ref(&val) else { i += 1; continue; };
-        let origin = skin_ini[i].get("origin").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let Some((kind, name)) = crate::preset_manager::parse_var_ref(&val) else {
+            i += 1;
+            continue;
+        };
+        let origin = skin_ini[i]
+            .get("origin")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         match vars.get(&(kind.to_string(), name.to_string())) {
             Some(var) => {
                 if let Some(obj) = skin_ini[i].as_object_mut() {
@@ -858,7 +1202,11 @@ fn resolve_vars(
                 i += 1;
             }
             None => {
-                push_warn(warnings, &origin, crate::i18n::t("warn.var_unresolved", &[("ref", &val)]));
+                push_warn(
+                    warnings,
+                    &origin,
+                    crate::i18n::t("warn.var_unresolved", &[("ref", &val)]),
+                );
                 skin_ini.swap_remove(i); // unordered remove is fine — order is irrelevant
             }
         }
@@ -869,14 +1217,31 @@ fn resolve_vars(
     while i < tints.len() {
         let color = match tints[i].get("color").and_then(|v| v.as_str()) {
             Some(s) => s.to_string(),
-            None => { i += 1; continue; }
-        };
-        let Some((kind, name)) = crate::preset_manager::parse_var_ref(&color) else { i += 1; continue; };
-        let origin = tints[i].get("origin").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        match vars.get(&(kind.to_string(), name.to_string())) {
-            Some(var) => { apply_tint_var(&mut tints[i], var); i += 1; }
             None => {
-                push_warn(warnings, &origin, crate::i18n::t("warn.var_unresolved", &[("ref", &color)]));
+                i += 1;
+                continue;
+            }
+        };
+        let Some((kind, name)) = crate::preset_manager::parse_var_ref(&color) else {
+            i += 1;
+            continue;
+        };
+        let origin = tints[i]
+            .get("origin")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        match vars.get(&(kind.to_string(), name.to_string())) {
+            Some(var) => {
+                apply_tint_var(&mut tints[i], var);
+                i += 1;
+            }
+            None => {
+                push_warn(
+                    warnings,
+                    &origin,
+                    crate::i18n::t("warn.var_unresolved", &[("ref", &color)]),
+                );
                 tints.swap_remove(i);
             }
         }
@@ -887,16 +1252,28 @@ fn resolve_vars(
     // is left as-is (best-effort) and a warning is pushed.
     for stack in layers.iter_mut() {
         // Read origin BEFORE the mutable borrow of "layers" below (borrow checker).
-        let origin = stack.get("origin").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let Some(layer_arr) = stack.get_mut("layers").and_then(|v| v.as_array_mut()) else { continue; };
+        let origin = stack
+            .get("origin")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let Some(layer_arr) = stack.get_mut("layers").and_then(|v| v.as_array_mut()) else {
+            continue;
+        };
         for l in layer_arr.iter_mut() {
             let color = match l.get("color").and_then(|v| v.as_str()) {
                 Some(s) => s.to_string(),
                 None => continue,
             };
-            let Some((kind, name)) = crate::preset_manager::parse_var_ref(&color) else { continue; };
+            let Some((kind, name)) = crate::preset_manager::parse_var_ref(&color) else {
+                continue;
+            };
             let Some(var) = vars.get(&(kind.to_string(), name.to_string())) else {
-                push_warn(warnings, &origin, crate::i18n::t("warn.var_unresolved", &[("ref", &color)]));
+                push_warn(
+                    warnings,
+                    &origin,
+                    crate::i18n::t("warn.var_unresolved", &[("ref", &color)]),
+                );
                 continue;
             };
             apply_tint_var(l, var);
@@ -908,14 +1285,23 @@ fn resolve_vars(
 /// Reuses the EXISTING field names (color/mode/hueShift/satShift/lightShift)
 /// so no new whitelist site is introduced.
 fn apply_tint_var(action: &mut Value, var: &crate::preset_manager::ColorVar) {
-    let Some(obj) = action.as_object_mut() else { return; };
+    let Some(obj) = action.as_object_mut() else {
+        return;
+    };
     obj.insert("color".into(), Value::String(var.value.clone()));
-    if let Some(mode) = &var.mode { obj.insert("mode".into(), Value::String(mode.clone())); }
-    if let Some(h) = var.hue_shift { obj.insert("hueShift".into(), json!(h)); }
-    if let Some(s) = var.sat_shift { obj.insert("satShift".into(), json!(s)); }
-    if let Some(l) = var.light_shift { obj.insert("lightShift".into(), json!(l)); }
+    if let Some(mode) = &var.mode {
+        obj.insert("mode".into(), Value::String(mode.clone()));
+    }
+    if let Some(h) = var.hue_shift {
+        obj.insert("hueShift".into(), json!(h));
+    }
+    if let Some(s) = var.sat_shift {
+        obj.insert("satShift".into(), json!(s));
+    }
+    if let Some(l) = var.light_shift {
+        obj.insert("lightShift".into(), json!(l));
+    }
 }
-
 
 fn apply_one_set(
     skin_path: &str,
@@ -939,12 +1325,19 @@ fn apply_one_set(
     let mut skin_ini_edits: Vec<Value> = skin_ini_edits.to_vec();
     let mut file_tints: Vec<Value> = file_tints.to_vec();
     let mut file_layers: Vec<Value> = file_layers.to_vec();
-    resolve_vars(skin_path, &mut skin_ini_edits, &mut file_tints, &mut file_layers, &mut warnings);
+    resolve_vars(
+        skin_path,
+        &mut skin_ini_edits,
+        &mut file_tints,
+        &mut file_layers,
+        &mut warnings,
+    );
 
     // skin.ini merge
     if !skin_ini_edits.is_empty() {
         let mut sections = crate::ini_reader::read_skin_ini(skin_path);
-        let edits: Vec<crate::ini_reader::IniEdit> = skin_ini_edits.iter()
+        let edits: Vec<crate::ini_reader::IniEdit> = skin_ini_edits
+            .iter()
             .filter_map(|e| serde_json::from_value(e.clone()).ok())
             .collect();
         crate::ini_reader::merge_ini_edits(&mut sections, &edits);
@@ -956,14 +1349,22 @@ fn apply_one_set(
     for copy in file_copies {
         let origin = copy.get("origin").and_then(|v| v.as_str()).unwrap_or("");
         let source = copy.get("source").and_then(|v| v.as_str()).unwrap_or("");
-        let dest_rel = copy.get("destination").and_then(|v| v.as_str()).unwrap_or("");
+        let dest_rel = copy
+            .get("destination")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let exact = copy.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
-        let source_name = Path::new(source).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let (use_src, use_src_name) = match resolve_source(skin_path, source, dest_rel, exact, origin, &mut warnings) {
-            Some(v) => v,
-            None => continue,
-        };
-        let is_dir_only = dest_rel.is_empty() || dest_rel.ends_with('/') || dest_rel.ends_with('\\');
+        let source_name = Path::new(source)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let (use_src, use_src_name) =
+            match resolve_source(skin_path, source, dest_rel, exact, origin, &mut warnings) {
+                Some(v) => v,
+                None => continue,
+            };
+        let is_dir_only =
+            dest_rel.is_empty() || dest_rel.ends_with('/') || dest_rel.ends_with('\\');
         let dest_path = if is_dir_only {
             PathBuf::from(skin_path).join(dest_rel).join(&use_src_name)
         } else {
@@ -974,13 +1375,21 @@ fn apply_one_set(
         };
         let dest_str = dest_path.to_string_lossy().to_string();
         if !is_within(&dest_str, skin_path) {
-            push_warn(&mut warnings, origin, crate::i18n::t("warn.copy_outside_skin", &[("name", &source_name)]));
+            push_warn(
+                &mut warnings,
+                origin,
+                crate::i18n::t("warn.copy_outside_skin", &[("name", &source_name)]),
+            );
             continue;
         }
         if let Some(parent) = dest_path.parent() {
-            if !parent.exists() { let _ = std::fs::create_dir_all(parent); }
+            if !parent.exists() {
+                let _ = std::fs::create_dir_all(parent);
+            }
         }
-        if std::fs::copy(&use_src, &dest_path).is_ok() { files_copied += 1; }
+        if std::fs::copy(&use_src, &dest_path).is_ok() {
+            files_copied += 1;
+        }
     }
 
     // deletes
@@ -989,13 +1398,21 @@ fn apply_one_set(
         let origin = del.get("origin").and_then(|v| v.as_str()).unwrap_or("");
         let del_path = del.get("path").and_then(|v| v.as_str()).unwrap_or("");
         if del_path.contains("..") || is_absolute_js(del_path) {
-            push_warn(&mut warnings, origin, crate::i18n::t("warn.del_invalid_path", &[("path", del_path)]));
+            push_warn(
+                &mut warnings,
+                origin,
+                crate::i18n::t("warn.del_invalid_path", &[("path", del_path)]),
+            );
             continue;
         }
         let full = PathBuf::from(skin_path).join(del_path);
         let full_str = full.to_string_lossy().to_string();
         if !is_within(&full_str, skin_path) {
-            push_warn(&mut warnings, origin, crate::i18n::t("warn.del_outside_skin", &[("path", del_path)]));
+            push_warn(
+                &mut warnings,
+                origin,
+                crate::i18n::t("warn.del_outside_skin", &[("path", del_path)]),
+            );
             continue;
         }
         let exact = del.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1003,7 +1420,9 @@ fn apply_one_set(
         let mut target = full.clone();
         if !target.exists() && !exact {
             if let Some(alt) = without_2x(&target) {
-                if alt.exists() { target = alt; }
+                if alt.exists() {
+                    target = alt;
+                }
             }
         }
         // Dedup by resolved physical path (case-insensitive: Windows FS ignores
@@ -1019,9 +1438,15 @@ fn apply_one_set(
         // Require exact casing so a stale path is skipped (warned) rather than
         // silently deleting the renamed file.
         if !target.exists() || !path_matches_case(&target) {
-            push_warn(&mut warnings, origin, crate::i18n::t("warn.del_missing", &[("path", del_path)]));
+            push_warn(
+                &mut warnings,
+                origin,
+                crate::i18n::t("warn.del_missing", &[("path", del_path)]),
+            );
         } else {
-            if std::fs::remove_file(&target).is_ok() { files_deleted += 1; }
+            if std::fs::remove_file(&target).is_ok() {
+                files_deleted += 1;
+            }
         }
     }
 
@@ -1029,33 +1454,74 @@ fn apply_one_set(
     for tint in &file_tints {
         let origin = tint.get("origin").and_then(|v| v.as_str()).unwrap_or("");
         let source = tint.get("source").and_then(|v| v.as_str()).unwrap_or("");
-        let source_name = Path::new(source).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let dest_rel = tint.get("destination").and_then(|v| v.as_str()).unwrap_or("");
+        let source_name = Path::new(source)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let dest_rel = tint
+            .get("destination")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let exact = tint.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
-        let (use_src, use_src_name) = match resolve_source(skin_path, source, dest_rel, exact, origin, &mut warnings) {
-            Some(v) => v,
-            None => continue,
-        };
+        let (use_src, use_src_name) =
+            match resolve_source(skin_path, source, dest_rel, exact, origin, &mut warnings) {
+                Some(v) => v,
+                None => continue,
+            };
         let op = TintOp {
-            tint_enabled: tint.get("tintEnabled").and_then(|v| v.as_bool()).unwrap_or(false),
-            color: tint.get("color").and_then(|v| v.as_str()).unwrap_or("255,255,255,255").to_string(),
-            mode: tint.get("mode").and_then(|v| v.as_str()).unwrap_or("replace").to_string(),
-            crop_enabled: tint.get("cropEnabled").and_then(|v| v.as_bool()).unwrap_or(false),
+            tint_enabled: tint
+                .get("tintEnabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            color: tint
+                .get("color")
+                .and_then(|v| v.as_str())
+                .unwrap_or("255,255,255,255")
+                .to_string(),
+            mode: tint
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("replace")
+                .to_string(),
+            crop_enabled: tint
+                .get("cropEnabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             crop_a: tint.get("cropA").and_then(|v| v.as_f64()).unwrap_or(0.0),
             crop_b: tint.get("cropB").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            crop_c: tint.get("cropC").and_then(|v| v.as_f64()).unwrap_or(32768.0),
+            crop_c: tint
+                .get("cropC")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(32768.0),
             crop_d: tint.get("cropD").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            crop_tile: tint.get("cropTile").and_then(|v| v.as_bool()).unwrap_or(false),
-            crop_tile_dir: tint.get("cropTileDir").and_then(|v| v.as_str()).unwrap_or("down").to_string(),
-            darken_enabled: tint.get("darkenEnabled").and_then(|v| v.as_bool()).unwrap_or(false),
+            crop_tile: tint
+                .get("cropTile")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            crop_tile_dir: tint
+                .get("cropTileDir")
+                .and_then(|v| v.as_str())
+                .unwrap_or("down")
+                .to_string(),
+            darken_enabled: tint
+                .get("darkenEnabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             darken_d: tint.get("darkenD").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            darken_opacity: tint.get("darkenOpacity").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            darken_opacity: tint
+                .get("darkenOpacity")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0),
             hue_shift: tint.get("hueShift").and_then(|v| v.as_f64()).unwrap_or(0.0),
             sat_shift: tint.get("satShift").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            light_shift: tint.get("lightShift").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            light_shift: tint
+                .get("lightShift")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0),
         };
 
-        let is_dir_only = dest_rel.is_empty() || dest_rel.ends_with('/') || dest_rel.ends_with('\\');
+        let is_dir_only =
+            dest_rel.is_empty() || dest_rel.ends_with('/') || dest_rel.ends_with('\\');
         let dest_name = if is_dir_only {
             use_src_name
         } else {
@@ -1066,7 +1532,12 @@ fn apply_one_set(
             } else {
                 // Source had no extension: tint still needs one for image::save.
                 let p = PathBuf::from(&with_suffix);
-                let base = format!("{}.png", p.file_stem().and_then(|s| s.to_str()).unwrap_or(&with_suffix));
+                let base = format!(
+                    "{}.png",
+                    p.file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&with_suffix)
+                );
                 match p.parent().filter(|pp| !pp.as_os_str().is_empty()) {
                     Some(pp) => pp.join(base).to_string_lossy().to_string(),
                     None => base,
@@ -1083,15 +1554,25 @@ fn apply_one_set(
         };
         let dest_str = dest_path.to_string_lossy().to_string();
         if !is_within(&dest_str, skin_path) {
-            push_warn(&mut warnings, origin, crate::i18n::t("warn.copy_outside_skin", &[("name", &source_name)]));
+            push_warn(
+                &mut warnings,
+                origin,
+                crate::i18n::t("warn.copy_outside_skin", &[("name", &source_name)]),
+            );
             continue;
         }
         if let Some(parent) = dest_path.parent() {
-            if !parent.exists() { let _ = std::fs::create_dir_all(parent); }
+            if !parent.exists() {
+                let _ = std::fs::create_dir_all(parent);
+            }
         }
         match apply_tint(&use_src, &dest_str, &op) {
             Ok(()) => files_tinted += 1,
-            Err(msg) => push_warn(&mut warnings, origin, crate::i18n::t("warn.tint_failed", &[("name", &source_name), ("msg", &msg)])),
+            Err(msg) => push_warn(
+                &mut warnings,
+                origin,
+                crate::i18n::t("warn.tint_failed", &[("name", &source_name), ("msg", &msg)]),
+            ),
         }
     }
 
@@ -1102,8 +1583,15 @@ fn apply_one_set(
         match apply_layers(skin_path, stack) {
             Ok(()) => files_layered += 1,
             Err(msg) => {
-                let name = stack.get("destination").and_then(|v| v.as_str()).unwrap_or("");
-                push_warn(&mut warnings, origin, crate::i18n::t("warn.tint_failed", &[("name", &name), ("msg", &msg)]));
+                let name = stack
+                    .get("destination")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                push_warn(
+                    &mut warnings,
+                    origin,
+                    crate::i18n::t("warn.tint_failed", &[("name", &name), ("msg", &msg)]),
+                );
             }
         }
     }
@@ -1135,10 +1623,20 @@ fn preset_group_path(cfg: &crate::preset_manager::Config, preset_id: i64) -> Vec
         preset_id: i64,
         trail: &mut Vec<String>,
     ) -> bool {
-        let g = match by_id.get(&gid) { Some(g) => g, None => return false };
-        trail.push(if g.name.is_empty() { crate::i18n::t("group.unnamed", &[]) } else { g.name.clone() });
+        let g = match by_id.get(&gid) {
+            Some(g) => g,
+            None => return false,
+        };
+        trail.push(if g.name.is_empty() {
+            crate::i18n::t("group.unnamed", &[])
+        } else {
+            g.name.clone()
+        });
         // Does THIS group directly contain the preset?
-        if g.children.iter().any(|c: &ChildRef| c.kind == "preset" && c.id == preset_id) {
+        if g.children
+            .iter()
+            .any(|c: &ChildRef| c.kind == "preset" && c.id == preset_id)
+        {
             return true;
         }
         // Otherwise recurse into child groups.
@@ -1165,9 +1663,15 @@ fn preset_group_path(cfg: &crate::preset_manager::Config, preset_id: i64) -> Vec
 pub fn apply_preset(skin_path: &str, preset_id: i64) -> Result<Value, String> {
     let preset = crate::preset_manager::load_preset(skin_path, preset_id)
         .ok_or_else(|| crate::i18n::t("err.preset_not_found", &[("id", &preset_id.to_string())]))?;
-    let preset_name = preset.get("meta").and_then(|m| m.get("name")).and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty()).map(|s| s.to_string())
-        .unwrap_or_else(|| crate::i18n::t("preset.fallback_name", &[("id", &preset_id.to_string())]));
+    let preset_name = preset
+        .get("meta")
+        .and_then(|m| m.get("name"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            crate::i18n::t("preset.fallback_name", &[("id", &preset_id.to_string())])
+        });
     // Prefix the preset name with its enclosing plain-group path (root → leaf),
     // so a warning's origin locates the preset within the group tree.
     let mut path = preset_group_path(&crate::preset_manager::load_config(skin_path), preset_id);
@@ -1176,21 +1680,30 @@ pub fn apply_preset(skin_path: &str, preset_id: i64) -> Result<Value, String> {
     let actions = preset.get("actions").cloned().unwrap_or_else(|| json!({}));
     // Stamp the preset name onto each action so emitted warnings carry `origin`.
     let tag = |key: &str| -> Vec<Value> {
-        actions.get(key).and_then(|v| v.as_array()).map(|arr| {
-            arr.iter().cloned().map(|mut a| {
-                if let Some(o) = a.as_object_mut() {
-                    o.insert("origin".to_string(), Value::String(origin.clone()));
-                }
-                a
-            }).collect()
-        }).unwrap_or_default()
+        actions
+            .get(key)
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .cloned()
+                    .map(|mut a| {
+                        if let Some(o) = a.as_object_mut() {
+                            o.insert("origin".to_string(), Value::String(origin.clone()));
+                        }
+                        a
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     };
     let skin_ini = tag("skinIni");
     let copies = tag("fileCopies");
     let deletes = tag("fileDeletes");
     let tints = tag("fileTints");
     let layers = tag("fileLayers");
-    Ok(apply_one_set(skin_path, &skin_ini, &copies, &deletes, &tints, &layers))
+    Ok(apply_one_set(
+        skin_path, &skin_ini, &copies, &deletes, &tints, &layers,
+    ))
 }
 
 pub fn apply_multiple_presets(skin_path: &str, preset_ids: &[i64]) -> Value {
@@ -1208,10 +1721,15 @@ pub fn apply_multiple_presets(skin_path: &str, preset_ids: &[i64]) -> Value {
             Some(preset) => {
                 // Origin = enclosing plain-group path (root → leaf) + preset name,
                 // so a warning locates the preset within the group tree.
-                let preset_name = preset.get("meta").and_then(|m| m.get("name")).and_then(|v| v.as_str())
+                let preset_name = preset
+                    .get("meta")
+                    .and_then(|m| m.get("name"))
+                    .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty())
                     .map(|s| s.to_string())
-                    .unwrap_or_else(|| crate::i18n::t("preset.fallback_name", &[("id", &id.to_string())]));
+                    .unwrap_or_else(|| {
+                        crate::i18n::t("preset.fallback_name", &[("id", &id.to_string())])
+                    });
                 let mut path = preset_group_path(&cfg, *id);
                 path.push(preset_name);
                 let origin = path.join(" / ");
@@ -1233,7 +1751,11 @@ pub fn apply_multiple_presets(skin_path: &str, preset_ids: &[i64]) -> Value {
                 tag(&mut all_layers, "fileLayers");
                 tag(&mut all_ini, "skinIni");
             }
-            None => push_warn(&mut warnings, &id.to_string(), crate::i18n::t("err.preset_not_found", &[("id", &id.to_string())])),
+            None => push_warn(
+                &mut warnings,
+                &id.to_string(),
+                crate::i18n::t("err.preset_not_found", &[("id", &id.to_string())]),
+            ),
         }
     }
 
@@ -1241,14 +1763,24 @@ pub fn apply_multiple_presets(skin_path: &str, preset_ids: &[i64]) -> Value {
     let mut merged_map: IndexMap<String, Value> = IndexMap::new();
     for edit in &all_ini {
         let section = edit.get("section").and_then(|v| v.as_str()).unwrap_or("");
-        let mania_keys = edit.get("maniaKeys").map(|v| v.to_string()).unwrap_or_default();
+        let mania_keys = edit
+            .get("maniaKeys")
+            .map(|v| v.to_string())
+            .unwrap_or_default();
         let key = edit.get("key").and_then(|v| v.as_str()).unwrap_or("");
         let k = format!("{}◆{}◆{}", section, mania_keys, key);
         merged_map.insert(k, edit.clone());
     }
     let merged_ini: Vec<Value> = merged_map.values().cloned().collect();
 
-    let mut result = apply_one_set(skin_path, &merged_ini, &all_copies, &all_deletes, &all_tints, &all_layers);
+    let mut result = apply_one_set(
+        skin_path,
+        &merged_ini,
+        &all_copies,
+        &all_deletes,
+        &all_tints,
+        &all_layers,
+    );
     // prepend load warnings (already Vec<Value>)
     if let Some(obj) = result.as_object_mut() {
         if let Some(w) = obj.get_mut("warnings").and_then(|v| v.as_array_mut()) {
@@ -1268,9 +1800,17 @@ pub fn apply_multiple_presets(skin_path: &str, preset_ids: &[i64]) -> Value {
 /// user applies the selected checkbox GROUP itself (its direct actions) — not
 /// every preset selected within it. Use-mode passes false (apply the subtree,
 /// mirroring collectApplyUnits + tableRowSelection).
-pub fn apply_group(skin_path: &str, group_id: i64, _preset_ids: Option<&[i64]>, own_actions_only: bool) -> Result<Value, String> {
+pub fn apply_group(
+    skin_path: &str,
+    group_id: i64,
+    _preset_ids: Option<&[i64]>,
+    own_actions_only: bool,
+) -> Result<Value, String> {
     let cfg = crate::preset_manager::load_config(skin_path);
-    let g = cfg.groups.iter().find(|g| g.id == group_id)
+    let g = cfg
+        .groups
+        .iter()
+        .find(|g| g.id == group_id)
         .ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]))?;
 
     let mut all_ini: Vec<Value> = Vec::new();
@@ -1297,7 +1837,11 @@ pub fn apply_group(skin_path: &str, group_id: i64, _preset_ids: Option<&[i64]>, 
     // so only its direct actions count — NOT the presets selected in its rows.
     // Skip the subtree recursion entirely and apply just the group's own actions.
     if own_actions_only {
-        let group_origin = if g.name.is_empty() { crate::i18n::t("group.unnamed", &[]) } else { g.name.clone() };
+        let group_origin = if g.name.is_empty() {
+            crate::i18n::t("group.unnamed", &[])
+        } else {
+            g.name.clone()
+        };
         let mut ini: Vec<Value> = Vec::new();
         let mut copies: Vec<Value> = Vec::new();
         let mut deletes: Vec<Value> = Vec::new();
@@ -1313,13 +1857,23 @@ pub fn apply_group(skin_path: &str, group_id: i64, _preset_ids: Option<&[i64]>, 
         let mut merged_map: IndexMap<String, Value> = IndexMap::new();
         for edit in &ini {
             let section = edit.get("section").and_then(|v| v.as_str()).unwrap_or("");
-            let mania_keys = edit.get("maniaKeys").map(|v| v.to_string()).unwrap_or_default();
+            let mania_keys = edit
+                .get("maniaKeys")
+                .map(|v| v.to_string())
+                .unwrap_or_default();
             let key = edit.get("key").and_then(|v| v.as_str()).unwrap_or("");
             let k = format!("{}◆{}◆{}", section, mania_keys, key);
             merged_map.insert(k, edit.clone());
         }
         let merged_ini: Vec<Value> = merged_map.values().cloned().collect();
-        return Ok(apply_one_set(skin_path, &merged_ini, &copies, &deletes, &tints, &layers));
+        return Ok(apply_one_set(
+            skin_path,
+            &merged_ini,
+            &copies,
+            &deletes,
+            &tints,
+            &layers,
+        ));
     }
 
     // Recursively collect apply units for this checkbox (table) group, mirroring
@@ -1351,7 +1905,11 @@ pub fn apply_group(skin_path: &str, group_id: i64, _preset_ids: Option<&[i64]>, 
         path_prefix: &str,
     ) -> Vec<(String, Vec<(String, i64)>)> {
         // options: Vec of (kind, id) where kind is "preset" or "group"
-        let prefix = if path_prefix.is_empty() { format!("{}:", group.id) } else { path_prefix.to_string() };
+        let prefix = if path_prefix.is_empty() {
+            format!("{}:", group.id)
+        } else {
+            path_prefix.to_string()
+        };
         let ex = expanded_set(expanded, group.id);
         let mut rows: Vec<(String, Vec<(String, i64)>)> = Vec::new();
         // __direct__ row: direct presets + nested table sub-groups.
@@ -1361,7 +1919,9 @@ pub fn apply_group(skin_path: &str, group_id: i64, _preset_ids: Option<&[i64]>, 
                 direct_opts.push(("preset".to_string(), c.id));
             } else if c.kind == "group" {
                 if let Some(sg) = by_id.get(&c.id) {
-                    if sg.kind == "table" { direct_opts.push(("group".to_string(), sg.id)); }
+                    if sg.kind == "table" {
+                        direct_opts.push(("group".to_string(), sg.id));
+                    }
                 }
             }
         }
@@ -1370,15 +1930,25 @@ pub fn apply_group(skin_path: &str, group_id: i64, _preset_ids: Option<&[i64]>, 
         }
         // Labeled rows: one per plain (non-table) sub-group.
         for c in &group.children {
-            if c.kind != "group" { continue; }
-            let sg = match by_id.get(&c.id) { Some(g) => g, None => continue };
-            if sg.kind == "table" { continue; }
+            if c.kind != "group" {
+                continue;
+            }
+            let sg = match by_id.get(&c.id) {
+                Some(g) => g,
+                None => continue,
+            };
+            if sg.kind == "table" {
+                continue;
+            }
             let mut sub_opts: Vec<(String, i64)> = Vec::new();
             for sc in &sg.children {
-                if sc.kind == "preset" { sub_opts.push(("preset".to_string(), sc.id)); }
-                else if sc.kind == "group" {
+                if sc.kind == "preset" {
+                    sub_opts.push(("preset".to_string(), sc.id));
+                } else if sc.kind == "group" {
                     if let Some(ssg) = by_id.get(&sc.id) {
-                        if ssg.kind == "table" { sub_opts.push(("group".to_string(), ssg.id)); }
+                        if ssg.kind == "table" {
+                            sub_opts.push(("group".to_string(), ssg.id));
+                        }
                     }
                 }
             }
@@ -1396,7 +1966,9 @@ pub fn apply_group(skin_path: &str, group_id: i64, _preset_ids: Option<&[i64]>, 
                     if let Some(cg) = by_id.get(&opt.1) {
                         let child_prefix = format!("{}{}:", prefix, opt.1);
                         let child_rows = collect_table_rows(cg, by_id, expanded, &child_prefix);
-                        for cr in child_rows { out.push(cr); }
+                        for cr in child_rows {
+                            out.push(cr);
+                        }
                     }
                 }
             }
@@ -1418,19 +1990,35 @@ pub fn apply_group(skin_path: &str, group_id: i64, _preset_ids: Option<&[i64]>, 
         root_sel: &Value,
         applied_presets: &mut HashSet<i64>,
         applied_groups: &mut HashSet<i64>,
-        ini: &mut Vec<Value>, copies: &mut Vec<Value>, deletes: &mut Vec<Value>, tints: &mut Vec<Value>, layers: &mut Vec<Value>,
+        ini: &mut Vec<Value>,
+        copies: &mut Vec<Value>,
+        deletes: &mut Vec<Value>,
+        tints: &mut Vec<Value>,
+        layers: &mut Vec<Value>,
         warnings: &mut Vec<Value>,
         push_actions: &impl Fn(&mut Vec<Value>, &Value, &str, &str),
     ) {
-        let g = match by_id.get(&gid) { Some(g) => g, None => return };
-        if !applied_groups.insert(gid) { return; } // guard against cycles
-        // Resolve path_prefix (colon-separated ancestor group ids, root → current
-        // group inclusive) into a "A / B / C" name chain for the origin label.
-        let ancestor_names: Vec<String> = path_prefix.split(':')
+        let g = match by_id.get(&gid) {
+            Some(g) => g,
+            None => return,
+        };
+        if !applied_groups.insert(gid) {
+            return;
+        } // guard against cycles
+          // Resolve path_prefix (colon-separated ancestor group ids, root → current
+          // group inclusive) into a "A / B / C" name chain for the origin label.
+        let ancestor_names: Vec<String> = path_prefix
+            .split(':')
             .filter(|s| !s.is_empty())
             .filter_map(|s| s.parse::<i64>().ok())
             .filter_map(|id| by_id.get(&id))
-            .map(|grp| if grp.name.is_empty() { crate::i18n::t("group.unnamed", &[]) } else { grp.name.clone() })
+            .map(|grp| {
+                if grp.name.is_empty() {
+                    crate::i18n::t("group.unnamed", &[])
+                } else {
+                    grp.name.clone()
+                }
+            })
             .collect();
         let join_path = |mut names: Vec<String>| {
             if names.is_empty() {
@@ -1456,7 +2044,11 @@ pub fn apply_group(skin_path: &str, group_id: i64, _preset_ids: Option<&[i64]>, 
                 Some(Value::Number(n)) => {
                     if let Some(id) = n.as_i64() {
                         if applied_presets.insert(id) {
-                            match cfg.presets.iter().find(|p| p.get("id").and_then(|v| v.as_i64()) == Some(id)) {
+                            match cfg
+                                .presets
+                                .iter()
+                                .find(|p| p.get("id").and_then(|v| v.as_i64()) == Some(id))
+                            {
                                 Some(preset) => {
                                     // Descendant preset — origin is the preset's full
                                     // group ancestry (root → the group directly containing
@@ -1467,9 +2059,18 @@ pub fn apply_group(skin_path: &str, group_id: i64, _preset_ids: Option<&[i64]>, 
                                     // rather than parsing row_key, because row_key only
                                     // encodes the table-group-internal id chain and drops
                                     // intermediate plain-group layers.
-                                    let preset_name = preset.get("meta").and_then(|m| m.get("name")).and_then(|v| v.as_str())
-                                        .filter(|s| !s.is_empty()).map(|s| s.to_string())
-                                        .unwrap_or_else(|| crate::i18n::t("preset.fallback_name", &[("id", &id.to_string())]));
+                                    let preset_name = preset
+                                        .get("meta")
+                                        .and_then(|m| m.get("name"))
+                                        .and_then(|v| v.as_str())
+                                        .filter(|s| !s.is_empty())
+                                        .map(|s| s.to_string())
+                                        .unwrap_or_else(|| {
+                                            crate::i18n::t(
+                                                "preset.fallback_name",
+                                                &[("id", &id.to_string())],
+                                            )
+                                        });
                                     let mut path = preset_group_path(cfg, id);
                                     path.push(preset_name);
                                     let preset_origin = join_path(path);
@@ -1481,7 +2082,14 @@ pub fn apply_group(skin_path: &str, group_id: i64, _preset_ids: Option<&[i64]>, 
                                         push_actions(layers, a, "fileLayers", &preset_origin);
                                     }
                                 }
-                                None => push_warn(warnings, &id.to_string(), crate::i18n::t("err.preset_not_found", &[("id", &id.to_string())])),
+                                None => push_warn(
+                                    warnings,
+                                    &id.to_string(),
+                                    crate::i18n::t(
+                                        "err.preset_not_found",
+                                        &[("id", &id.to_string())],
+                                    ),
+                                ),
                             }
                         }
                     }
@@ -1489,8 +2097,23 @@ pub fn apply_group(skin_path: &str, group_id: i64, _preset_ids: Option<&[i64]>, 
                 Some(Value::String(s)) if s.starts_with("group:") => {
                     if let Ok(child_gid) = s[6..].parse::<i64>() {
                         let child_prefix = format!("{}{}:", path_prefix, child_gid);
-                        collect_units(child_gid, child_prefix, by_id, cfg, expanded, root_sel,
-                            applied_presets, applied_groups, ini, copies, deletes, tints, layers, warnings, push_actions);
+                        collect_units(
+                            child_gid,
+                            child_prefix,
+                            by_id,
+                            cfg,
+                            expanded,
+                            root_sel,
+                            applied_presets,
+                            applied_groups,
+                            ini,
+                            copies,
+                            deletes,
+                            tints,
+                            layers,
+                            warnings,
+                            push_actions,
+                        );
                     }
                 }
                 _ => {}
@@ -1501,24 +2124,51 @@ pub fn apply_group(skin_path: &str, group_id: i64, _preset_ids: Option<&[i64]>, 
     // The root group's selection map holds ALL nested row keys (keyed by full
     // path like "49:50:28"). Pass it as root_sel so collect_units can recurse
     // with the correct path prefix and still look up nested selections.
-    let root_sel = cfg.table_row_selection.get(group_id.to_string()).unwrap_or(&Value::Null);
+    let root_sel = cfg
+        .table_row_selection
+        .get(group_id.to_string())
+        .unwrap_or(&Value::Null);
     let root_prefix = format!("{}:", group_id);
-    collect_units(group_id, root_prefix, &by_id, &cfg, &cfg.table_expanded_children, root_sel,
-        &mut applied_presets, &mut applied_groups,
-        &mut all_ini, &mut all_copies, &mut all_deletes, &mut all_tints, &mut all_layers, &mut warnings, &push_actions);
+    collect_units(
+        group_id,
+        root_prefix,
+        &by_id,
+        &cfg,
+        &cfg.table_expanded_children,
+        root_sel,
+        &mut applied_presets,
+        &mut applied_groups,
+        &mut all_ini,
+        &mut all_copies,
+        &mut all_deletes,
+        &mut all_tints,
+        &mut all_layers,
+        &mut warnings,
+        &push_actions,
+    );
 
     // Dedup INI edits (same as apply_multiple_presets).
     let mut merged_map: IndexMap<String, Value> = IndexMap::new();
     for edit in &all_ini {
         let section = edit.get("section").and_then(|v| v.as_str()).unwrap_or("");
-        let mania_keys = edit.get("maniaKeys").map(|v| v.to_string()).unwrap_or_default();
+        let mania_keys = edit
+            .get("maniaKeys")
+            .map(|v| v.to_string())
+            .unwrap_or_default();
         let key = edit.get("key").and_then(|v| v.as_str()).unwrap_or("");
         let k = format!("{}◆{}◆{}", section, mania_keys, key);
         merged_map.insert(k, edit.clone());
     }
     let merged_ini: Vec<Value> = merged_map.values().cloned().collect();
 
-    let mut result = apply_one_set(skin_path, &merged_ini, &all_copies, &all_deletes, &all_tints, &all_layers);
+    let mut result = apply_one_set(
+        skin_path,
+        &merged_ini,
+        &all_copies,
+        &all_deletes,
+        &all_tints,
+        &all_layers,
+    );
     if let Some(obj) = result.as_object_mut() {
         if let Some(w) = obj.get_mut("warnings").and_then(|v| v.as_array_mut()) {
             warnings.append(w);
@@ -1530,7 +2180,7 @@ pub fn apply_group(skin_path: &str, group_id: i64, _preset_ids: Option<&[i64]>, 
 
 #[cfg(test)]
 mod seq_tests {
-    use super::{parse_seq_index, apply_seq_index, apply_source_suffix};
+    use super::{apply_seq_index, apply_source_suffix, parse_seq_index};
 
     #[test]
     fn parse_hyphen_style() {
@@ -1554,14 +2204,26 @@ mod seq_tests {
     #[test]
     fn apply_appends_when_missing() {
         // Hyphen style: bare stem → source index appended.
-        assert_eq!(apply_seq_index("mania/sliderb", "sliderb-3.png"), "mania/sliderb-3");
+        assert_eq!(
+            apply_seq_index("mania/sliderb", "sliderb-3.png"),
+            "mania/sliderb-3"
+        );
         // No-hyphen style.
-        assert_eq!(apply_seq_index("mania/sliderb", "sliderb7.png"), "mania/sliderb7");
+        assert_eq!(
+            apply_seq_index("mania/sliderb", "sliderb7.png"),
+            "mania/sliderb7"
+        );
         // A dest that already ends in a digit is treated as a USER suffix, not a
         // frame index — the source's own index is STILL appended, so every group
         // member gets a distinct file (the whole-group-collapses bug).
-        assert_eq!(apply_seq_index("mania/sliderb-5", "sliderb-3.png"), "mania/sliderb-5-3");
-        assert_eq!(apply_seq_index("mania/sliderb5", "sliderb7.png"), "mania/sliderb57");
+        assert_eq!(
+            apply_seq_index("mania/sliderb-5", "sliderb-3.png"),
+            "mania/sliderb-5-3"
+        );
+        assert_eq!(
+            apply_seq_index("mania/sliderb5", "sliderb7.png"),
+            "mania/sliderb57"
+        );
     }
 
     #[test]
@@ -1591,10 +2253,20 @@ mod seq_tests {
         // "N#0@2x.png" for all members because apply_seq_index returned the dest
         // unchanged (the "#0" digit fooled the "already indexed" skip).
         let dest = "Add-ons/MNA/Note/4K/animation/N#0";
-        let norm = |src: &str| apply_source_suffix(&apply_seq_index(dest, src), src).replace('\\', "/");
-        assert_eq!(norm("fade-0@2x.png"), "Add-ons/MNA/Note/4K/animation/N#0-0@2x.png");
-        assert_eq!(norm("fade-1@2x.png"), "Add-ons/MNA/Note/4K/animation/N#0-1@2x.png");
-        assert_eq!(norm("fade-25@2x.png"), "Add-ons/MNA/Note/4K/animation/N#0-25@2x.png");
+        let norm =
+            |src: &str| apply_source_suffix(&apply_seq_index(dest, src), src).replace('\\', "/");
+        assert_eq!(
+            norm("fade-0@2x.png"),
+            "Add-ons/MNA/Note/4K/animation/N#0-0@2x.png"
+        );
+        assert_eq!(
+            norm("fade-1@2x.png"),
+            "Add-ons/MNA/Note/4K/animation/N#0-1@2x.png"
+        );
+        assert_eq!(
+            norm("fade-25@2x.png"),
+            "Add-ons/MNA/Note/4K/animation/N#0-25@2x.png"
+        );
         let mut set = std::collections::HashSet::new();
         for i in 0..26 {
             set.insert(norm(&format!("fade-{i}@2x.png")));
@@ -1608,9 +2280,18 @@ mod seq_tests {
         // Three members share the bare stem "mania/sliderb"; each source should
         // produce a DISTINCT destination after index re-attachment + suffix.
         let stem = "mania/sliderb";
-        let d0 = apply_source_suffix(&apply_seq_index(stem, "sliderb-0@2x.png"), "sliderb-0@2x.png");
-        let d1 = apply_source_suffix(&apply_seq_index(stem, "sliderb-1@2x.png"), "sliderb-1@2x.png");
-        let d2 = apply_source_suffix(&apply_seq_index(stem, "sliderb-2@2x.png"), "sliderb-2@2x.png");
+        let d0 = apply_source_suffix(
+            &apply_seq_index(stem, "sliderb-0@2x.png"),
+            "sliderb-0@2x.png",
+        );
+        let d1 = apply_source_suffix(
+            &apply_seq_index(stem, "sliderb-1@2x.png"),
+            "sliderb-1@2x.png",
+        );
+        let d2 = apply_source_suffix(
+            &apply_seq_index(stem, "sliderb-2@2x.png"),
+            "sliderb-2@2x.png",
+        );
         assert_ne!(d0, d1);
         assert_ne!(d1, d2);
         assert_ne!(d0, d2);
@@ -1626,7 +2307,10 @@ mod seq_tests {
         assert_eq!(apply_seq_index("mania/sub/", "sliderb-3.png"), "mania/sub/");
         assert_eq!(apply_seq_index("", "sliderb-3.png"), "");
         // Source not a frame → leave dest as typed.
-        assert_eq!(apply_seq_index("mania/cursor", "cursor.png"), "mania/cursor");
+        assert_eq!(
+            apply_seq_index("mania/cursor", "cursor.png"),
+            "mania/cursor"
+        );
     }
 }
 
@@ -1697,10 +2381,18 @@ mod blend_drift_tests {
             color: String::new(),
             mode: String::new(),
             crop_enabled: false,
-            crop_a: 0.0, crop_b: 0.0, crop_c: 32768.0, crop_d: 0.0,
-            crop_tile: false, crop_tile_dir: String::new(),
-            darken_enabled: false, darken_d: 0.0, darken_opacity: 0.0,
-            hue_shift: 0.0, sat_shift: 0.0, light_shift: 0.0,
+            crop_a: 0.0,
+            crop_b: 0.0,
+            crop_c: 32768.0,
+            crop_d: 0.0,
+            crop_tile: false,
+            crop_tile_dir: String::new(),
+            darken_enabled: false,
+            darken_d: 0.0,
+            darken_opacity: 0.0,
+            hue_shift: 0.0,
+            sat_shift: 0.0,
+            light_shift: 0.0,
         }
     }
 
@@ -1722,30 +2414,60 @@ mod blend_drift_tests {
     // primaries, low alpha. Colors span opaque/half/zero strength.
     fn build_cases() -> Vec<Case> {
         const MODES: &[&str] = &[
-            "replace", "multiply", "screen", "overlay", "darken", "lighten",
-            "soft-light", "hard-light", "difference", "exclusion",
-            "hue", "saturation", "color", "luminosity",
+            "replace",
+            "multiply",
+            "screen",
+            "overlay",
+            "darken",
+            "lighten",
+            "soft-light",
+            "hard-light",
+            "difference",
+            "exclusion",
+            "hue",
+            "saturation",
+            "color",
+            "luminosity",
         ];
         const PIXELS: &[[u8; 4]] = &[
-            [255, 255, 255, 255], [0, 0, 0, 255], [128, 128, 128, 255], [127, 127, 127, 255],
-            [200, 100, 50, 255], [50, 200, 100, 255], [255, 0, 0, 255], [10, 20, 30, 255],
-            [200, 100, 50, 128], [240, 240, 240, 1],
+            [255, 255, 255, 255],
+            [0, 0, 0, 255],
+            [128, 128, 128, 255],
+            [127, 127, 127, 255],
+            [200, 100, 50, 255],
+            [50, 200, 100, 255],
+            [255, 0, 0, 255],
+            [10, 20, 30, 255],
+            [200, 100, 50, 128],
+            [240, 240, 240, 1],
         ];
         const COLORS: &[&str] = &[
-            "255,0,0,255", "0,0,255,255", "127,127,127,255", "128,128,128,255",
-            "255,0,0,128", "255,0,0,0",
+            "255,0,0,255",
+            "0,0,255,255",
+            "127,127,127,255",
+            "128,128,128,255",
+            "255,0,0,128",
+            "255,0,0,0",
         ];
         const HUE_SHIFTS: &[(f64, f64, f64)] = &[
-            (180.0, 0.0, 0.0), (-90.0, 0.0, 0.0), (0.0, 50.0, 0.0),
-            (0.0, 0.0, 30.0), (120.0, -30.0, 20.0),
+            (180.0, 0.0, 0.0),
+            (-90.0, 0.0, 0.0),
+            (0.0, 50.0, 0.0),
+            (0.0, 0.0, 30.0),
+            (120.0, -30.0, 20.0),
         ];
         let mut out = Vec::new();
         for &mode in MODES {
             for &pixel in PIXELS {
                 for &color in COLORS {
                     out.push(Case {
-                        mode: mode.to_string(), pixel, color: color.to_string(),
-                        hue_shift: 0.0, sat_shift: 0.0, light_shift: 0.0, expected: [0, 0, 0],
+                        mode: mode.to_string(),
+                        pixel,
+                        color: color.to_string(),
+                        hue_shift: 0.0,
+                        sat_shift: 0.0,
+                        light_shift: 0.0,
+                        expected: [0, 0, 0],
                     });
                 }
             }
@@ -1754,8 +2476,13 @@ mod blend_drift_tests {
         for &(h, s, l) in HUE_SHIFTS {
             for &pixel in PIXELS {
                 out.push(Case {
-                    mode: "hue-shift".to_string(), pixel, color: "255,0,0,255".to_string(),
-                    hue_shift: h, sat_shift: s, light_shift: l, expected: [0, 0, 0],
+                    mode: "hue-shift".to_string(),
+                    pixel,
+                    color: "255,0,0,255".to_string(),
+                    hue_shift: h,
+                    sat_shift: s,
+                    light_shift: l,
+                    expected: [0, 0, 0],
                 });
             }
         }
@@ -1781,8 +2508,8 @@ mod blend_drift_tests {
 
     #[test]
     fn matches_golden() {
-        let mut cases: Vec<Case> = serde_json::from_str(GOLDEN)
-            .expect("golden fixture must be valid JSON");
+        let mut cases: Vec<Case> =
+            serde_json::from_str(GOLDEN).expect("golden fixture must be valid JSON");
         assert!(!cases.is_empty(), "golden fixture is empty — regenerate it");
         // Recompute and compare every case against the committed expected.
         let committed: Vec<[u8; 3]> = cases.iter().map(|c| c.expected).collect();
@@ -1804,7 +2531,11 @@ mod blend_drift_tests {
                 }
             }
         }
-        assert_eq!(mismatches, 0, "{} blend cases drifted from golden", mismatches);
+        assert_eq!(
+            mismatches, 0,
+            "{} blend cases drifted from golden",
+            mismatches
+        );
     }
 
     // Regenerate the golden. Ignored by default so `cargo test` doesn't rewrite
@@ -1825,8 +2556,7 @@ mod blend_drift_tests {
         out.push_str("]\n");
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/tint-blend-golden.json");
-        std::fs::write(&path, out)
-            .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+        std::fs::write(&path, out).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
         eprintln!("regenerated {} cases → {}", cases.len(), path.display());
     }
 }
@@ -1843,17 +2573,37 @@ mod resolve_vars_tests {
     use serde_json::json;
 
     fn rgb_var(sp: &str, name: &str, value: &str) {
-        upsert_color_var(sp, &ColorVar {
-            id: 0, kind: "rgb".into(), name: name.into(), value: value.into(),
-            mode: None, hue_shift: None, sat_shift: None, light_shift: None,
-        }).unwrap();
+        upsert_color_var(
+            sp,
+            &ColorVar {
+                id: 0,
+                kind: "rgb".into(),
+                name: name.into(),
+                value: value.into(),
+                mode: None,
+                hue_shift: None,
+                sat_shift: None,
+                light_shift: None,
+            },
+        )
+        .unwrap();
     }
 
     fn tint_var(sp: &str, name: &str, value: &str, mode: &str, h: f64, s: f64, l: f64) {
-        upsert_color_var(sp, &ColorVar {
-            id: 0, kind: "tint".into(), name: name.into(), value: value.into(),
-            mode: Some(mode.into()), hue_shift: Some(h), sat_shift: Some(s), light_shift: Some(l),
-        }).unwrap();
+        upsert_color_var(
+            sp,
+            &ColorVar {
+                id: 0,
+                kind: "tint".into(),
+                name: name.into(),
+                value: value.into(),
+                mode: Some(mode.into()),
+                hue_shift: Some(h),
+                sat_shift: Some(s),
+                light_shift: Some(l),
+            },
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1929,7 +2679,10 @@ mod resolve_vars_tests {
         assert_eq!(warns.len(), 3, "one warning per unresolved ref");
         let ini_w = warns.iter().find(|w| w["origin"] == "ComboColour").unwrap();
         assert!(ini_w["msg"].as_str().unwrap().contains("var:rgb:missing"));
-        let layer_w = warns.iter().find(|w| w["origin"] == "hitcircle.png").unwrap();
+        let layer_w = warns
+            .iter()
+            .find(|w| w["origin"] == "hitcircle.png")
+            .unwrap();
         assert!(layer_w["msg"].as_str().unwrap().contains("var:tint:ghost"));
     }
 

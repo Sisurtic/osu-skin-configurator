@@ -83,7 +83,9 @@ fn bench(label: &str, src: &RgbaImage, op: &TintOp, runs: usize) -> (Duration, D
 }
 
 fn main() {
-    let parallel = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let parallel = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
     println!("available_parallelism = {parallel}");
     println!("image crate threads are driven by rayon (global pool)");
 

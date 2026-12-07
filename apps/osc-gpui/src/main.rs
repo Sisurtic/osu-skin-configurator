@@ -24,7 +24,7 @@ use gpui::{
 use gpui_component::{
     button::{Button, ButtonVariants},
     scroll::ScrollableElement,
-    ActiveTheme, Disableable, Root, Theme, ThemeMode,
+    Root, Theme, ThemeMode,
 };
 use osc_core::skin_scanner::SkinInfo;
 use osc_core::{config_store, i18n, osu_path, preset_applier, skin_scanner};
@@ -100,13 +100,22 @@ struct Row {
     /// a later milestone; the value is carried so the row model is complete.
     #[allow(dead_code)]
     group_kind: String,
-    /// Groups only: the group carries its own actions.
+    /// Groups only: the group carries its own actions. Not rendered in
+    /// use mode (the original has no per-group apply entry); carried for
+    /// the table-group milestone.
+    #[allow(dead_code)]
     has_actions: bool,
     /// Groups only: number of preset descendants.
     preset_count: usize,
-    /// Presets only: action counts for the summary column.
+    /// Presets only: action counts. The original preset row shows no
+    /// counts (they appear in the apply dialog); carried for that dialog.
+    #[allow(dead_code)]
     ini_count: usize,
+    #[allow(dead_code)]
     file_count: usize,
+    /// Keyboard shortcut bound to this preset / group (may be empty);
+    /// rendered as the small badge the original selector shows.
+    shortcut: String,
 }
 
 /// Flatten the scan_skin tree (rootChildren → groups/presets) into display
@@ -164,6 +173,7 @@ fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
                         preset_count: 0,
                         ini_count: 0,
                         file_count: 0,
+                        shortcut: g["shortcut"].as_str().unwrap_or("").to_string(),
                     });
                     if !collapsed.contains(&id) {
                         let n = walk(&g["children"], depth + 1, groups, presets, collapsed, rows);
@@ -190,6 +200,7 @@ fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
                         preset_count: 0,
                         ini_count: p["skinIniCount"].as_u64().unwrap_or(0) as usize,
                         file_count: p["fileCopyCount"].as_u64().unwrap_or(0) as usize,
+                        shortcut: p["meta"]["shortcut"].as_str().unwrap_or("").to_string(),
                     });
                     preset_count += 1;
                 }
@@ -209,6 +220,68 @@ fn build_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<Row> {
         &mut rows,
     );
     rows
+}
+
+// ── Original palette (src/renderer/css/variables.css) ──────────────────
+// The shell reproduces the Tauri UI's colours directly instead of using
+// the gpui-component theme, so the two builds look the same. The accent
+// hue is the CSS default (140°, osu!lazer green); per-skin accent hues
+// are a later milestone.
+const ACCENT_HUE: f32 = 140.;
+
+fn hsl(h: f32, s: f32, l: f32) -> gpui::Hsla {
+    gpui::hsla(h / 360., s / 100., l / 100., 1.)
+}
+fn hsla(h: f32, s: f32, l: f32, a: f32) -> gpui::Hsla {
+    gpui::hsla(h / 360., s / 100., l / 100., a)
+}
+fn bg_primary() -> gpui::Hsla {
+    hsl(0., 0., 10.)
+}
+fn bg_secondary() -> gpui::Hsla {
+    hsl(240., 5., 15.)
+}
+fn bg_tertiary() -> gpui::Hsla {
+    hsl(240., 8., 20.)
+}
+fn bg_hover() -> gpui::Hsla {
+    hsl(240., 6., 22.)
+}
+fn text_primary() -> gpui::Hsla {
+    hsl(0., 0., 91.)
+}
+fn text_secondary() -> gpui::Hsla {
+    hsl(0., 0., 69.)
+}
+fn text_muted() -> gpui::Hsla {
+    hsl(0., 0., 44.)
+}
+fn border_color() -> gpui::Hsla {
+    hsl(240., 4., 24.)
+}
+fn accent() -> gpui::Hsla {
+    hsl(ACCENT_HUE, 60., 65.)
+}
+fn accent_bg() -> gpui::Hsla {
+    hsla(ACCENT_HUE, 60., 65., 0.10)
+}
+fn danger() -> gpui::Hsla {
+    hsl(0., 80., 65.)
+}
+fn success() -> gpui::Hsla {
+    hsl(120., 80., 65.)
+}
+
+/// Background of the container a row at `depth` sits in. The original
+/// `.preset-group__children` darkens with a black veil of (depth+1)*17%
+/// per nesting level, veils stacking across levels, over the 10% main
+/// background: L = 10% * Π_{d<depth} (1 - (d+1)*0.17).
+fn depth_shade(depth: usize) -> gpui::Hsla {
+    let mut l = 0.10f32;
+    for d in 0..depth {
+        l *= 1.0 - (d as f32 + 1.0) * 0.17;
+    }
+    gpui::hsla(0., 0., l, 1.)
 }
 
 struct UseModeView {
@@ -381,6 +454,9 @@ impl UseModeView {
         cx.notify();
     }
 
+    /// Kept for the table-group milestone; the original use mode has no
+    /// per-group apply button (applying goes through the toolbar).
+    #[allow(dead_code)]
     fn apply_group(&mut self, group_id: i64, cx: &mut Context<Self>) {
         let Some(skin_path) = self.skin_path.clone() else {
             return;
@@ -401,7 +477,6 @@ impl UseModeView {
 
 impl gpui::Render for UseModeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors;
         let selected_count = self.selected_presets.len();
         let apply_label = if selected_count > 1 {
             ui_text::text_with(
@@ -411,9 +486,86 @@ impl gpui::Render for UseModeView {
         } else {
             ui_text::text("toolbar.apply")
         };
+        let apply_enabled = selected_count > 0;
 
-        // ── left column: skin list ──
-        let mut skin_list = div().flex().flex_col().flex_1().min_h_0();
+        // ── global toolbar (original .toolbar: 48px, bg-secondary) ──
+        let mut apply_btn = div()
+            .id("apply-selected")
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(4.))
+            .bg(bg_tertiary())
+            .border_1()
+            .border_color(border_color())
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(text_primary())
+            .whitespace_nowrap()
+            .child("▶")
+            .child(apply_label);
+        if apply_enabled {
+            apply_btn = apply_btn
+                .cursor_pointer()
+                .hover(|el| el.bg(bg_hover()))
+                .on_click(cx.listener(|this, _ev, _window, cx| this.apply_selected(cx)));
+        } else {
+            apply_btn = apply_btn.opacity(0.4);
+        }
+
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .h(px(48.))
+            .flex_none()
+            .px_4()
+            .gap_3()
+            .bg(bg_secondary())
+            .border_b_1()
+            .border_color(border_color())
+            .child(
+                // .toolbar__path: muted path text with a left separator.
+                div()
+                    .max_w(px(400.))
+                    .min_w_0()
+                    .truncate()
+                    .ml(px(8.))
+                    .pl(px(10.))
+                    .border_l_1()
+                    .border_color(border_color())
+                    .text_size(px(12.))
+                    .text_color(text_muted())
+                    .child(self.cfg.osu_path.clone().unwrap_or_default()),
+            )
+            .child(
+                // Status feedback (original: toasts; here a toolbar line).
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_right()
+                    .text_size(px(12.))
+                    .when(self.status_is_error, |el| el.text_color(danger()))
+                    .when(!self.status_is_error && !self.status.is_empty(), |el| {
+                        el.text_color(success())
+                    })
+                    .when(!self.status_is_error && self.status.is_empty(), |el| {
+                        el.text_color(text_muted())
+                    })
+                    .child(self.status.clone()),
+            )
+            .child(
+                Button::new("rescan-skins")
+                    .ghost()
+                    .label(ui_text::text("toolbar.rescanTitle"))
+                    .on_click(cx.listener(|this, _ev, _window, cx| this.rescan(cx))),
+            )
+            .child(apply_btn);
+
+        // ── sidebar (original .sidebar: 280px, bg-secondary) ──
+        let mut skin_list = div().flex().flex_col().w_full().py_1();
         for (ix, skin) in self.skins.iter().enumerate() {
             let is_selected = self.selected_skin.as_deref() == Some(skin.name.as_str());
             let name = skin.name.clone();
@@ -422,12 +574,17 @@ impl gpui::Render for UseModeView {
                     .id(("skin-row", ix))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .h(px(30.))
-                    .px_3()
+                    .gap(px(10.))
+                    .h(px(34.))
+                    .flex_none()
+                    .overflow_hidden()
+                    .px(px(10.))
                     .cursor_pointer()
-                    .when(is_selected, |el| el.bg(colors.list_active))
-                    .hover(|el| el.bg(colors.list_hover))
+                    .when(is_selected, |el| el.bg(accent_bg()).text_color(accent()))
+                    .when(!is_selected, |el| {
+                        el.text_color(text_secondary())
+                            .hover(|el| el.bg(bg_hover()))
+                    })
                     .on_click(cx.listener(move |this, _ev, _window, cx| {
                         this.load_skin(&name);
                         cx.notify();
@@ -436,16 +593,28 @@ impl gpui::Render for UseModeView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
-                            .text_sm()
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child(skin.name.clone()),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(colors.muted_foreground)
-                            .child(skin.preset_count.to_string()),
-                    ),
+                    .when(skin.preset_count > 0, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .px(px(7.))
+                                .py(px(1.))
+                                .rounded_full()
+                                .bg(bg_tertiary())
+                                .text_size(px(11.))
+                                .text_color(text_muted())
+                                .child(ui_text::text_with(
+                                    "skinlist.presetCount",
+                                    &[("count", &skin.preset_count.to_string())],
+                                )),
+                        )
+                    }),
             );
         }
 
@@ -453,32 +622,26 @@ impl gpui::Render for UseModeView {
             .flex()
             .flex_col()
             .w(px(280.))
+            .flex_none()
             .h_full()
+            .bg(bg_secondary())
             .border_r_1()
-            .border_color(colors.border)
+            .border_color(border_color())
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .px_3()
-                    .py_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!(
-                                "{} ({})",
-                                ui_text::text("sidebar.skins"),
-                                self.skins.len()
-                            )),
-                    )
-                    .child(
-                        Button::new("rescan-skins")
-                            .ghost()
-                            .label(ui_text::text("toolbar.rescanTitle"))
-                            .on_click(cx.listener(|this, _ev, _window, cx| this.rescan(cx))),
-                    ),
+                    .flex_none()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_muted())
+                    .child(format!(
+                        "{} ({})",
+                        ui_text::text("sidebar.skins").to_uppercase(),
+                        self.skins.len()
+                    )),
             )
             .child(
                 div()
@@ -488,44 +651,35 @@ impl gpui::Render for UseModeView {
                     .child(skin_list),
             );
 
-        // ── right column: toolbar + status + preset rows ──
-        let toolbar = div()
+        // ── preset selector (original .preset-selector) ──
+        let selector_header = div()
             .flex()
-            .items_center()
+            .items_end()
             .justify_between()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(colors.border)
+            .gap_4()
+            .flex_none()
+            .px_4()
+            .pt(px(24.))
+            .pb(px(16.))
             .child(
                 div()
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.selected_skin.clone().unwrap_or_default()),
-            )
-            .child(
-                Button::new("apply-selected")
-                    .primary()
-                    .label(apply_label)
-                    .disabled(selected_count == 0)
-                    .on_click(cx.listener(|this, _ev, _window, cx| this.apply_selected(cx))),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_primary())
+                            .child(ui_text::text("selector.heading")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(text_muted())
+                            .child(ui_text::text("selector.headingHint")),
+                    ),
             );
-
-        let status_bar = div()
-            .px_3()
-            .py_1()
-            .text_xs()
-            .border_b_1()
-            .border_color(colors.border)
-            .when(self.status_is_error, |el| el.text_color(colors.danger))
-            .when(!self.status_is_error, |el| {
-                el.text_color(colors.muted_foreground)
-            })
-            .child(if self.status.is_empty() {
-                " ".to_string()
-            } else {
-                self.status.clone()
-            });
 
         let main_content: gpui::AnyElement = if self.selected_skin.is_none() {
             let (title, desc) = if self.cfg.osu_path.is_none() {
@@ -541,22 +695,36 @@ impl gpui::Render for UseModeView {
             };
             div()
                 .flex()
-                .flex_col()
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .gap_2()
+                .p(px(40.))
                 .child(
                     div()
-                        .text_base()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(colors.muted_foreground)
-                        .child(desc),
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .w_full()
+                        .max_w(px(520.))
+                        .p(px(32.))
+                        .gap_2()
+                        .bg(bg_secondary())
+                        .border_1()
+                        .border_color(border_color())
+                        .rounded(px(12.))
+                        .child(
+                            div()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_primary())
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(text_secondary())
+                                .child(desc),
+                        ),
                 )
                 .into_any_element()
         } else if self.rows.is_empty() {
@@ -565,120 +733,182 @@ impl gpui::Render for UseModeView {
                 .flex_1()
                 .items_center()
                 .justify_center()
+                .p(px(40.))
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(colors.muted_foreground)
-                        .child(ui_text::text("welcome.descSelect")),
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .w_full()
+                        .max_w(px(520.))
+                        .p(px(32.))
+                        .gap_2()
+                        .bg(bg_secondary())
+                        .border_1()
+                        .border_color(border_color())
+                        .rounded(px(12.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(text_secondary())
+                                .child(ui_text::text("welcome.descSelect")),
+                        ),
                 )
                 .into_any_element()
         } else {
-            let mut list = div().flex().flex_col().w_full();
+            // Flat row list reproducing .preset-group / .preset-group__item:
+            // group headers (caret + 10px label + [count] + accent
+            // underline) and preset rows (radio + 12px name + shortcut
+            // badge), each on its depth shade.
+            let mut list = div().flex().flex_col().w_full().gap(px(2.));
             for (ix, row) in self.rows.iter().enumerate() {
-                let indent = px(8. + row.depth as f32 * 18.);
+                let indent = px(8. + row.depth as f32 * 24.);
+                let shade = depth_shade(row.depth);
                 match row.kind {
                     RowKind::Group => {
                         let gid = row.id;
                         let is_collapsed = self.collapsed.contains(&gid);
-                        let show_apply = row.has_actions || row.preset_count > 0;
-                        // The label area and the Apply button are siblings
-                        // (not nested) so their click handlers never overlap.
                         list = list.child(
                             div()
                                 .flex()
-                                .items_center()
-                                .h(px(32.))
-                                .pl(indent)
-                                .pr_2()
-                                .bg(colors.list)
+                                .flex_col()
+                                .flex_none()
+                                .overflow_hidden()
+                                .when(ix > 0, |el| el.mt(px(4.)))
+                                .bg(shade)
                                 .child(
                                     div()
                                         .id(("group-row", ix))
                                         .flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .h_full()
                                         .items_center()
+                                        .gap_2()
+                                        .h(px(28.))
+                                        .flex_none()
+                                        .overflow_hidden()
+                                        .pl(indent)
+                                        .pr_2()
                                         .cursor_pointer()
-                                        .hover(|el| el.bg(colors.list_hover))
                                         .on_click(cx.listener(move |this, _ev, _window, cx| {
                                             this.toggle_group(gid, cx)
                                         }))
                                         .child(
                                             div()
-                                                .overflow_hidden()
-                                                .text_sm()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(format!(
-                                                    "{} {}",
-                                                    if is_collapsed { "▸" } else { "▾" },
-                                                    row.name
-                                                )),
-                                        ),
+                                                .flex_none()
+                                                .w(px(14.))
+                                                .text_size(px(10.))
+                                                .text_color(text_muted())
+                                                .child(if is_collapsed { "▸" } else { "▾" }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(10.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(text_muted())
+                                                .child(row.name.to_uppercase()),
+                                        )
+                                        .when(row.preset_count > 0, |el| {
+                                            el.child(
+                                                div()
+                                                    .flex_none()
+                                                    .whitespace_nowrap()
+                                                    .text_size(px(12.))
+                                                    .text_color(text_muted())
+                                                    .child(format!("[{}]", row.preset_count)),
+                                            )
+                                        })
+                                        .when(!row.shortcut.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .flex_none()
+                                                    .whitespace_nowrap()
+                                                    .px(px(6.))
+                                                    .py(px(1.))
+                                                    .rounded(px(4.))
+                                                    .bg(hsla(ACCENT_HUE + 20., 60., 65., 0.15))
+                                                    .border_1()
+                                                    .border_color(hsla(
+                                                        ACCENT_HUE + 20.,
+                                                        60.,
+                                                        65.,
+                                                        0.45,
+                                                    ))
+                                                    .text_size(px(10.))
+                                                    .text_color(hsl(ACCENT_HUE + 20., 60., 75.))
+                                                    .child(row.shortcut.clone()),
+                                            )
+                                        }),
                                 )
-                                .when(show_apply, |el| {
-                                    el.child(
-                                        Button::new(("apply-group", gid as u64))
-                                            .ghost()
-                                            .label(ui_text::text("toolbar.apply"))
-                                            .on_click(cx.listener(
-                                                move |this, _ev, _window, cx| {
-                                                    this.apply_group(gid, cx)
-                                                },
-                                            )),
-                                    )
+                                .when(!is_collapsed, |el| {
+                                    el.child(div().h(px(2.)).flex_none().bg(hsl(
+                                        ACCENT_HUE + row.depth as f32 * 25.,
+                                        60.,
+                                        65.,
+                                    )))
                                 }),
                         );
                     }
                     RowKind::Preset => {
                         let pid = row.id;
                         let is_selected = self.selected_presets.contains(&pid);
-                        let mut summary_parts: Vec<String> = Vec::new();
-                        if row.ini_count > 0 {
-                            summary_parts.push(ui_text::text_with(
-                                "apply.iniCount",
-                                &[("n", &row.ini_count.to_string())],
-                            ));
-                        }
-                        if row.file_count > 0 {
-                            summary_parts.push(ui_text::text_with(
-                                "apply.copyCount",
-                                &[("n", &row.file_count.to_string())],
-                            ));
-                        }
                         list = list.child(
                             div()
                                 .id(("preset-row", ix))
                                 .flex()
                                 .items_center()
-                                .h(px(30.))
-                                .pl(indent)
-                                .pr_3()
+                                .gap_2()
+                                .h(px(28.))
+                                .flex_none()
+                                .overflow_hidden()
+                                .ml(indent)
+                                .mr_2()
+                                .px_2()
+                                .rounded(px(4.))
                                 .cursor_pointer()
-                                .when(is_selected, |el| el.bg(colors.list_active))
-                                .hover(|el| el.bg(colors.list_hover))
+                                .bg(shade)
+                                .when(is_selected, |el| el.bg(accent_bg()))
+                                .when(!is_selected, |el| el.hover(|s| s.bg(bg_hover())))
                                 .on_click(cx.listener(move |this, _ev, _window, cx| {
                                     this.toggle_preset(pid, cx)
                                 }))
-                                .child(div().w(px(20.)).text_sm().child(if is_selected {
-                                    "✓"
-                                } else {
-                                    ""
-                                }))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .size(px(16.))
+                                        .rounded_full()
+                                        .border_2()
+                                        .border_color(border_color())
+                                        .when(is_selected, |el| {
+                                            el.bg(accent()).border_color(accent())
+                                        }),
+                                )
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .overflow_hidden()
-                                        .text_sm()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(text_primary())
                                         .child(row.name.clone()),
                                 )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(colors.muted_foreground)
-                                        .child(summary_parts.join(" · ")),
-                                ),
+                                .when(!row.shortcut.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .flex_none()
+                                            .whitespace_nowrap()
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .rounded(px(4.))
+                                            .bg(hsla(ACCENT_HUE + 20., 60., 65., 0.15))
+                                            .border_1()
+                                            .border_color(hsla(ACCENT_HUE + 20., 60., 65., 0.45))
+                                            .text_size(px(10.))
+                                            .text_color(hsl(ACCENT_HUE + 20., 60., 75.))
+                                            .child(row.shortcut.clone()),
+                                    )
+                                }),
                         );
                     }
                 }
@@ -687,26 +917,38 @@ impl gpui::Render for UseModeView {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scrollbar()
-                .child(list)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .pl_4()
+                        .pr(px(28.))
+                        .pt(px(8.))
+                        .pb(px(24.))
+                        .child(list),
+                )
                 .into_any_element()
         };
 
         div()
             .flex()
+            .flex_col()
             .size_full()
-            .bg(colors.background)
-            .text_color(colors.foreground)
-            .child(sidebar)
+            .bg(bg_primary())
+            .text_color(text_primary())
+            .child(toolbar)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(toolbar)
-                    .child(status_bar)
-                    .child(main_content),
+                div().flex().flex_1().min_h_0().child(sidebar).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(selector_header)
+                        .child(main_content),
+                ),
             )
     }
 }

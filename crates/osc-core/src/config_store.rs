@@ -47,7 +47,9 @@ pub struct Config {
     pub audio_muted: bool,
 }
 
-fn default_volume() -> u32 { 25 }
+fn default_volume() -> u32 {
+    25
+}
 
 impl Default for Config {
     fn default() -> Self {

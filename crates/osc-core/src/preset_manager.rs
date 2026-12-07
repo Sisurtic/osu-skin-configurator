@@ -4,12 +4,12 @@
 // groups with children[{type,id}] + rootGroupIds) and compact_ids are
 // load-bearing. Legacy JSON .osp files are lazy-migrated on first load.
 
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use rusqlite::Connection;
 
 const CONFIG_FILENAME: &str = "config.osp";
 
@@ -70,11 +70,11 @@ pub struct Group {
 #[serde(rename_all = "camelCase")]
 pub struct ColorVar {
     pub id: i64,
-    pub kind: String,             // "rgb" | "rgba" | "tint"
+    pub kind: String, // "rgb" | "rgba" | "tint"
     pub name: String,
-    pub value: String,            // "R,G,B" | "R,G,B,A"
+    pub value: String, // "R,G,B" | "R,G,B,A"
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<String>,     // tint mode; None for rgb/rgba
+    pub mode: Option<String>, // tint mode; None for rgb/rgba
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hue_shift: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,11 +122,26 @@ pub struct Config {
     pub skin_link: Option<String>,
 }
 
-fn d1() -> i64 { 1 }
+fn d1() -> i64 {
+    1
+}
 
 impl Config {
     fn empty() -> Self {
-        Config { next_preset_id: 1, next_group_id: 1, root_children: vec![], groups: vec![], presets: vec![], table_expanded_children: json!({}), table_row_selection: json!({}), table_activations: json!({}), accent_hue: None, custom_text1: None, custom_text2: None, skin_link: None }
+        Config {
+            next_preset_id: 1,
+            next_group_id: 1,
+            root_children: vec![],
+            groups: vec![],
+            presets: vec![],
+            table_expanded_children: json!({}),
+            table_row_selection: json!({}),
+            table_activations: json!({}),
+            accent_hue: None,
+            custom_text1: None,
+            custom_text2: None,
+            skin_link: None,
+        }
     }
 }
 
@@ -144,9 +159,15 @@ const SQLITE_MAGIC: &[u8] = b"SQLite format 3\0";
 /// (e.g. legacy JSON text).
 fn is_sqlite_file(p: &Path) -> bool {
     use std::io::Read;
-    let mut f = match fs::File::open(p) { Ok(f) => f, Err(_) => return false };
+    let mut f = match fs::File::open(p) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
     let mut buf = [0u8; 16];
-    match f.read(&mut buf) { Ok(n) if n == 16 => &buf == SQLITE_MAGIC, _ => false }
+    match f.read(&mut buf) {
+        Ok(n) if n == 16 => &buf == SQLITE_MAGIC,
+        _ => false,
+    }
 }
 
 /// Apply the schema + pragmas to a freshly-opened SQLite connection. Idempotent
@@ -159,7 +180,8 @@ fn apply_schema(conn: &Connection) -> Result<(), String> {
          PRAGMA temp_store=MEMORY;\
          PRAGMA foreign_keys=OFF;\
          PRAGMA busy_timeout=5000;",
-    ).map_err(|e| format!("pragma: {}", e))?;
+    )
+    .map_err(|e| format!("pragma: {}", e))?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);\
          CREATE TABLE IF NOT EXISTS presets (id INTEGER PRIMARY KEY, data TEXT NOT NULL);\
@@ -178,14 +200,17 @@ fn apply_schema(conn: &Connection) -> Result<(), String> {
              value TEXT NOT NULL, mode TEXT,\
              hue_shift REAL, sat_shift REAL, light_shift REAL,\
              UNIQUE(kind, name));",
-    ).map_err(|e| format!("schema: {}", e))?;
+    )
+    .map_err(|e| format!("schema: {}", e))?;
     // Stamp the version. PRAGMA user_version cannot be parameterized, so we read
     // first and only set it on a brand-new DB (0) to avoid clobbering a higher
     // version written by a newer build.
-    let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+    let v: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(|e| format!("user_version read: {}", e))?;
     if v == 0 {
-        conn.execute_batch("PRAGMA user_version=1;").map_err(|e| format!("user_version set: {}", e))?;
+        conn.execute_batch("PRAGMA user_version=1;")
+            .map_err(|e| format!("user_version set: {}", e))?;
     }
     Ok(())
 }
@@ -202,7 +227,10 @@ fn open_db(p: &Path) -> Result<Connection, String> {
 /// `is_sqlite_file`. Returns Config::empty() if the file can't be read (treated
 /// the same as a corrupt/missing legacy file — readers are tolerant).
 fn load_sqlite_config(p: &Path) -> Config {
-    let conn = match open_db(p) { Ok(c) => c, Err(_) => return Config::empty() };
+    let conn = match open_db(p) {
+        Ok(c) => c,
+        Err(_) => return Config::empty(),
+    };
     let mut cfg = Config::empty();
 
     // ── meta bag ──
@@ -214,12 +242,32 @@ fn load_sqlite_config(p: &Path) -> Config {
         }) {
             for row in rows.flatten() {
                 match row.0.as_str() {
-                    "next_preset_id" => { if let Some(n) = row.1.as_deref().and_then(|s| s.parse::<i64>().ok()) { cfg.next_preset_id = n; } }
-                    "next_group_id" => { if let Some(n) = row.1.as_deref().and_then(|s| s.parse::<i64>().ok()) { cfg.next_group_id = n; } }
-                    "accent_hue" => { if let Some(s) = &row.1 { if let Ok(h) = s.parse::<f64>() { cfg.accent_hue = Some(h); } } }
-                    "custom_text1" => { cfg.custom_text1 = row.1.filter(|s| !s.is_empty()); }
-                    "custom_text2" => { cfg.custom_text2 = row.1.filter(|s| !s.is_empty()); }
-                    "skin_link" => { cfg.skin_link = row.1.filter(|s| !s.is_empty()); }
+                    "next_preset_id" => {
+                        if let Some(n) = row.1.as_deref().and_then(|s| s.parse::<i64>().ok()) {
+                            cfg.next_preset_id = n;
+                        }
+                    }
+                    "next_group_id" => {
+                        if let Some(n) = row.1.as_deref().and_then(|s| s.parse::<i64>().ok()) {
+                            cfg.next_group_id = n;
+                        }
+                    }
+                    "accent_hue" => {
+                        if let Some(s) = &row.1 {
+                            if let Ok(h) = s.parse::<f64>() {
+                                cfg.accent_hue = Some(h);
+                            }
+                        }
+                    }
+                    "custom_text1" => {
+                        cfg.custom_text1 = row.1.filter(|s| !s.is_empty());
+                    }
+                    "custom_text2" => {
+                        cfg.custom_text2 = row.1.filter(|s| !s.is_empty());
+                    }
+                    "skin_link" => {
+                        cfg.skin_link = row.1.filter(|s| !s.is_empty());
+                    }
                     _ => {}
                 }
             }
@@ -339,7 +387,9 @@ fn save_sqlite_config(p: &Path, cfg: &Config) -> Result<(), String> {
 
     // Build the whole DB in the temp file.
     {
-        if tmp.exists() { let _ = fs::remove_file(&tmp); }
+        if tmp.exists() {
+            let _ = fs::remove_file(&tmp);
+        }
         let mut conn = open_db(&tmp)?;
         let tx = conn.transaction().map_err(|e| format!("begin: {}", e))?;
 
@@ -351,8 +401,11 @@ fn save_sqlite_config(p: &Path, cfg: &Config) -> Result<(), String> {
         // ── meta ──
         let put_meta = |key: &str, val: Option<String>| -> Result<(), String> {
             if let Some(v) = val {
-                tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2)", rusqlite::params![key, v])
-                    .map_err(|e| format!("meta {}: {}", key, e))?;
+                tx.execute(
+                    "INSERT INTO meta(key,value) VALUES(?1,?2)",
+                    rusqlite::params![key, v],
+                )
+                .map_err(|e| format!("meta {}: {}", key, e))?;
             }
             Ok(())
         };
@@ -366,9 +419,13 @@ fn save_sqlite_config(p: &Path, cfg: &Config) -> Result<(), String> {
         // ── presets ──
         for p_val in &cfg.presets {
             let id = p_val.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
-            let data = serde_json::to_string(p_val).map_err(|e| format!("preset serialize: {}", e))?;
-            tx.execute("INSERT INTO presets(id,data) VALUES(?1,?2)", rusqlite::params![id, data])
-                .map_err(|e| format!("preset insert: {}", e))?;
+            let data =
+                serde_json::to_string(p_val).map_err(|e| format!("preset serialize: {}", e))?;
+            tx.execute(
+                "INSERT INTO presets(id,data) VALUES(?1,?2)",
+                rusqlite::params![id, data],
+            )
+            .map_err(|e| format!("preset insert: {}", e))?;
         }
 
         // ── groups + their children ──
@@ -376,11 +433,20 @@ fn save_sqlite_config(p: &Path, cfg: &Config) -> Result<(), String> {
             let actions_txt = match &g.actions {
                 Some(a) => {
                     let empty = empty_actions();
-                    if a == &empty { None } else { Some(serde_json::to_string(a).map_err(|e| format!("actions serialize: {}", e))?) }
+                    if a == &empty {
+                        None
+                    } else {
+                        Some(
+                            serde_json::to_string(a)
+                                .map_err(|e| format!("actions serialize: {}", e))?,
+                        )
+                    }
                 }
                 None => None,
             };
-            let frames_txt = g.preview_frames.as_ref()
+            let frames_txt = g
+                .preview_frames
+                .as_ref()
                 .map(|f| serde_json::to_string(f).map_err(|e| format!("frames serialize: {}", e)))
                 .transpose()?;
             tx.execute(
@@ -395,7 +461,8 @@ fn save_sqlite_config(p: &Path, cfg: &Config) -> Result<(), String> {
                 tx.execute(
                     "INSERT INTO children(parent_id,position,kind,child_id) VALUES(?1,?2,?3,?4)",
                     rusqlite::params![g.id, pos as i64, c.kind, c.id],
-                ).map_err(|e| format!("child insert: {}", e))?;
+                )
+                .map_err(|e| format!("child insert: {}", e))?;
             }
         }
 
@@ -404,16 +471,23 @@ fn save_sqlite_config(p: &Path, cfg: &Config) -> Result<(), String> {
             tx.execute(
                 "INSERT INTO children(parent_id,position,kind,child_id) VALUES(NULL,?1,?2,?3)",
                 rusqlite::params![pos as i64, c.kind, c.id],
-            ).map_err(|e| format!("root child insert: {}", e))?;
+            )
+            .map_err(|e| format!("root child insert: {}", e))?;
         }
 
         // ── table-state blobs (only non-empty) ──
         let put_blob = |key: &str, val: &Value| -> Result<(), String> {
             let is_empty_obj = val.as_object().is_some_and(|o| o.is_empty());
-            if val.is_null() || is_empty_obj { return Ok(()); }
-            let s = serde_json::to_string(val).map_err(|e| format!("blob serialize {}: {}", key, e))?;
-            tx.execute("INSERT INTO table_state(key,value) VALUES(?1,?2)", rusqlite::params![key, s])
-                .map_err(|e| format!("table_state insert {}: {}", key, e))?;
+            if val.is_null() || is_empty_obj {
+                return Ok(());
+            }
+            let s =
+                serde_json::to_string(val).map_err(|e| format!("blob serialize {}: {}", key, e))?;
+            tx.execute(
+                "INSERT INTO table_state(key,value) VALUES(?1,?2)",
+                rusqlite::params![key, s],
+            )
+            .map_err(|e| format!("table_state insert {}: {}", key, e))?;
             Ok(())
         };
         put_blob("expanded", &cfg.table_expanded_children)?;
@@ -435,7 +509,15 @@ fn save_sqlite_config(p: &Path, cfg: &Config) -> Result<(), String> {
                 // Read every color_vars row from the live target, then re-insert
                 // into the temp DB (parameterized — no ATTACH, so no Windows
                 // cross-file lock surface). A missing table yields no rows.
-                let mut migrated: Vec<(String, String, String, Option<String>, Option<f64>, Option<f64>, Option<f64>)> = Vec::new();
+                let mut migrated: Vec<(
+                    String,
+                    String,
+                    String,
+                    Option<String>,
+                    Option<f64>,
+                    Option<f64>,
+                    Option<f64>,
+                )> = Vec::new();
                 {
                     if let Ok(mut q) = src.prepare(
                         "SELECT kind, name, value, mode, hue_shift, sat_shift, light_shift FROM color_vars"
@@ -486,7 +568,9 @@ fn save_sqlite_config(p: &Path, cfg: &Config) -> Result<(), String> {
             for entry in rd.flatten() {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                if name.starts_with(&format!("{}.tmp-", CONFIG_FILENAME)) && name.ends_with("-journal") {
+                if name.starts_with(&format!("{}.tmp-", CONFIG_FILENAME))
+                    && name.ends_with("-journal")
+                {
                     let _ = fs::remove_file(entry.path());
                 }
             }
@@ -499,7 +583,10 @@ fn save_sqlite_config(p: &Path, cfg: &Config) -> Result<(), String> {
 /// load_config (lines ~109-187 in the pre-SQLite source), lifted verbatim so the
 /// lazy migration path keeps every legacy-format + orphan-migration behavior.
 fn parse_legacy_json_config(raw: &str) -> Config {
-    let v: Value = match serde_json::from_str(raw) { Ok(v) => v, Err(_) => return Config::empty() };
+    let v: Value = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(_) => return Config::empty(),
+    };
     // Detect legacy format (pre-groups): a bare preset array or an object with
     // no nextPresetId/presets/groups. NOTE: a brand-new config that has presets
     // but no groups yet legitimately omits rootGroupIds AND groups — so those two
@@ -523,25 +610,47 @@ fn parse_legacy_json_config(raw: &str) -> Config {
             json!({"id": id, "meta": meta, "actions": actions})
         }).collect::<Vec<_>>())
         .unwrap_or_default();
-    let groups: Vec<Group> = v.get("groups").and_then(|x| x.as_array())
-        .map(|a| a.iter().filter_map(|g| serde_json::from_value(g.clone()).ok()).collect()).unwrap_or_default();
+    let groups: Vec<Group> = v
+        .get("groups")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|g| serde_json::from_value(g.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
     // Root children: prefer the unified `rootChildren` field. Migrate from the
     // legacy separate arrays (rootPresetIds then rootGroupIds — preserving the
     // previous visual order: all root presets first, then root groups).
     let mut root_children: Vec<ChildRef> = if v.get("rootChildren").is_some() {
-        v.get("rootChildren").and_then(|x| x.as_array())
-            .map(|a| a.iter().filter_map(|c| serde_json::from_value(c.clone()).ok()).collect())
+        v.get("rootChildren")
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|c| serde_json::from_value(c.clone()).ok())
+                    .collect()
+            })
             .unwrap_or_default()
     } else {
         let mut rc = Vec::new();
         if let Some(arr) = v.get("rootPresetIds").and_then(|x| x.as_array()) {
             for x in arr {
-                if let Some(id) = x.as_i64() { rc.push(ChildRef { kind: "preset".to_string(), id }); }
+                if let Some(id) = x.as_i64() {
+                    rc.push(ChildRef {
+                        kind: "preset".to_string(),
+                        id,
+                    });
+                }
             }
         }
         if let Some(arr) = v.get("rootGroupIds").and_then(|x| x.as_array()) {
             for x in arr {
-                if let Some(id) = x.as_i64() { rc.push(ChildRef { kind: "group".to_string(), id }); }
+                if let Some(id) = x.as_i64() {
+                    rc.push(ChildRef {
+                        kind: "group".to_string(),
+                        id,
+                    });
+                }
             }
         }
         rc
@@ -554,12 +663,18 @@ fn parse_legacy_json_config(raw: &str) -> Config {
             collect_preset_ids(&g.children, &groups, &mut in_a_group);
         }
         let in_a_group_set: std::collections::HashSet<i64> = in_a_group.into_iter().collect();
-        let already_root: std::collections::HashSet<i64> = root_children.iter()
-            .filter(|c| c.kind == "preset").map(|c| c.id).collect();
+        let already_root: std::collections::HashSet<i64> = root_children
+            .iter()
+            .filter(|c| c.kind == "preset")
+            .map(|c| c.id)
+            .collect();
         for p in &presets {
             if let Some(id) = p.get("id").and_then(|x| x.as_i64()) {
                 if !in_a_group_set.contains(&id) && !already_root.contains(&id) {
-                    root_children.push(ChildRef { kind: "preset".to_string(), id });
+                    root_children.push(ChildRef {
+                        kind: "preset".to_string(),
+                        id,
+                    });
                 }
             }
         }
@@ -570,13 +685,31 @@ fn parse_legacy_json_config(raw: &str) -> Config {
         root_children,
         groups,
         presets,
-        table_expanded_children: v.get("tableExpandedChildren").cloned().unwrap_or_else(|| json!({})),
-        table_row_selection: v.get("tableRowSelection").cloned().unwrap_or_else(|| json!({})),
-        table_activations: v.get("tableActivations").cloned().unwrap_or_else(|| json!({})),
+        table_expanded_children: v
+            .get("tableExpandedChildren")
+            .cloned()
+            .unwrap_or_else(|| json!({})),
+        table_row_selection: v
+            .get("tableRowSelection")
+            .cloned()
+            .unwrap_or_else(|| json!({})),
+        table_activations: v
+            .get("tableActivations")
+            .cloned()
+            .unwrap_or_else(|| json!({})),
         accent_hue: v.get("accentHue").and_then(|x| x.as_f64()),
-        custom_text1: v.get("customText1").and_then(|x| x.as_str()).map(|s| s.to_string()),
-        custom_text2: v.get("customText2").and_then(|x| x.as_str()).map(|s| s.to_string()),
-        skin_link: v.get("skinLink").and_then(|x| x.as_str()).map(|s| s.to_string()),
+        custom_text1: v
+            .get("customText1")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string()),
+        custom_text2: v
+            .get("customText2")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string()),
+        skin_link: v
+            .get("skinLink")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string()),
     }
 }
 
@@ -588,7 +721,9 @@ fn parse_legacy_json_config(raw: &str) -> Config {
 ///   - missing / empty → Config::empty() (same as before).
 pub fn load_config(skin_path: &str) -> Config {
     let p = config_path(skin_path);
-    if !p.exists() { return Config::empty(); }
+    if !p.exists() {
+        return Config::empty();
+    }
 
     if is_sqlite_file(&p) {
         // Modern path.
@@ -596,7 +731,10 @@ pub fn load_config(skin_path: &str) -> Config {
     }
 
     // Legacy JSON path → migrate in place (atomic temp+rename in save_sqlite_config).
-    let raw = match fs::read_to_string(&p) { Ok(s) => s, Err(_) => return Config::empty() };
+    let raw = match fs::read_to_string(&p) {
+        Ok(s) => s,
+        Err(_) => return Config::empty(),
+    };
     let cfg = parse_legacy_json_config(&raw);
     // Persist as SQLite going forward. Failure is non-fatal: we still return the
     // parsed Config so the session works; the next open will retry migration.
@@ -610,24 +748,47 @@ pub fn load_config(skin_path: &str) -> Config {
 /// read-only listing call run for every skin during scan_skins.
 pub fn count_presets_in_skin(skin_dir: &Path) -> i64 {
     let p = skin_dir.join(CONFIG_FILENAME);
-    if !p.exists() { return 0; }
+    if !p.exists() {
+        return 0;
+    }
     if is_sqlite_file(&p) {
         // Modern SQLite path: two COUNT(*)s in one cheap read.
-        let conn = match open_db(&p) { Ok(c) => c, Err(_) => return 0 };
-        let preset_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM presets", [], |r| r.get(0)
-        ).unwrap_or(0);
-        let group_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM groups WHERE kind='table'", [], |r| r.get(0)
-        ).unwrap_or(0);
+        let conn = match open_db(&p) {
+            Ok(c) => c,
+            Err(_) => return 0,
+        };
+        let preset_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM presets", [], |r| r.get(0))
+            .unwrap_or(0);
+        let group_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM groups WHERE kind='table'", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(0);
         preset_count + group_count
     } else {
         // Legacy JSON path: parse directly (no migration side effect).
-        let raw = match fs::read_to_string(&p) { Ok(s) => s, Err(_) => return 0 };
-        let v: Value = match serde_json::from_str(&raw) { Ok(v) => v, Err(_) => return 0 };
-        let preset_count = v.get("presets").and_then(|p| p.as_array()).map(|a| a.len() as i64).unwrap_or(0);
-        let group_count = v.get("groups").and_then(|g| g.as_array())
-            .map(|a| a.iter().filter(|g| g.get("type").and_then(|t| t.as_str()) == Some("table")).count() as i64)
+        let raw = match fs::read_to_string(&p) {
+            Ok(s) => s,
+            Err(_) => return 0,
+        };
+        let v: Value = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(_) => return 0,
+        };
+        let preset_count = v
+            .get("presets")
+            .and_then(|p| p.as_array())
+            .map(|a| a.len() as i64)
+            .unwrap_or(0);
+        let group_count = v
+            .get("groups")
+            .and_then(|g| g.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter(|g| g.get("type").and_then(|t| t.as_str()) == Some("table"))
+                    .count() as i64
+            })
             .unwrap_or(0);
         preset_count + group_count
     }
@@ -640,7 +801,9 @@ pub fn count_presets_in_skin(skin_dir: &Path) -> i64 {
 /// gate every Phase B hot path uses to opt into incremental writes safely.
 fn try_open_for_update(skin_path: &str) -> Option<Connection> {
     let p = config_path(skin_path);
-    if !is_sqlite_file(&p) { return None; }
+    if !is_sqlite_file(&p) {
+        return None;
+    }
     open_db(&p).ok()
 }
 
@@ -674,12 +837,20 @@ fn find_group_index(cfg: &Config, group_id: i64) -> Option<usize> {
 
 fn remove_from_parent(cfg: &mut Config, child_id: i64, kind: &str) -> bool {
     // Root-level: unified root_children array.
-    if let Some(pos) = cfg.root_children.iter().position(|c| c.kind == kind && c.id == child_id) {
+    if let Some(pos) = cfg
+        .root_children
+        .iter()
+        .position(|c| c.kind == kind && c.id == child_id)
+    {
         cfg.root_children.remove(pos);
         return true;
     }
     for g in &mut cfg.groups {
-        if let Some(pos) = g.children.iter().position(|c| c.kind == kind && c.id == child_id) {
+        if let Some(pos) = g
+            .children
+            .iter()
+            .position(|c| c.kind == kind && c.id == child_id)
+        {
             g.children.remove(pos);
             return true;
         }
@@ -687,25 +858,44 @@ fn remove_from_parent(cfg: &mut Config, child_id: i64, kind: &str) -> bool {
     false
 }
 
-fn insert_into_parent(cfg: &mut Config, child_id: i64, kind: &str, parent_group_id: Option<i64>, index: Option<i64>) -> Result<(), String> {
+fn insert_into_parent(
+    cfg: &mut Config,
+    child_id: i64,
+    kind: &str,
+    parent_group_id: Option<i64>,
+    index: Option<i64>,
+) -> Result<(), String> {
     match parent_group_id {
         None => {
             // Root: unified root_children. Default index = 0 (new items go to TOP).
             let len = cfg.root_children.len() as i64;
             let i = index.filter(|x| *x >= 0).unwrap_or(0).min(len) as usize;
-            cfg.root_children.insert(i, ChildRef { kind: kind.to_string(), id: child_id });
+            cfg.root_children.insert(
+                i,
+                ChildRef {
+                    kind: kind.to_string(),
+                    id: child_id,
+                },
+            );
         }
         Some(pid) => {
-            let gi = find_group_index(cfg, pid).ok_or_else(|| crate::i18n::t("err.target_group_not_found", &[("id", &pid.to_string())]))?;
+            let gi = find_group_index(cfg, pid).ok_or_else(|| {
+                crate::i18n::t("err.target_group_not_found", &[("id", &pid.to_string())])
+            })?;
             let len = cfg.groups[gi].children.len() as i64;
             let i = index.filter(|x| *x >= 0).unwrap_or(len) as usize;
             let i = i.min(cfg.groups[gi].children.len());
-            cfg.groups[gi].children.insert(i, ChildRef { kind: kind.to_string(), id: child_id });
+            cfg.groups[gi].children.insert(
+                i,
+                ChildRef {
+                    kind: kind.to_string(),
+                    id: child_id,
+                },
+            );
         }
     }
     Ok(())
 }
-
 
 // ── ID compaction ──
 
@@ -759,8 +949,10 @@ pub fn compact_ids(cfg: &mut Config) {
     // referenced id is gone. rowKey/dstRowKey embed a gid path that is remapped
     // segment-by-segment (see remap_row_key_path).
     cfg.table_expanded_children = remap_expanded(&cfg.table_expanded_children, &group_id_map);
-    cfg.table_row_selection = remap_row_selection(&cfg.table_row_selection, &group_id_map, &preset_id_map);
-    cfg.table_activations = remap_activations(&cfg.table_activations, &group_id_map, &preset_id_map);
+    cfg.table_row_selection =
+        remap_row_selection(&cfg.table_row_selection, &group_id_map, &preset_id_map);
+    cfg.table_activations =
+        remap_activations(&cfg.table_activations, &group_id_map, &preset_id_map);
     cfg.next_preset_id = cfg.presets.len() as i64 + 1;
     cfg.next_group_id = cfg.groups.len() as i64 + 1;
 }
@@ -768,12 +960,17 @@ pub fn compact_ids(cfg: &mut Config) {
 // Read an id that may be stored as a number OR a numeric string (the renderer
 // is inconsistent about which it writes). Returns the parsed i64.
 fn id_as_i64(v: &Value) -> Option<i64> {
-    v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+    v.as_i64()
+        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
 }
 // Re-emit a remapped id preserving the ORIGINAL JSON type (string or number),
 // so we don't change the on-disk shape the renderer expects.
 fn reemit_id(old: &Value, new_id: i64) -> Value {
-    if old.is_string() { Value::String(new_id.to_string()) } else { json!(new_id) }
+    if old.is_string() {
+        Value::String(new_id.to_string())
+    } else {
+        json!(new_id)
+    }
 }
 
 // Force a Value to be a JSON object in place (replace it with {} if it isn't
@@ -788,15 +985,30 @@ fn ensure_object(v: &mut Value) {
 // top-level key and every array entry are group ids. Drops a parent entry when
 // its (old) key id is gone; drops child entries whose id is gone.
 fn remap_expanded(v: &Value, group_map: &HashMap<i64, i64>) -> Value {
-    let obj = match v.as_object() { Some(o) => o, None => return v.clone() };
+    let obj = match v.as_object() {
+        Some(o) => o,
+        None => return v.clone(),
+    };
     let mut out = serde_json::Map::new();
     for (k, arr) in obj {
-        let parent = match k.parse::<i64>() { Ok(id) => id, Err(_) => continue };
-        let new_parent = match group_map.get(&parent) { Some(np) => *np, None => continue };
-        let children = match arr.as_array() { Some(a) => a, None => continue };
-        let new_kids: Vec<Value> = children.iter().filter_map(|c| {
-            id_as_i64(c).and_then(|cid| group_map.get(&cid).map(|nc| reemit_id(c, *nc)))
-        }).collect();
+        let parent = match k.parse::<i64>() {
+            Ok(id) => id,
+            Err(_) => continue,
+        };
+        let new_parent = match group_map.get(&parent) {
+            Some(np) => *np,
+            None => continue,
+        };
+        let children = match arr.as_array() {
+            Some(a) => a,
+            None => continue,
+        };
+        let new_kids: Vec<Value> = children
+            .iter()
+            .filter_map(|c| {
+                id_as_i64(c).and_then(|cid| group_map.get(&cid).map(|nc| reemit_id(c, *nc)))
+            })
+            .collect();
         out.insert(new_parent.to_string(), Value::Array(new_kids));
     }
     Value::Object(out)
@@ -809,22 +1021,44 @@ fn remap_expanded(v: &Value, group_map: &HashMap<i64, i64>) -> Value {
 // row's chosen option is a nested table group). Drops a group entry when its
 // (old) key id is gone; drops inner entries whose rowKey path or referenced id
 // points at a deleted node.
-fn remap_row_selection(v: &Value, group_map: &HashMap<i64, i64>, preset_map: &HashMap<i64, i64>) -> Value {
-    let obj = match v.as_object() { Some(o) => o, None => return v.clone() };
+fn remap_row_selection(
+    v: &Value,
+    group_map: &HashMap<i64, i64>,
+    preset_map: &HashMap<i64, i64>,
+) -> Value {
+    let obj = match v.as_object() {
+        Some(o) => o,
+        None => return v.clone(),
+    };
     let mut out = serde_json::Map::new();
     for (k, rows) in obj {
-        let gid = match k.parse::<i64>() { Ok(id) => id, Err(_) => continue };
-        let new_gid = match group_map.get(&gid) { Some(ng) => *ng, None => continue };
-        let rows_obj = match rows.as_object() { Some(o) => o, None => continue };
+        let gid = match k.parse::<i64>() {
+            Ok(id) => id,
+            Err(_) => continue,
+        };
+        let new_gid = match group_map.get(&gid) {
+            Some(ng) => *ng,
+            None => continue,
+        };
+        let rows_obj = match rows.as_object() {
+            Some(o) => o,
+            None => continue,
+        };
         let mut new_rows = serde_json::Map::new();
         for (row_key, val) in rows_obj {
             // The rowKey is a gid PATH — remap each numeric segment (a row whose
             // owning group got renumbered must move with it, else it dangles).
-            let new_row_key = match remap_row_key_path(row_key, group_map) { Some(p) => p, None => continue };
+            let new_row_key = match remap_row_key_path(row_key, group_map) {
+                Some(p) => p,
+                None => continue,
+            };
             // remap_option handles BOTH preset ids (number/numeric-string) and
             // 'group:<gid>' markers, preserving the original JSON type and
             // returning None when the referenced id is gone (→ drop the row).
-            let new_val = match remap_option(val, group_map, preset_map) { Some(v) => v, None => continue };
+            let new_val = match remap_option(val, group_map, preset_map) {
+                Some(v) => v,
+                None => continue,
+            };
             new_rows.insert(new_row_key, new_val);
         }
         out.insert(new_gid.to_string(), Value::Object(new_rows));
@@ -855,7 +1089,11 @@ fn remap_row_key_path(row_key: &str, group_map: &HashMap<i64, i64>) -> Option<St
 
 // Remap an option value: either a preset id (number/numeric-string) or a
 // 'group:<gid>' marker. Returns None if the referenced id is gone.
-fn remap_option(v: &Value, group_map: &HashMap<i64, i64>, preset_map: &HashMap<i64, i64>) -> Option<Value> {
+fn remap_option(
+    v: &Value,
+    group_map: &HashMap<i64, i64>,
+    preset_map: &HashMap<i64, i64>,
+) -> Option<Value> {
     if let Some(s) = v.as_str() {
         if let Some(rest) = s.strip_prefix("group:") {
             let gid = rest.parse::<i64>().ok()?;
@@ -886,44 +1124,98 @@ fn remap_option(v: &Value, group_map: &HashMap<i64, i64>, preset_map: &HashMap<i
 // remapping the srcOptionKey, each target's dstRowKey path, and dstOption.
 // Returns the translated inner object, or None if every source dropped out.
 // Shared by whole-table remap_activations and clone_table_state_for_groups.
-fn translate_activation_inner(src_obj: &serde_json::Map<String, Value>, group_map: &HashMap<i64, i64>, preset_map: &HashMap<i64, i64>) -> Option<serde_json::Map<String, Value>> {
+fn translate_activation_inner(
+    src_obj: &serde_json::Map<String, Value>,
+    group_map: &HashMap<i64, i64>,
+    preset_map: &HashMap<i64, i64>,
+) -> Option<serde_json::Map<String, Value>> {
     let mut new_src_obj = serde_json::Map::new();
     for (src_key, targets) in src_obj {
         // Re-key the source option: preset id → remapped preset id;
         // 'group:<gid>' → remapped gid.
         let new_src_key = if let Some(rest) = src_key.strip_prefix("group:") {
-            match rest.parse::<i64>() { Ok(gid) => match group_map.get(&gid) {
-                Some(ng) => format!("group:{}", ng), None => continue,
-            }, Err(_) => continue }
+            match rest.parse::<i64>() {
+                Ok(gid) => match group_map.get(&gid) {
+                    Some(ng) => format!("group:{}", ng),
+                    None => continue,
+                },
+                Err(_) => continue,
+            }
         } else {
-            match src_key.parse::<i64>() { Ok(pid) => match preset_map.get(&pid) {
-                Some(np) => np.to_string(), None => continue,
-            }, Err(_) => src_key.clone() }
+            match src_key.parse::<i64>() {
+                Ok(pid) => match preset_map.get(&pid) {
+                    Some(np) => np.to_string(),
+                    None => continue,
+                },
+                Err(_) => src_key.clone(),
+            }
         };
-        let targets_arr = match targets.as_array() { Some(a) => a, None => continue };
+        let targets_arr = match targets.as_array() {
+            Some(a) => a,
+            None => continue,
+        };
         let mut new_targets: Vec<Value> = Vec::new();
         for t in targets_arr {
-            let to = match t.as_object() { Some(o) => o, None => continue };
-            let dst_row = match to.get("dstRowKey").and_then(|v| v.as_str()) { Some(s) => s, None => continue };
-            let new_dst_row = match remap_row_key_path(dst_row, group_map) { Some(p) => p, None => continue };
-            let new_dst_opt = match to.get("dstOption").and_then(|v| remap_option(v, group_map, preset_map)) { Some(v) => v, None => continue };
+            let to = match t.as_object() {
+                Some(o) => o,
+                None => continue,
+            };
+            let dst_row = match to.get("dstRowKey").and_then(|v| v.as_str()) {
+                Some(s) => s,
+                None => continue,
+            };
+            let new_dst_row = match remap_row_key_path(dst_row, group_map) {
+                Some(p) => p,
+                None => continue,
+            };
+            let new_dst_opt = match to
+                .get("dstOption")
+                .and_then(|v| remap_option(v, group_map, preset_map))
+            {
+                Some(v) => v,
+                None => continue,
+            };
             // Preserve effect ('select' default, 'disable') — it carries no id.
             let effect = to.get("effect").cloned().unwrap_or(json!("select"));
-            new_targets.push(json!({ "dstRowKey": new_dst_row, "dstOption": new_dst_opt, "effect": effect }));
+            new_targets.push(
+                json!({ "dstRowKey": new_dst_row, "dstOption": new_dst_opt, "effect": effect }),
+            );
         }
-        if new_targets.is_empty() { continue; } // all targets gone → drop this source
+        if new_targets.is_empty() {
+            continue;
+        } // all targets gone → drop this source
         new_src_obj.insert(new_src_key, Value::Array(new_targets));
     }
-    if new_src_obj.is_empty() { None } else { Some(new_src_obj) }
+    if new_src_obj.is_empty() {
+        None
+    } else {
+        Some(new_src_obj)
+    }
 }
 
-fn remap_activations(v: &Value, group_map: &HashMap<i64, i64>, preset_map: &HashMap<i64, i64>) -> Value {
-    let obj = match v.as_object() { Some(o) => o, None => return v.clone() };
+fn remap_activations(
+    v: &Value,
+    group_map: &HashMap<i64, i64>,
+    preset_map: &HashMap<i64, i64>,
+) -> Value {
+    let obj = match v.as_object() {
+        Some(o) => o,
+        None => return v.clone(),
+    };
     let mut out = serde_json::Map::new();
     for (k, by_src) in obj {
-        let src_gid = match k.parse::<i64>() { Ok(id) => id, Err(_) => continue };
-        let new_src_gid = match group_map.get(&src_gid) { Some(ng) => *ng, None => continue };
-        let src_obj = match by_src.as_object() { Some(o) => o, None => continue };
+        let src_gid = match k.parse::<i64>() {
+            Ok(id) => id,
+            Err(_) => continue,
+        };
+        let new_src_gid = match group_map.get(&src_gid) {
+            Some(ng) => *ng,
+            None => continue,
+        };
+        let src_obj = match by_src.as_object() {
+            Some(o) => o,
+            None => continue,
+        };
         match translate_activation_inner(src_obj, group_map, preset_map) {
             Some(new_src_obj) => out.insert(new_src_gid.to_string(), Value::Object(new_src_obj)),
             None => continue, // all sources gone → drop bucket
@@ -966,19 +1258,36 @@ fn clone_table_state_for_groups_cfg(
     if let Some(obj) = cfg.table_expanded_children.as_object().cloned() {
         let mut expanded = obj.clone();
         for (k, arr) in &obj {
-            let parent = match k.parse::<i64>() { Ok(id) => id, Err(_) => continue };
-            let new_parent = match gid_map.get(&parent) { Some(np) => *np, None => continue };
-            let children = match arr.as_array() { Some(a) => a, None => continue };
-            let new_kids: Vec<Value> = children.iter().filter_map(|c| {
-                id_as_i64(c).and_then(|cid| gid_map.get(&cid).map(|nc| reemit_id(c, *nc)))
-            }).collect();
-            if new_kids.is_empty() { continue; }
+            let parent = match k.parse::<i64>() {
+                Ok(id) => id,
+                Err(_) => continue,
+            };
+            let new_parent = match gid_map.get(&parent) {
+                Some(np) => *np,
+                None => continue,
+            };
+            let children = match arr.as_array() {
+                Some(a) => a,
+                None => continue,
+            };
+            let new_kids: Vec<Value> = children
+                .iter()
+                .filter_map(|c| {
+                    id_as_i64(c).and_then(|cid| gid_map.get(&cid).map(|nc| reemit_id(c, *nc)))
+                })
+                .collect();
+            if new_kids.is_empty() {
+                continue;
+            }
             // Merge: a fresh dst key won't exist; if it does, append dedup'd.
-            let existing = expanded.entry(new_parent.to_string())
+            let existing = expanded
+                .entry(new_parent.to_string())
                 .or_insert_with(|| Value::Array(Vec::new()));
             if let Some(arr) = existing.as_array_mut() {
                 for kid in new_kids {
-                    if !arr.iter().any(|x| id_as_i64(x) == id_as_i64(&kid)) { arr.push(kid); }
+                    if !arr.iter().any(|x| id_as_i64(x) == id_as_i64(&kid)) {
+                        arr.push(kid);
+                    }
                 }
             }
         }
@@ -989,34 +1298,52 @@ fn clone_table_state_for_groups_cfg(
     for (src_root, dst_root) in src_root_gids.iter().zip(dst_root_gids.iter()) {
         // ── rowSelection: { gid: { rowKey: presetId|'group:gid' } }
         if let Some(rows) = cfg.table_row_selection.get(src_root.to_string()).cloned() {
-            let rows_obj = match rows.as_object().cloned() { Some(o) => o, None => continue };
+            let rows_obj = match rows.as_object().cloned() {
+                Some(o) => o,
+                None => continue,
+            };
             let mut new_rows = serde_json::Map::new();
             for (row_key, pid_val) in &rows_obj {
-                let new_row_key = match remap_row_key_path(row_key, gid_map) { Some(p) => p, None => continue };
-                let new_val = match remap_option(pid_val, gid_map, pid_map) { Some(v) => v, None => continue };
+                let new_row_key = match remap_row_key_path(row_key, gid_map) {
+                    Some(p) => p,
+                    None => continue,
+                };
+                let new_val = match remap_option(pid_val, gid_map, pid_map) {
+                    Some(v) => v,
+                    None => continue,
+                };
                 new_rows.insert(new_row_key, new_val);
             }
             if !new_rows.is_empty() {
                 ensure_object(&mut cfg.table_row_selection);
                 let bucket = cfg.table_row_selection.as_object_mut().unwrap();
-                let entry = bucket.entry(dst_root.to_string())
+                let entry = bucket
+                    .entry(dst_root.to_string())
                     .or_insert_with(|| Value::Object(serde_json::Map::new()));
                 if let Some(o) = entry.as_object_mut() {
-                    for (k, v) in new_rows { o.insert(k, v); }
+                    for (k, v) in new_rows {
+                        o.insert(k, v);
+                    }
                 }
             }
         }
 
         // ── activations: { srcGid: { srcOptionKey: [{dstRowKey,dstOption,effect}] } }
         if let Some(by_src) = cfg.table_activations.get(src_root.to_string()).cloned() {
-            let src_obj = match by_src.as_object() { Some(o) => o, None => continue };
+            let src_obj = match by_src.as_object() {
+                Some(o) => o,
+                None => continue,
+            };
             if let Some(new_inner) = translate_activation_inner(src_obj, gid_map, pid_map) {
                 ensure_object(&mut cfg.table_activations);
                 let bucket = cfg.table_activations.as_object_mut().unwrap();
-                let entry = bucket.entry(dst_root.to_string())
+                let entry = bucket
+                    .entry(dst_root.to_string())
                     .or_insert_with(|| Value::Object(serde_json::Map::new()));
                 if let Some(o) = entry.as_object_mut() {
-                    for (k, v) in new_inner { o.insert(k, v); }
+                    for (k, v) in new_inner {
+                        o.insert(k, v);
+                    }
                 }
             }
         }
@@ -1029,8 +1356,12 @@ pub fn scan_skin(skin_path: &str) -> Value {
     // Self-clean: if both presets and groups are empty AND no per-skin metadata
     // is set, the config.osp is a dead husk left by a full deletion — remove it
     // so the skin folder is clean.
-    if cfg.presets.is_empty() && cfg.groups.is_empty()
-        && cfg.accent_hue.is_none() && cfg.custom_text1.is_none() && cfg.custom_text2.is_none() && cfg.skin_link.is_none()
+    if cfg.presets.is_empty()
+        && cfg.groups.is_empty()
+        && cfg.accent_hue.is_none()
+        && cfg.custom_text1.is_none()
+        && cfg.custom_text2.is_none()
+        && cfg.skin_link.is_none()
     {
         let _ = fs::remove_file(config_path(skin_path));
     }
@@ -1068,7 +1399,9 @@ pub fn scan_skin(skin_path: &str) -> Value {
 
 pub fn load_preset(skin_path: &str, preset_id: i64) -> Option<Value> {
     let cfg = load_config(skin_path);
-    cfg.presets.into_iter().find(|p| p.get("id").and_then(|v| v.as_i64()) == Some(preset_id))
+    cfg.presets
+        .into_iter()
+        .find(|p| p.get("id").and_then(|v| v.as_i64()) == Some(preset_id))
 }
 
 pub fn save_preset(skin_path: &str, preset_id: Option<i64>, data: &Value) -> Result<i64, String> {
@@ -1079,17 +1412,22 @@ pub fn save_preset(skin_path: &str, preset_id: Option<i64>, data: &Value) -> Res
     // splice into root_children at position 0).
     if let Some(id) = preset_id {
         if let Some(conn) = try_open_for_update(skin_path) {
-            let exists: bool = conn.query_row(
-                "SELECT 1 FROM presets WHERE id=?1", rusqlite::params![id],
-                |_| Ok(true),
-            ).unwrap_or(false);
+            let exists: bool = conn
+                .query_row(
+                    "SELECT 1 FROM presets WHERE id=?1",
+                    rusqlite::params![id],
+                    |_| Ok(true),
+                )
+                .unwrap_or(false);
             if exists {
                 let entry = build_preset_entry(id, data);
-                let s = serde_json::to_string(&entry).map_err(|e| format!("preset serialize: {}", e))?;
+                let s = serde_json::to_string(&entry)
+                    .map_err(|e| format!("preset serialize: {}", e))?;
                 conn.execute(
                     "INSERT OR REPLACE INTO presets(id,data) VALUES(?1,?2)",
                     rusqlite::params![id, s],
-                ).map_err(|e| format!("preset replace: {}", e))?;
+                )
+                .map_err(|e| format!("preset replace: {}", e))?;
                 return Ok(id);
             }
             // id given but not present → fall through to the full path (it'll
@@ -1107,7 +1445,11 @@ pub fn save_preset(skin_path: &str, preset_id: Option<i64>, data: &Value) -> Res
     };
     let entry = build_preset_entry(id, data);
     let is_new = preset_id.is_none();
-    if let Some(pos) = cfg.presets.iter().position(|p| p.get("id").and_then(|v| v.as_i64()) == Some(id)) {
+    if let Some(pos) = cfg
+        .presets
+        .iter()
+        .position(|p| p.get("id").and_then(|v| v.as_i64()) == Some(id))
+    {
         cfg.presets[pos] = entry;
     } else {
         cfg.presets.push(entry);
@@ -1116,7 +1458,10 @@ pub fn save_preset(skin_path: &str, preset_id: Option<i64>, data: &Value) -> Res
     // appears first in the tree, mirroring new groups. Existing presets keep
     // their position (they're already in root_children via load/move).
     if is_new {
-        let already_root = cfg.root_children.iter().any(|c| c.kind == "preset" && c.id == id);
+        let already_root = cfg
+            .root_children
+            .iter()
+            .any(|c| c.kind == "preset" && c.id == id);
         if !already_root {
             let _ = insert_into_parent(&mut cfg, id, "preset", None, Some(0));
         }
@@ -1135,28 +1480,59 @@ fn build_preset_entry(id: i64, data: &Value) -> Value {
     let mut meta = serde_json::Map::new();
     if let Some(m) = data.get("meta").and_then(|m| m.as_object()) {
         let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        meta.insert("name".into(), json!(if name.is_empty() { crate::i18n::t("preset.fallback_name", &[("id", &id.to_string())]) } else { name.to_string() }));
-        meta.insert("description".into(), json!(m.get("description").and_then(|v| v.as_str()).unwrap_or("")));
-        meta.insert("previewPath".into(), json!(m.get("previewPath").and_then(|v| v.as_str()).unwrap_or("")));
+        meta.insert(
+            "name".into(),
+            json!(if name.is_empty() {
+                crate::i18n::t("preset.fallback_name", &[("id", &id.to_string())])
+            } else {
+                name.to_string()
+            }),
+        );
+        meta.insert(
+            "description".into(),
+            json!(m.get("description").and_then(|v| v.as_str()).unwrap_or("")),
+        );
+        meta.insert(
+            "previewPath".into(),
+            json!(m.get("previewPath").and_then(|v| v.as_str()).unwrap_or("")),
+        );
         // Carry over preview kind/frames/fps (image sequence support).
-        if let Some(k) = m.get("previewKind") { meta.insert("previewKind".into(), k.clone()); }
-        if let Some(f) = m.get("previewFrames") { meta.insert("previewFrames".into(), f.clone()); }
-        if let Some(fp) = m.get("previewFps") { meta.insert("previewFps".into(), fp.clone()); }
+        if let Some(k) = m.get("previewKind") {
+            meta.insert("previewKind".into(), k.clone());
+        }
+        if let Some(f) = m.get("previewFrames") {
+            meta.insert("previewFrames".into(), f.clone());
+        }
+        if let Some(fp) = m.get("previewFps") {
+            meta.insert("previewFps".into(), fp.clone());
+        }
         // Carry over shortcut (global hotkey binding).
-        if let Some(s) = m.get("shortcut") { meta.insert("shortcut".into(), s.clone()); }
+        if let Some(s) = m.get("shortcut") {
+            meta.insert("shortcut".into(), s.clone());
+        }
     } else {
-        meta.insert("name".into(), json!(crate::i18n::t("preset.fallback_name", &[("id", &id.to_string())])));
+        meta.insert(
+            "name".into(),
+            json!(crate::i18n::t(
+                "preset.fallback_name",
+                &[("id", &id.to_string())]
+            )),
+        );
         meta.insert("description".into(), json!(""));
         meta.insert("previewPath".into(), json!(""));
     }
     entry.insert("meta".into(), Value::Object(meta));
-    entry.insert("actions".into(), data.get("actions").cloned().unwrap_or_else(empty_actions));
+    entry.insert(
+        "actions".into(),
+        data.get("actions").cloned().unwrap_or_else(empty_actions),
+    );
     Value::Object(entry)
 }
 
 pub fn delete_preset(skin_path: &str, preset_id: i64) {
     let mut cfg = load_config(skin_path);
-    cfg.presets.retain(|p| p.get("id").and_then(|v| v.as_i64()) != Some(preset_id));
+    cfg.presets
+        .retain(|p| p.get("id").and_then(|v| v.as_i64()) != Some(preset_id));
     remove_from_parent(&mut cfg, preset_id, "preset");
     compact_ids(&mut cfg);
     save_or_prune(skin_path, &cfg);
@@ -1198,13 +1574,22 @@ fn save_or_prune(skin_path: &str, cfg: &Config) {
 
 // ── Group CRUD ──
 
-pub fn add_group(skin_path: &str, name: &str, parent_group_id: Option<i64>, kind: &str) -> Result<i64, String> {
+pub fn add_group(
+    skin_path: &str,
+    name: &str,
+    parent_group_id: Option<i64>,
+    kind: &str,
+) -> Result<i64, String> {
     let mut cfg = load_config(skin_path);
     let id = cfg.next_group_id;
     cfg.next_group_id += 1;
     cfg.groups.push(Group {
         id,
-        name: if name.is_empty() { crate::i18n::t("group.default_empty_name", &[]) } else { name.to_string() },
+        name: if name.is_empty() {
+            crate::i18n::t("group.default_empty_name", &[])
+        } else {
+            name.to_string()
+        },
         collapsed: false,
         children: vec![],
         kind: kind.to_string(),
@@ -1224,12 +1609,19 @@ pub fn add_group(skin_path: &str, name: &str, parent_group_id: Option<i64>, kind
 /// Set or clear the shortcut on a group (for table group hotkeys).
 pub fn set_group_shortcut(skin_path: &str, group_id: i64, accelerator: &str) -> Result<(), String> {
     // Phase B: single-column UPDATE on the groups row.
-    let val: Option<&str> = if accelerator.is_empty() { None } else { Some(accelerator) };
+    let val: Option<&str> = if accelerator.is_empty() {
+        None
+    } else {
+        Some(accelerator)
+    };
     if let Some(conn) = try_open_for_update(skin_path) {
         return update_group_col(&conn, group_id, "shortcut", val);
     }
     let mut cfg = load_config(skin_path);
-    let g = cfg.groups.iter_mut().find(|g| g.id == group_id)
+    let g = cfg
+        .groups
+        .iter_mut()
+        .find(|g| g.id == group_id)
         .ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]))?;
     g.shortcut = val.map(|s| s.to_string());
     save_config(skin_path, &cfg)
@@ -1237,17 +1629,35 @@ pub fn set_group_shortcut(skin_path: &str, group_id: i64, accelerator: &str) -> 
 
 /// Set/clear the shortcut on MANY groups in a single load/edit/save (avoids the
 /// N load+save round-trips of calling set_group_shortcut once per group).
-pub fn set_group_shortcuts_batch(skin_path: &str, group_ids: &[i64], accelerator: &str) -> Result<(), String> {
+pub fn set_group_shortcuts_batch(
+    skin_path: &str,
+    group_ids: &[i64],
+    accelerator: &str,
+) -> Result<(), String> {
     // Phase B: one UPDATE ... WHERE id IN (...).
-    let val: Option<&str> = if accelerator.is_empty() { None } else { Some(accelerator) };
+    let val: Option<&str> = if accelerator.is_empty() {
+        None
+    } else {
+        Some(accelerator)
+    };
     if let Some(conn) = try_open_for_update(skin_path) {
-        if group_ids.is_empty() { return Ok(()); }
-        let placeholders: Vec<String> = (0..group_ids.len()).map(|i| format!("?{}", i + 2)).collect();
-        let sql = format!("UPDATE groups SET shortcut=?1 WHERE id IN ({})", placeholders.join(","));
+        if group_ids.is_empty() {
+            return Ok(());
+        }
+        let placeholders: Vec<String> = (0..group_ids.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect();
+        let sql = format!(
+            "UPDATE groups SET shortcut=?1 WHERE id IN ({})",
+            placeholders.join(",")
+        );
         let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(val.map(|s| s.to_string()))];
-        for id in group_ids { params.push(Box::new(*id)); }
+        for id in group_ids {
+            params.push(Box::new(*id));
+        }
         let params_ref: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-        conn.execute(&sql, params_ref.as_slice()).map_err(|e| format!("update shortcut batch: {}", e))?;
+        conn.execute(&sql, params_ref.as_slice())
+            .map_err(|e| format!("update shortcut batch: {}", e))?;
         return Ok(());
     }
     let mut cfg = load_config(skin_path);
@@ -1261,14 +1671,25 @@ pub fn set_group_shortcuts_batch(skin_path: &str, group_ids: &[i64], accelerator
 }
 
 /// Set or clear the description on a group (shown read-only in use mode).
-pub fn set_group_description(skin_path: &str, group_id: i64, description: &str) -> Result<(), String> {
+pub fn set_group_description(
+    skin_path: &str,
+    group_id: i64,
+    description: &str,
+) -> Result<(), String> {
     // Phase B: single-column UPDATE on the groups row.
-    let val: Option<&str> = if description.is_empty() { None } else { Some(description) };
+    let val: Option<&str> = if description.is_empty() {
+        None
+    } else {
+        Some(description)
+    };
     if let Some(conn) = try_open_for_update(skin_path) {
         return update_group_col(&conn, group_id, "description", val);
     }
     let mut cfg = load_config(skin_path);
-    let g = cfg.groups.iter_mut().find(|g| g.id == group_id)
+    let g = cfg
+        .groups
+        .iter_mut()
+        .find(|g| g.id == group_id)
         .ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]))?;
     g.description = val.map(|s| s.to_string());
     save_config(skin_path, &cfg)
@@ -1278,19 +1699,36 @@ pub fn set_group_description(skin_path: &str, group_id: i64, description: &str) 
 // compile-time-fixed column name (not user data), so string interpolation is
 // safe. Returns err.group_not_found when the id isn't present (matches the
 // load→mutate→save path's find() behavior).
-fn update_group_col(conn: &Connection, group_id: i64, col: &str, val: Option<&str>) -> Result<(), String> {
+fn update_group_col(
+    conn: &Connection,
+    group_id: i64,
+    col: &str,
+    val: Option<&str>,
+) -> Result<(), String> {
     let sql = format!("UPDATE groups SET {}=?1 WHERE id=?2", col);
-    let n = conn.execute(&sql, rusqlite::params![val.map(|s| s.to_string()), group_id])
+    let n = conn
+        .execute(
+            &sql,
+            rusqlite::params![val.map(|s| s.to_string()), group_id],
+        )
         .map_err(|e| format!("update {} {}: {}", col, group_id, e))?;
     if n == 0 {
-        return Err(crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]));
+        return Err(crate::i18n::t(
+            "err.group_not_found",
+            &[("id", &group_id.to_string())],
+        ));
     }
     Ok(())
 }
 
 /// Persist the table-group UI state (expanded children + row selections +
 /// activations).
-pub fn set_table_state(skin_path: &str, expanded: &Value, row_selection: &Value, activations: &Value) -> Result<(), String> {
+pub fn set_table_state(
+    skin_path: &str,
+    expanded: &Value,
+    row_selection: &Value,
+    activations: &Value,
+) -> Result<(), String> {
     // Phase B: three INSERT OR REPLACE (or DELETE when empty) on table_state —
     // avoids rewriting presets/groups/etc. Matches the full-save semantics: an
     // empty object {} or null is NOT stored, and reads back as {} via defaults.
@@ -1300,12 +1738,19 @@ pub fn set_table_state(skin_path: &str, expanded: &Value, row_selection: &Value,
         }
         let put = |conn: &Connection, key: &str, val: &Value| -> Result<(), String> {
             if is_empty(val) {
-                conn.execute("DELETE FROM table_state WHERE key=?1", rusqlite::params![key])
-                    .map_err(|e| format!("delete table_state {}: {}", key, e))?;
+                conn.execute(
+                    "DELETE FROM table_state WHERE key=?1",
+                    rusqlite::params![key],
+                )
+                .map_err(|e| format!("delete table_state {}: {}", key, e))?;
             } else {
-                let s = serde_json::to_string(val).map_err(|e| format!("serialize table_state {}: {}", key, e))?;
-                conn.execute("INSERT OR REPLACE INTO table_state(key,value) VALUES(?1,?2)", rusqlite::params![key, s])
-                    .map_err(|e| format!("upsert table_state {}: {}", key, e))?;
+                let s = serde_json::to_string(val)
+                    .map_err(|e| format!("serialize table_state {}: {}", key, e))?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO table_state(key,value) VALUES(?1,?2)",
+                    rusqlite::params![key, s],
+                )
+                .map_err(|e| format!("upsert table_state {}: {}", key, e))?;
             }
             Ok(())
         };
@@ -1342,9 +1787,13 @@ pub fn parse_var_ref(s: &str) -> Option<(&str, &str)> {
     let rest = s.strip_prefix(VAR_REF_PREFIX)?;
     let sep = rest.find(':')?;
     let kind = &rest[..sep];
-    if !matches!(kind, "rgb" | "rgba" | "tint") { return None; }
+    if !matches!(kind, "rgb" | "rgba" | "tint") {
+        return None;
+    }
     let name = &rest[sep + 1..];
-    if name.is_empty() { return None; }
+    if name.is_empty() {
+        return None;
+    }
     Some((kind, name))
 }
 
@@ -1364,14 +1813,19 @@ fn row_to_color_var(row: &rusqlite::Row) -> rusqlite::Result<ColorVar> {
 /// List all color variables (all kinds), ordered by kind then name.
 pub fn list_color_vars(skin_path: &str) -> Result<Vec<ColorVar>, String> {
     let conn = open_db(&config_path(skin_path))?;
-    let mut stmt = conn.prepare(
-        "SELECT id, kind, name, value, mode, hue_shift, sat_shift, light_shift \
-         FROM color_vars ORDER BY kind, name"
-    ).map_err(|e| format!("prepare color_vars: {}", e))?;
-    let rows = stmt.query_map([], row_to_color_var)
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, kind, name, value, mode, hue_shift, sat_shift, light_shift \
+         FROM color_vars ORDER BY kind, name",
+        )
+        .map_err(|e| format!("prepare color_vars: {}", e))?;
+    let rows = stmt
+        .query_map([], row_to_color_var)
         .map_err(|e| format!("query color_vars: {}", e))?;
     let mut out = Vec::new();
-    for r in rows { out.push(r.map_err(|e| format!("row color_vars: {}", e))?); }
+    for r in rows {
+        out.push(r.map_err(|e| format!("row color_vars: {}", e))?);
+    }
     Ok(out)
 }
 
@@ -1385,7 +1839,9 @@ pub fn list_color_vars(skin_path: &str) -> Result<Vec<ColorVar>, String> {
 /// presets table + deserialized all blobs just to return one. That was seconds
 /// of work and froze the UI. This does the same traversal once, in-process, on a
 /// single loaded Config — same ground truth the applier sees.
-pub fn color_vars_ref_counts(skin_path: &str) -> Result<std::collections::HashMap<String, i64>, String> {
+pub fn color_vars_ref_counts(
+    skin_path: &str,
+) -> Result<std::collections::HashMap<String, i64>, String> {
     let (counts, _) = color_vars_refs(skin_path);
     Ok(counts)
 }
@@ -1411,10 +1867,14 @@ pub fn color_vars_ref_details(
 
 fn color_vars_refs(
     skin_path: &str,
-) -> (std::collections::HashMap<String, i64>, std::collections::HashMap<String, Vec<Value>>) {
+) -> (
+    std::collections::HashMap<String, i64>,
+    std::collections::HashMap<String, Vec<Value>>,
+) {
     let cfg = load_config(skin_path);
     let mut counts: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
-    let mut details: std::collections::HashMap<String, Vec<Value>> = std::collections::HashMap::new();
+    let mut details: std::collections::HashMap<String, Vec<Value>> =
+        std::collections::HashMap::new();
     // Walk one actions blob, counting var: refs in the three color-bearing slots.
     // Mirrors collectVarRefs (JS) exactly — same slots, same key shape.
     let walk = |actions: &Value,
@@ -1423,22 +1883,23 @@ fn color_vars_refs(
                 nav_id: i64,
                 counts: &mut std::collections::HashMap<String, i64>,
                 details: &mut std::collections::HashMap<String, Vec<Value>>| {
-        let bump = |val: &Value,
-                    slot: &str,
-                    row: &str,
-                    nav: Value,
-                    counts: &mut std::collections::HashMap<String, i64>,
-                    details: &mut std::collections::HashMap<String, Vec<Value>>| {
-            if let Some(s) = val.as_str() {
-                if let Some((k, n)) = parse_var_ref(s) {
-                    *counts.entry(format!("{}:{}", k, n)).or_insert(0) += 1;
-                    details
-                        .entry(format!("{}:{}", k, n))
-                        .or_default()
-                        .push(json!({ "o": owner, "s": slot, "r": row, "nav": nav }));
+        let bump =
+            |val: &Value,
+             slot: &str,
+             row: &str,
+             nav: Value,
+             counts: &mut std::collections::HashMap<String, i64>,
+             details: &mut std::collections::HashMap<String, Vec<Value>>| {
+                if let Some(s) = val.as_str() {
+                    if let Some((k, n)) = parse_var_ref(s) {
+                        *counts.entry(format!("{}:{}", k, n)).or_insert(0) += 1;
+                        details
+                            .entry(format!("{}:{}", k, n))
+                            .or_default()
+                            .push(json!({ "o": owner, "s": slot, "r": row, "nav": nav }));
+                    }
                 }
-            }
-        };
+            };
         let base = |s: &str| -> String {
             std::path::Path::new(s)
                 .file_name()
@@ -1450,7 +1911,14 @@ fn color_vars_refs(
             for (i, e) in arr.iter().enumerate() {
                 if let Some(v) = e.get("value") {
                     let key = e.get("key").and_then(|v| v.as_str()).unwrap_or("");
-                    bump(v, "ini", key, json!({ "kind": nav_kind, "id": nav_id, "idx": i }), counts, details);
+                    bump(
+                        v,
+                        "ini",
+                        key,
+                        json!({ "kind": nav_kind, "id": nav_id, "idx": i }),
+                        counts,
+                        details,
+                    );
                 }
             }
         }
@@ -1458,8 +1926,19 @@ fn color_vars_refs(
         if let Some(arr) = actions.get("fileTints").and_then(|v| v.as_array()) {
             for (i, e) in arr.iter().enumerate() {
                 if let Some(v) = e.get("color") {
-                    let row = e.get("source").and_then(|v| v.as_str()).map(base).unwrap_or_default();
-                    bump(v, "tint", &row, json!({ "kind": nav_kind, "id": nav_id, "idx": i }), counts, details);
+                    let row = e
+                        .get("source")
+                        .and_then(|v| v.as_str())
+                        .map(base)
+                        .unwrap_or_default();
+                    bump(
+                        v,
+                        "tint",
+                        &row,
+                        json!({ "kind": nav_kind, "id": nav_id, "idx": i }),
+                        counts,
+                        details,
+                    );
                 }
             }
         }
@@ -1469,8 +1948,19 @@ fn color_vars_refs(
                 if let Some(layers) = stack.get("layers").and_then(|v| v.as_array()) {
                     for (li, l) in layers.iter().enumerate() {
                         if let Some(v) = l.get("color") {
-                            let row = l.get("source").and_then(|v| v.as_str()).map(base).unwrap_or_default();
-                            bump(v, "layer", &row, json!({ "kind": nav_kind, "id": nav_id, "idx": si, "l": li }), counts, details);
+                            let row = l
+                                .get("source")
+                                .and_then(|v| v.as_str())
+                                .map(base)
+                                .unwrap_or_default();
+                            bump(
+                                v,
+                                "layer",
+                                &row,
+                                json!({ "kind": nav_kind, "id": nav_id, "idx": si, "l": li }),
+                                counts,
+                                details,
+                            );
                         }
                     }
                 }
@@ -1507,7 +1997,10 @@ fn color_vars_refs(
 #[allow(dead_code)] // used by preset_applier::resolve_vars (Phase 2)
 pub fn load_color_vars_map(skin_path: &str) -> Result<HashMap<(String, String), ColorVar>, String> {
     let vars = list_color_vars(skin_path)?;
-    Ok(vars.into_iter().map(|v| ((v.kind.clone(), v.name.clone()), v)).collect())
+    Ok(vars
+        .into_iter()
+        .map(|v| ((v.kind.clone(), v.name.clone()), v))
+        .collect())
 }
 
 /// Insert or update a variable by (kind, name). Returns the row id.
@@ -1524,8 +2017,17 @@ pub fn upsert_color_var(skin_path: &str, v: &ColorVar) -> Result<i64, String> {
          ON CONFLICT(kind, name) DO UPDATE SET \
          value=excluded.value, mode=excluded.mode, hue_shift=excluded.hue_shift, \
          sat_shift=excluded.sat_shift, light_shift=excluded.light_shift",
-        rusqlite::params![v.kind, v.name, v.value, v.mode, v.hue_shift, v.sat_shift, v.light_shift],
-    ).map_err(|e| format!("upsert color_vars: {}", e))?;
+        rusqlite::params![
+            v.kind,
+            v.name,
+            v.value,
+            v.mode,
+            v.hue_shift,
+            v.sat_shift,
+            v.light_shift
+        ],
+    )
+    .map_err(|e| format!("upsert color_vars: {}", e))?;
     Ok(conn.last_insert_rowid())
 }
 
@@ -1544,23 +2046,35 @@ pub fn delete_color_var(skin_path: &str, id: i64) -> Result<(), String> {
 fn rewrite_var_refs(actions: &mut Value, kind: &str, old: &str, new: &str) {
     let from = format!("{}{}:{}", VAR_REF_PREFIX, kind, old);
     let to = format!("{}{}:{}", VAR_REF_PREFIX, kind, new);
-    let rewrite_str = |s: &mut String| { if s == &from { *s = to.clone(); } };
-    let rewrite_slot = |slot: &mut Value| {
-        if let Some(s) = slot.as_str() {
-            if s == from { *slot = Value::String(to.clone()); }
+    let rewrite_str = |s: &mut String| {
+        if s == &from {
+            *s = to.clone();
         }
     };
-    let Some(obj) = actions.as_object_mut() else { return };
+    let rewrite_slot = |slot: &mut Value| {
+        if let Some(s) = slot.as_str() {
+            if s == from {
+                *slot = Value::String(to.clone());
+            }
+        }
+    };
+    let Some(obj) = actions.as_object_mut() else {
+        return;
+    };
     // skinIni[].value
     if let Some(arr) = obj.get_mut("skinIni").and_then(|v| v.as_array_mut()) {
         for e in arr.iter_mut() {
-            if let Some(v) = e.get_mut("value") { rewrite_slot(v); }
+            if let Some(v) = e.get_mut("value") {
+                rewrite_slot(v);
+            }
         }
     }
     // fileTints[].color
     if let Some(arr) = obj.get_mut("fileTints").and_then(|v| v.as_array_mut()) {
         for e in arr.iter_mut() {
-            if let Some(c) = e.get_mut("color") { rewrite_slot(c); }
+            if let Some(c) = e.get_mut("color") {
+                rewrite_slot(c);
+            }
         }
     }
     // fileLayers[].layers[].color
@@ -1568,7 +2082,9 @@ fn rewrite_var_refs(actions: &mut Value, kind: &str, old: &str, new: &str) {
         for stack in arr.iter_mut() {
             if let Some(layers) = stack.get_mut("layers").and_then(|v| v.as_array_mut()) {
                 for l in layers.iter_mut() {
-                    if let Some(c) = l.get_mut("color") { rewrite_slot(c); }
+                    if let Some(c) = l.get_mut("color") {
+                        rewrite_slot(c);
+                    }
                 }
             }
         }
@@ -1581,7 +2097,12 @@ fn rewrite_var_refs(actions: &mut Value, kind: &str, old: &str, new: &str) {
 /// Rename a variable (kind, old_name) → new_name in ONE transaction: update the
 /// color_vars row, then rewrite every preset blob and every group actions blob
 /// that references it. A reference can never point at a missing name mid-rename.
-pub fn rename_color_var(skin_path: &str, kind: &str, old_name: &str, new_name: &str) -> Result<(), String> {
+pub fn rename_color_var(
+    skin_path: &str,
+    kind: &str,
+    old_name: &str,
+    new_name: &str,
+) -> Result<(), String> {
     if !matches!(kind, "rgb" | "rgba" | "tint") {
         return Err(format!("invalid kind: {}", kind));
     }
@@ -1601,31 +2122,49 @@ pub fn rename_color_var(skin_path: &str, kind: &str, old_name: &str, new_name: &
         return Err("rename target missing or name already in use".into());
     }
     // 2. Rewrite every preset blob.
-    let mut stmt = tx.prepare("SELECT id, data FROM presets").map_err(|e| format!("prepare presets: {}", e))?;
-    let preset_rows: Vec<(i64, String)> = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
-        .map_err(|e| format!("query presets: {}", e))?.filter_map(|r| r.ok()).collect();
+    let mut stmt = tx
+        .prepare("SELECT id, data FROM presets")
+        .map_err(|e| format!("prepare presets: {}", e))?;
+    let preset_rows: Vec<(i64, String)> = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| format!("query presets: {}", e))?
+        .filter_map(|r| r.ok())
+        .collect();
     drop(stmt);
     for (id, data) in preset_rows {
         if let Ok(mut v) = serde_json::from_str::<Value>(&data) {
             if let Some(actions) = v.get_mut("actions") {
                 rewrite_var_refs(actions, kind, old_name, new_name);
-                let s = serde_json::to_string(&v).map_err(|e| format!("serialize preset {}: {}", id, e))?;
-                tx.execute("UPDATE presets SET data=?1 WHERE id=?2", rusqlite::params![s, id])
-                    .map_err(|e| format!("update preset {}: {}", id, e))?;
+                let s = serde_json::to_string(&v)
+                    .map_err(|e| format!("serialize preset {}: {}", id, e))?;
+                tx.execute(
+                    "UPDATE presets SET data=?1 WHERE id=?2",
+                    rusqlite::params![s, id],
+                )
+                .map_err(|e| format!("update preset {}: {}", id, e))?;
             }
         }
     }
     // 3. Rewrite every group actions blob.
-    let mut stmt = tx.prepare("SELECT id, actions FROM groups WHERE actions IS NOT NULL").map_err(|e| format!("prepare groups: {}", e))?;
-    let group_rows: Vec<(i64, String)> = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
-        .map_err(|e| format!("query groups: {}", e))?.filter_map(|r| r.ok()).collect();
+    let mut stmt = tx
+        .prepare("SELECT id, actions FROM groups WHERE actions IS NOT NULL")
+        .map_err(|e| format!("prepare groups: {}", e))?;
+    let group_rows: Vec<(i64, String)> = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| format!("query groups: {}", e))?
+        .filter_map(|r| r.ok())
+        .collect();
     drop(stmt);
     for (id, data) in group_rows {
         if let Ok(mut a) = serde_json::from_str::<Value>(&data) {
             rewrite_var_refs(&mut a, kind, old_name, new_name);
-            let s = serde_json::to_string(&a).map_err(|e| format!("serialize group {}: {}", id, e))?;
-            tx.execute("UPDATE groups SET actions=?1 WHERE id=?2", rusqlite::params![s, id])
-                .map_err(|e| format!("update group {}: {}", id, e))?;
+            let s =
+                serde_json::to_string(&a).map_err(|e| format!("serialize group {}: {}", id, e))?;
+            tx.execute(
+                "UPDATE groups SET actions=?1 WHERE id=?2",
+                rusqlite::params![s, id],
+            )
+            .map_err(|e| format!("update group {}: {}", id, e))?;
         }
     }
     tx.commit().map_err(|e| format!("commit: {}", e))?;
@@ -1635,7 +2174,13 @@ pub fn rename_color_var(skin_path: &str, kind: &str, old_name: &str, new_name: &
 /// Persist per-skin metadata: accent hue (0..360 or None for default), two
 /// free-text lines, and an optional link URL. Empty strings are stored as None
 /// to keep config.osp compact (same convention as set_group_description).
-pub fn set_skin_meta(skin_path: &str, accent_hue: Option<f64>, text1: &str, text2: &str, link: &str) -> Result<(), String> {
+pub fn set_skin_meta(
+    skin_path: &str,
+    accent_hue: Option<f64>,
+    text1: &str,
+    text2: &str,
+    link: &str,
+) -> Result<(), String> {
     // Phase B: upsert four meta rows directly (no full-Config rewrite). Empty
     // strings → stored as NULL (the same "omit empty" convention the full save
     // uses) so they read back as None.
@@ -1643,8 +2188,11 @@ pub fn set_skin_meta(skin_path: &str, accent_hue: Option<f64>, text1: &str, text
         let tx = conn.transaction().map_err(|e| format!("begin: {}", e))?;
         let put = |tx: &Connection, key: &str, val: Option<String>| -> Result<(), String> {
             if let Some(v) = val {
-                tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)", rusqlite::params![key, v])
-                    .map_err(|e| format!("meta upsert {}: {}", key, e))?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)",
+                    rusqlite::params![key, v],
+                )
+                .map_err(|e| format!("meta upsert {}: {}", key, e))?;
             } else {
                 tx.execute("DELETE FROM meta WHERE key=?1", rusqlite::params![key])
                     .map_err(|e| format!("meta delete {}: {}", key, e))?;
@@ -1652,17 +2200,53 @@ pub fn set_skin_meta(skin_path: &str, accent_hue: Option<f64>, text1: &str, text
             Ok(())
         };
         put(&tx, "accent_hue", accent_hue.map(|h| h.to_string()))?;
-        put(&tx, "custom_text1", if text1.is_empty() { None } else { Some(text1.to_string()) })?;
-        put(&tx, "custom_text2", if text2.is_empty() { None } else { Some(text2.to_string()) })?;
-        put(&tx, "skin_link", if link.is_empty() { None } else { Some(link.to_string()) })?;
+        put(
+            &tx,
+            "custom_text1",
+            if text1.is_empty() {
+                None
+            } else {
+                Some(text1.to_string())
+            },
+        )?;
+        put(
+            &tx,
+            "custom_text2",
+            if text2.is_empty() {
+                None
+            } else {
+                Some(text2.to_string())
+            },
+        )?;
+        put(
+            &tx,
+            "skin_link",
+            if link.is_empty() {
+                None
+            } else {
+                Some(link.to_string())
+            },
+        )?;
         tx.commit().map_err(|e| format!("commit: {}", e))?;
         return Ok(());
     }
     let mut cfg = load_config(skin_path);
     cfg.accent_hue = accent_hue;
-    cfg.custom_text1 = if text1.is_empty() { None } else { Some(text1.to_string()) };
-    cfg.custom_text2 = if text2.is_empty() { None } else { Some(text2.to_string()) };
-    cfg.skin_link = if link.is_empty() { None } else { Some(link.to_string()) };
+    cfg.custom_text1 = if text1.is_empty() {
+        None
+    } else {
+        Some(text1.to_string())
+    };
+    cfg.custom_text2 = if text2.is_empty() {
+        None
+    } else {
+        Some(text2.to_string())
+    };
+    cfg.skin_link = if link.is_empty() {
+        None
+    } else {
+        Some(link.to_string())
+    };
     save_config(skin_path, &cfg)
 }
 
@@ -1682,10 +2266,17 @@ pub fn set_group_actions(skin_path: &str, group_id: i64, actions: &Value) -> Res
         return update_group_col(&conn, group_id, "actions", val.as_deref());
     }
     let mut cfg = load_config(skin_path);
-    let g = cfg.groups.iter_mut().find(|g| g.id == group_id)
+    let g = cfg
+        .groups
+        .iter_mut()
+        .find(|g| g.id == group_id)
         .ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]))?;
     let empty = empty_actions();
-    g.actions = if actions == &empty { None } else { Some(actions.clone()) };
+    g.actions = if actions == &empty {
+        None
+    } else {
+        Some(actions.clone())
+    };
     save_config(skin_path, &cfg)
 }
 
@@ -1695,7 +2286,10 @@ pub fn set_group_actions(skin_path: &str, group_id: i64, actions: &Value) -> Res
 /// sub-groups into a table group (table groups only allow one level of rows).
 pub fn flatten_group_subgroups(skin_path: &str, group_id: i64) -> Result<(), String> {
     let mut cfg = load_config(skin_path);
-    let gi = cfg.groups.iter().position(|g| g.id == group_id)
+    let gi = cfg
+        .groups
+        .iter()
+        .position(|g| g.id == group_id)
         .ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]))?;
 
     // Collect presets + table sub-group refs from plain sub-groups (recursive).
@@ -1768,19 +2362,28 @@ pub fn set_group_preview(
     if let Some(conn) = try_open_for_update(skin_path) {
         let p_val = path.filter(|s| !s.is_empty()).map(|s| s.to_string());
         let k_val = kind.filter(|s| !s.is_empty()).map(|s| s.to_string());
-        let frames_val = frames.filter(|f| !f.is_empty())
-            .map(|f| serde_json::to_string(&f)).transpose().map_err(|e| format!("frames serialize: {}", e))?;
+        let frames_val = frames
+            .filter(|f| !f.is_empty())
+            .map(|f| serde_json::to_string(&f))
+            .transpose()
+            .map_err(|e| format!("frames serialize: {}", e))?;
         let n = conn.execute(
             "UPDATE groups SET preview_path=?1, preview_kind=?2, preview_frames=?3, preview_fps=?4 WHERE id=?5",
             rusqlite::params![p_val, k_val, frames_val, fps, group_id],
         ).map_err(|e| format!("update preview: {}", e))?;
         if n == 0 {
-            return Err(crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]));
+            return Err(crate::i18n::t(
+                "err.group_not_found",
+                &[("id", &group_id.to_string())],
+            ));
         }
         return Ok(());
     }
     let mut cfg = load_config(skin_path);
-    let g = cfg.groups.iter_mut().find(|g| g.id == group_id)
+    let g = cfg
+        .groups
+        .iter_mut()
+        .find(|g| g.id == group_id)
         .ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]))?;
     g.preview_path = path.filter(|s| !s.is_empty()).map(|s| s.to_string());
     g.preview_kind = kind.filter(|s| !s.is_empty()).map(|s| s.to_string());
@@ -1791,7 +2394,8 @@ pub fn set_group_preview(
 
 pub fn remove_group(skin_path: &str, group_id: i64) -> Result<(), String> {
     let mut cfg = load_config(skin_path);
-    let gi = find_group_index(&mut cfg, group_id).ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]))?;
+    let gi = find_group_index(&mut cfg, group_id)
+        .ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]))?;
     if !cfg.groups[gi].children.is_empty() {
         return Err(crate::i18n::t("err.group_not_empty", &[]));
     }
@@ -1804,22 +2408,42 @@ pub fn remove_group(skin_path: &str, group_id: i64) -> Result<(), String> {
 
 pub fn rename_group(skin_path: &str, group_id: i64, new_name: &str) -> Result<(), String> {
     let mut cfg = load_config(skin_path);
-    let gi = find_group_index(&mut cfg, group_id).ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]))?;
-    cfg.groups[gi].name = if new_name.is_empty() { crate::i18n::t("group.unnamed", &[]) } else { new_name.to_string() };
+    let gi = find_group_index(&mut cfg, group_id)
+        .ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]))?;
+    cfg.groups[gi].name = if new_name.is_empty() {
+        crate::i18n::t("group.unnamed", &[])
+    } else {
+        new_name.to_string()
+    };
     save_config(skin_path, &cfg)?;
     Ok(())
 }
 
 // ── Movement ──
 
-pub fn move_preset(skin_path: &str, preset_id: i64, target_group_id: Option<i64>, index: Option<i64>) -> Result<(), String> {
+pub fn move_preset(
+    skin_path: &str,
+    preset_id: i64,
+    target_group_id: Option<i64>,
+    index: Option<i64>,
+) -> Result<(), String> {
     let mut cfg = load_config(skin_path);
-    if !cfg.presets.iter().any(|p| p.get("id").and_then(|v| v.as_i64()) == Some(preset_id)) {
-        return Err(crate::i18n::t("err.preset_not_found", &[("id", &preset_id.to_string())]));
+    if !cfg
+        .presets
+        .iter()
+        .any(|p| p.get("id").and_then(|v| v.as_i64()) == Some(preset_id))
+    {
+        return Err(crate::i18n::t(
+            "err.preset_not_found",
+            &[("id", &preset_id.to_string())],
+        ));
     }
     if let Some(tg) = target_group_id {
         if find_group_index(&mut cfg, tg).is_none() {
-            return Err(crate::i18n::t("err.target_group_not_found", &[("id", &tg.to_string())]));
+            return Err(crate::i18n::t(
+                "err.target_group_not_found",
+                &[("id", &tg.to_string())],
+            ));
         }
         // A single-level (top-level) table group may hold presets directly, as
         // can table sub-groups (rows). No restriction here.
@@ -1830,13 +2454,23 @@ pub fn move_preset(skin_path: &str, preset_id: i64, target_group_id: Option<i64>
     Ok(())
 }
 
-pub fn move_group(skin_path: &str, group_id: i64, target_group_id: Option<i64>, index: Option<i64>) -> Result<(), String> {
+pub fn move_group(
+    skin_path: &str,
+    group_id: i64,
+    target_group_id: Option<i64>,
+    index: Option<i64>,
+) -> Result<(), String> {
     let mut cfg = load_config(skin_path);
     if find_group_index(&mut cfg, group_id).is_none() {
-        return Err(crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]));
+        return Err(crate::i18n::t(
+            "err.group_not_found",
+            &[("id", &group_id.to_string())],
+        ));
     }
     if let Some(tg) = target_group_id {
-        if group_id == tg { return Err(crate::i18n::t("err.group_move_into_self", &[])); }
+        if group_id == tg {
+            return Err(crate::i18n::t("err.group_move_into_self", &[]));
+        }
         if is_descendant(&cfg, group_id, tg) {
             return Err(crate::i18n::t("err.group_move_into_child", &[]));
         }
@@ -1848,17 +2482,28 @@ pub fn move_group(skin_path: &str, group_id: i64, target_group_id: Option<i64>, 
 }
 
 fn is_descendant(cfg: &Config, ancestor_id: i64, group_id: i64) -> bool {
-    let gi = match cfg.groups.iter().position(|g| g.id == ancestor_id) { Some(i) => i, None => return false };
+    let gi = match cfg.groups.iter().position(|g| g.id == ancestor_id) {
+        Some(i) => i,
+        None => return false,
+    };
     for c in &cfg.groups[gi].children {
         if c.kind == "group" {
-            if c.id == group_id { return true; }
-            if is_descendant(cfg, c.id, group_id) { return true; }
+            if c.id == group_id {
+                return true;
+            }
+            if is_descendant(cfg, c.id, group_id) {
+                return true;
+            }
         }
     }
     false
 }
 
-pub fn reorder_children(skin_path: &str, parent_group_id: Option<i64>, child_order: Vec<ChildRef>) -> Result<(), String> {
+pub fn reorder_children(
+    skin_path: &str,
+    parent_group_id: Option<i64>,
+    child_order: Vec<ChildRef>,
+) -> Result<(), String> {
     let mut cfg = load_config(skin_path);
     // Guard: prevent a group from being placed inside itself (circular ref
     // would cause infinite recursion in save_config → stack overflow).
@@ -1868,14 +2513,27 @@ pub fn reorder_children(skin_path: &str, parent_group_id: Option<i64>, child_ord
         }
     }
     match parent_group_id {
-        None => { cfg.root_children = child_order; }
+        None => {
+            cfg.root_children = child_order;
+        }
         Some(pid) => {
-            let gi = find_group_index(&mut cfg, pid).ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &pid.to_string())]))?;
-            let order_map: HashMap<(String, i64), usize> = child_order.iter().enumerate()
-                .map(|(i, c)| ((c.kind.clone(), c.id), i)).collect();
+            let gi = find_group_index(&mut cfg, pid).ok_or_else(|| {
+                crate::i18n::t("err.group_not_found", &[("id", &pid.to_string())])
+            })?;
+            let order_map: HashMap<(String, i64), usize> = child_order
+                .iter()
+                .enumerate()
+                .map(|(i, c)| ((c.kind.clone(), c.id), i))
+                .collect();
             cfg.groups[gi].children.sort_by(|a, b| {
-                let ai = order_map.get(&(a.kind.clone(), a.id)).copied().unwrap_or(usize::MAX);
-                let bi = order_map.get(&(b.kind.clone(), b.id)).copied().unwrap_or(usize::MAX);
+                let ai = order_map
+                    .get(&(a.kind.clone(), a.id))
+                    .copied()
+                    .unwrap_or(usize::MAX);
+                let bi = order_map
+                    .get(&(b.kind.clone(), b.id))
+                    .copied()
+                    .unwrap_or(usize::MAX);
                 ai.cmp(&bi)
             });
         }
@@ -1888,17 +2546,23 @@ pub fn set_group_collapsed(skin_path: &str, group_id: i64, collapsed: bool) -> R
     // Phase B: direct UPDATE on the groups row (no full-Config rewrite) when the
     // file is already SQLite. Falls back to load→mutate→save for legacy JSON.
     if let Some(conn) = try_open_for_update(skin_path) {
-        let n = conn.execute(
-            "UPDATE groups SET collapsed=?1 WHERE id=?2",
-            rusqlite::params![collapsed as i64, group_id],
-        ).map_err(|e| format!("update collapsed: {}", e))?;
+        let n = conn
+            .execute(
+                "UPDATE groups SET collapsed=?1 WHERE id=?2",
+                rusqlite::params![collapsed as i64, group_id],
+            )
+            .map_err(|e| format!("update collapsed: {}", e))?;
         if n == 0 {
-            return Err(crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]));
+            return Err(crate::i18n::t(
+                "err.group_not_found",
+                &[("id", &group_id.to_string())],
+            ));
         }
         return Ok(());
     }
     let mut cfg = load_config(skin_path);
-    let gi = find_group_index(&mut cfg, group_id).ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]))?;
+    let gi = find_group_index(&mut cfg, group_id)
+        .ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]))?;
     cfg.groups[gi].collapsed = collapsed;
     save_config(skin_path, &cfg)?;
     Ok(())
@@ -1906,23 +2570,39 @@ pub fn set_group_collapsed(skin_path: &str, group_id: i64, collapsed: bool) -> R
 
 // Set collapsed state for many groups in ONE read+write (used by Shift+click
 // recursive expand/collapse, where per-group IPC would cause a visible stall).
-pub fn set_groups_collapsed_batch(skin_path: &str, group_ids: &[i64], collapsed: bool) -> Result<(), String> {
+pub fn set_groups_collapsed_batch(
+    skin_path: &str,
+    group_ids: &[i64],
+    collapsed: bool,
+) -> Result<(), String> {
     // Phase B: one UPDATE ... WHERE id IN (...) replaces rewriting the whole
     // tree. Shift+click recursive collapse is the highest-frequency batch call.
     if let Some(conn) = try_open_for_update(skin_path) {
-        if group_ids.is_empty() { return Ok(()); }
+        if group_ids.is_empty() {
+            return Ok(());
+        }
         // build "?," placeholders
-        let placeholders: Vec<String> = (0..group_ids.len()).map(|i| format!("?{}", i + 2)).collect();
-        let sql = format!("UPDATE groups SET collapsed=?1 WHERE id IN ({})", placeholders.join(","));
+        let placeholders: Vec<String> = (0..group_ids.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect();
+        let sql = format!(
+            "UPDATE groups SET collapsed=?1 WHERE id IN ({})",
+            placeholders.join(",")
+        );
         let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(collapsed as i64)];
-        for id in group_ids { params.push(Box::new(*id)); }
+        for id in group_ids {
+            params.push(Box::new(*id));
+        }
         let params_ref: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-        conn.execute(&sql, params_ref.as_slice()).map_err(|e| format!("update collapsed batch: {}", e))?;
+        conn.execute(&sql, params_ref.as_slice())
+            .map_err(|e| format!("update collapsed batch: {}", e))?;
         return Ok(());
     }
     let mut cfg = load_config(skin_path);
     for g in cfg.groups.iter_mut() {
-        if group_ids.contains(&g.id) { g.collapsed = collapsed; }
+        if group_ids.contains(&g.id) {
+            g.collapsed = collapsed;
+        }
     }
     save_config(skin_path, &cfg)?;
     Ok(())
@@ -1930,16 +2610,29 @@ pub fn set_groups_collapsed_batch(skin_path: &str, group_ids: &[i64], collapsed:
 
 pub fn delete_group_recursive(skin_path: &str, group_id: i64) -> Result<Value, String> {
     let mut cfg = load_config(skin_path);
-    let root_gi = find_group_index(&mut cfg, group_id).ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]))?;
+    let root_gi = find_group_index(&mut cfg, group_id)
+        .ok_or_else(|| crate::i18n::t("err.group_not_found", &[("id", &group_id.to_string())]))?;
     let mut preset_ids: HashSet<i64> = HashSet::new();
     let mut group_ids: HashSet<i64> = HashSet::new();
-    fn collect(cfg: &Config, gid: i64, preset_ids: &mut HashSet<i64>, group_ids: &mut HashSet<i64>) {
+    fn collect(
+        cfg: &Config,
+        gid: i64,
+        preset_ids: &mut HashSet<i64>,
+        group_ids: &mut HashSet<i64>,
+    ) {
         group_ids.insert(gid);
-        let gi = match cfg.groups.iter().position(|g| g.id == gid) { Some(i) => i, None => return };
+        let gi = match cfg.groups.iter().position(|g| g.id == gid) {
+            Some(i) => i,
+            None => return,
+        };
         for c in &cfg.groups[gi].children {
             match c.kind.as_str() {
-                "preset" => { preset_ids.insert(c.id); }
-                "group" => { collect(cfg, c.id, preset_ids, group_ids); }
+                "preset" => {
+                    preset_ids.insert(c.id);
+                }
+                "group" => {
+                    collect(cfg, c.id, preset_ids, group_ids);
+                }
                 _ => {}
             }
         }
@@ -1951,14 +2644,22 @@ pub fn delete_group_recursive(skin_path: &str, group_id: i64) -> Result<Value, S
     let deleted_preset_ids: Vec<i64> = preset_ids.iter().copied().collect();
     let deleted_group_ids: Vec<i64> = group_ids.iter().copied().collect();
 
-    cfg.presets.retain(|p| p.get("id").and_then(|v| v.as_i64()).is_none_or(|id| !preset_ids.contains(&id)));
+    cfg.presets.retain(|p| {
+        p.get("id")
+            .and_then(|v| v.as_i64())
+            .is_none_or(|id| !preset_ids.contains(&id))
+    });
     cfg.groups.retain(|g| !group_ids.contains(&g.id));
     remove_from_parent(&mut cfg, group_id, "group");
     // Purge any deleted group/preset refs from the unified root children.
     cfg.root_children.retain(|c| {
-        if c.kind == "group" { !group_ids.contains(&c.id) }
-        else if c.kind == "preset" { !preset_ids.contains(&c.id) }
-        else { true }
+        if c.kind == "group" {
+            !group_ids.contains(&c.id)
+        } else if c.kind == "preset" {
+            !preset_ids.contains(&c.id)
+        } else {
+            true
+        }
     });
 
     compact_ids(&mut cfg);
@@ -1980,40 +2681,63 @@ pub fn delete_group_recursive(skin_path: &str, group_id: i64) -> Result<Value, S
 // match — any casing drift (or a genuinely missing entry) returns false. This
 // keeps the UI from showing a preview for a stale-cased stored path.
 pub fn path_matches_case(abs: &Path) -> bool {
-    let comps: Vec<String> = abs.components().filter_map(|c| match c {
-        std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-        _ => None,
-    }).collect();
-    if comps.is_empty() { return true; }
+    let comps: Vec<String> = abs
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if comps.is_empty() {
+        return true;
+    }
     // Anchor = the path with all Normal segments stripped (e.g. "C:\" for an
     // absolute Windows path). We rebuild the verified path under it.
     let mut current = abs.to_path_buf();
     for ancestor in abs.ancestors() {
-        let normal_count = ancestor.components().filter(|c| matches!(c, std::path::Component::Normal(_))).count();
-        if normal_count == 0 { current = ancestor.to_path_buf(); break; }
+        let normal_count = ancestor
+            .components()
+            .filter(|c| matches!(c, std::path::Component::Normal(_)))
+            .count();
+        if normal_count == 0 {
+            current = ancestor.to_path_buf();
+            break;
+        }
     }
     for seg in &comps {
         let rd = match fs::read_dir(&current) {
             Ok(rd) => rd,
             Err(_) => return false,
         };
-        let found = rd.flatten().any(|e| e.file_name().to_string_lossy() == *seg);
-        if !found { return false; }
+        let found = rd
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy() == *seg);
+        if !found {
+            return false;
+        }
         current = current.join(seg);
     }
     true
 }
 
 pub fn get_preview_data_url(image_path: &str) -> Option<String> {
-    if image_path.is_empty() { return None; }
+    if image_path.is_empty() {
+        return None;
+    }
     let p = Path::new(image_path);
     // Existence alone is not enough on Windows (case-insensitive FS): a stored
     // `SOUND\...` still "exists" after the folder became `Sound\...`. Require the
     // on-disk casing to match exactly, else report the preview as missing.
-    if !p.exists() || !path_matches_case(p) { return None; }
+    if !p.exists() || !path_matches_case(p) {
+        return None;
+    }
     let bytes = fs::read(image_path).ok()?;
     let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-    let ext = Path::new(image_path).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let ext = Path::new(image_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
     let mime = match ext.as_str() {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
@@ -2034,7 +2758,13 @@ mod compact_tests {
         Config {
             next_preset_id: ids.len() as i64 + 1,
             next_group_id: 1,
-            root_children: ids.iter().map(|id| ChildRef { kind: "preset".into(), id: *id }).collect(),
+            root_children: ids
+                .iter()
+                .map(|id| ChildRef {
+                    kind: "preset".into(),
+                    id: *id,
+                })
+                .collect(),
             groups: vec![],
             presets: ids.iter().map(|id| json!({ "id": id })).collect(),
             table_expanded_children: table_exp,
@@ -2074,9 +2804,20 @@ mod compact_tests {
             next_preset_id: 101,
             next_group_id: 12,
             root_children: vec![],
-            groups: vec![
-                Group { id: 11, name: "new".into(), collapsed: false, children: vec![], kind: "table".into(), shortcut: None, description: None, preview_path: None, preview_kind: None, preview_frames: None, preview_fps: None, actions: None },
-            ],
+            groups: vec![Group {
+                id: 11,
+                name: "new".into(),
+                collapsed: false,
+                children: vec![],
+                kind: "table".into(),
+                shortcut: None,
+                description: None,
+                preview_path: None,
+                preview_kind: None,
+                preview_frames: None,
+                preview_fps: None,
+                actions: None,
+            }],
             presets: vec![json!({ "id": 100 })],
             table_expanded_children: json!({}),
             table_row_selection: json!({
@@ -2097,16 +2838,22 @@ mod compact_tests {
         compact_ids(&mut c);
         // After compaction: only group 11 remains → renumbered to 1; preset 100 → 1.
         // The new group's rowSelection + activations must be re-keyed and intact.
-        assert_eq!(c.table_row_selection, json!({
-            "1": { "1:__direct__": 1 }
-        }));
-        assert_eq!(c.table_activations, json!({
-            "1": {
-                "1": [
-                    { "dstRowKey": "1:__direct__", "dstOption": 1, "effect": "select" }
-                ]
-            }
-        }));
+        assert_eq!(
+            c.table_row_selection,
+            json!({
+                "1": { "1:__direct__": 1 }
+            })
+        );
+        assert_eq!(
+            c.table_activations,
+            json!({
+                "1": {
+                    "1": [
+                        { "dstRowKey": "1:__direct__", "dstOption": 1, "effect": "select" }
+                    ]
+                }
+            })
+        );
     }
 
     #[test]
@@ -2167,12 +2914,15 @@ mod compact_tests {
         let out = remap_row_selection(&v, &gm, &pm);
         // Both rows survive: rowKey gid-path remapped (10:→1:, 10:20:→1:2:),
         // preset id remapped, AND the group: marker remapped.
-        assert_eq!(out, json!({
-            "1": {
-                "1:__direct__": 1,
-                "1:2:__direct__": "group:2"
-            }
-        }));
+        assert_eq!(
+            out,
+            json!({
+                "1": {
+                    "1:__direct__": 1,
+                    "1:2:__direct__": "group:2"
+                }
+            })
+        );
     }
 
     #[test]
@@ -2220,20 +2970,26 @@ mod compact_tests {
         });
         let out = remap_activations(&v, &gm, &pm);
         // Targets without an effect default to "select"; explicit effect preserved.
-        assert_eq!(out, json!({
-            "1": {
-                "1": [
-                    { "dstRowKey": "2:__direct__", "dstOption": "group:2", "effect": "select" }
-                ]
-            }
-        }));
+        assert_eq!(
+            out,
+            json!({
+                "1": {
+                    "1": [
+                        { "dstRowKey": "2:__direct__", "dstOption": "group:2", "effect": "select" }
+                    ]
+                }
+            })
+        );
     }
 
     #[test]
     fn remap_row_key_path_drops_when_any_segment_gone() {
         let m = gmap(&[(10, 1), (20, 2)]); // 30 gone
         assert_eq!(remap_row_key_path("10:20:", &m), Some("1:2:".to_string()));
-        assert_eq!(remap_row_key_path("10:__direct__", &m), Some("1:__direct__".to_string()));
+        assert_eq!(
+            remap_row_key_path("10:__direct__", &m),
+            Some("1:__direct__".to_string())
+        );
         assert_eq!(remap_row_key_path("10:30:", &m), None); // 30 gone → whole path invalid
     }
 
@@ -2291,28 +3047,34 @@ mod compact_tests {
 
         // ── SOURCE unchanged (this is a copy, not a remap) ──
         assert_eq!(c.table_expanded_children.get("10"), Some(&json!([20])));
-        assert_eq!(c.table_row_selection.get("10").cloned().unwrap(),
-            json!({ "10:__direct__": 100, "10:20:__direct__": "group:20" }));
+        assert_eq!(
+            c.table_row_selection.get("10").cloned().unwrap(),
+            json!({ "10:__direct__": 100, "10:20:__direct__": "group:20" })
+        );
         assert!(c.table_activations.get("10").is_some());
 
         // ── DESTINATION: expanded parent 10→1, child 20→2 ──
         assert_eq!(c.table_expanded_children.get("1"), Some(&json!([2])));
 
         // ── DESTINATION rowSelection: gid 1; rowKeys + values remapped ──
-        assert_eq!(c.table_row_selection.get("1").cloned().unwrap(),
+        assert_eq!(
+            c.table_row_selection.get("1").cloned().unwrap(),
             json!({
                 "1:__direct__": 1,            // 100→1
                 "1:2:__direct__": "group:2"   // path 10:20→1:2, value group:20→group:2
-            }));
+            })
+        );
 
         // ── DESTINATION activations: gid 1; srcOption 100→1; paths+options remapped ──
-        assert_eq!(c.table_activations.get("1").cloned().unwrap(),
+        assert_eq!(
+            c.table_activations.get("1").cloned().unwrap(),
             json!({
                 "1": [
                     { "dstRowKey": "1:2:__direct__", "dstOption": "group:2", "effect": "select" },
                     { "dstRowKey": "1:__direct__", "dstOption": 2, "effect": "disable" }
                 ]
-            }));
+            })
+        );
     }
 
     #[test]
@@ -2329,8 +3091,10 @@ mod compact_tests {
         clone_table_state_for_groups_cfg(&mut c, &[10], &[1], &gm, &pm).unwrap();
         // group 30 untouched; no stray "30"-derived clone; "1" got the copied row.
         assert_eq!(c.table_expanded_children.get("30"), Some(&json!([40])));
-        assert_eq!(c.table_row_selection.get("30").cloned().unwrap(),
-            json!({ "30:__direct__": 999 }));
+        assert_eq!(
+            c.table_row_selection.get("30").cloned().unwrap(),
+            json!({ "30:__direct__": 999 })
+        );
         assert!(c.table_row_selection.get("1").is_some());
         // "10" expanded had an EMPTY child array → new_kids empty → nothing cloned
         // under "1" for expanded (empty array omitted), source "10" still [].
@@ -2347,13 +3111,18 @@ mod io_tests {
     // ONLY config.osp — no SQLite sidecars of any journal mode (-wal, -shm,
     // -journal) and no orphaned temp-journal from the atomic temp+rename write.
     fn assert_no_journals(dir: &std::path::Path) {
-        let mut stray: Vec<String> = std::fs::read_dir(dir).unwrap()
+        let mut stray: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
             .filter(|f| f.ends_with("-wal") || f.ends_with("-shm") || f.ends_with("-journal"))
             .collect();
         // sort for stable error output
         stray.sort();
-        assert!(stray.is_empty(), "SQLite sidecars left in skin folder: {:?}", stray);
+        assert!(
+            stray.is_empty(),
+            "SQLite sidecars left in skin folder: {:?}",
+            stray
+        );
     }
 
     // A representative Config covering every field + the tricky edge cases:
@@ -2364,20 +3133,32 @@ mod io_tests {
             next_preset_id: 3,
             next_group_id: 3,
             root_children: vec![
-                ChildRef { kind: "preset".into(), id: 1 },
-                ChildRef { kind: "group".into(), id: 2 },
-            ],
-            groups: vec![
-                Group {
-                    id: 2, name: "G2".into(), collapsed: true,
-                    children: vec![ChildRef { kind: "preset".into(), id: 2 }],
-                    kind: "table".into(), shortcut: Some("Ctrl+Shift+G".into()),
-                    description: Some("desc".into()),
-                    preview_path: Some("p.png".into()), preview_kind: Some("image".into()),
-                    preview_frames: Some(vec!["f1.png".into(), "f2.png".into()]),
-                    preview_fps: Some(30), actions: None,
+                ChildRef {
+                    kind: "preset".into(),
+                    id: 1,
+                },
+                ChildRef {
+                    kind: "group".into(),
+                    id: 2,
                 },
             ],
+            groups: vec![Group {
+                id: 2,
+                name: "G2".into(),
+                collapsed: true,
+                children: vec![ChildRef {
+                    kind: "preset".into(),
+                    id: 2,
+                }],
+                kind: "table".into(),
+                shortcut: Some("Ctrl+Shift+G".into()),
+                description: Some("desc".into()),
+                preview_path: Some("p.png".into()),
+                preview_kind: Some("image".into()),
+                preview_frames: Some(vec!["f1.png".into(), "f2.png".into()]),
+                preview_fps: Some(30),
+                actions: None,
+            }],
             presets: vec![
                 json!({ "id": 1, "meta": { "name": "P1", "description": "", "previewPath": "" },
                         "actions": { "skinIni": [{"k":"v"}], "fileCopies": [], "fileDeletes": [], "fileTints": [], "fileLayers": [] } }),
@@ -2415,7 +3196,10 @@ mod io_tests {
         assert!(g.collapsed);
         assert_eq!(g.kind, "table");
         assert_eq!(g.shortcut.as_deref(), Some("Ctrl+Shift+G"));
-        assert_eq!(g.preview_frames.as_deref(), Some(&["f1.png".to_string(), "f2.png".to_string()][..]));
+        assert_eq!(
+            g.preview_frames.as_deref(),
+            Some(&["f1.png".to_string(), "f2.png".to_string()][..])
+        );
         assert_eq!(g.preview_fps, Some(30));
         assert_eq!(g.children.len(), 1);
         assert_eq!(g.children[0].id, 2);
@@ -2463,7 +3247,8 @@ mod io_tests {
             "tableRowSelection": orig.table_row_selection,
             "tableActivations": orig.table_activations,
             "accentHue": orig.accent_hue, "customText1": orig.custom_text1,
-        })).unwrap();
+        }))
+        .unwrap();
         std::fs::write(&p, &json_text).unwrap();
         assert!(!is_sqlite_file(&p));
 
@@ -2476,8 +3261,10 @@ mod io_tests {
         assert!(is_sqlite_file(&p), "file migrated to SQLite");
         // No backup file is written (in-place migration), and no journal/temp
         // cruft is left behind in the skin folder.
-        assert!(!dir.path().join(format!("{}.bak", CONFIG_FILENAME)).exists(),
-            "no .bak backup written");
+        assert!(
+            !dir.path().join(format!("{}.bak", CONFIG_FILENAME)).exists(),
+            "no .bak backup written"
+        );
         assert_no_journals(dir.path());
 
         // Second open: SQLite branch, no re-migration, equal content.
@@ -2504,12 +3291,17 @@ mod io_tests {
         save_config(&sp, &Config::empty()).unwrap();
         let p = config_path(&sp);
         let conn = Connection::open(&p).unwrap();
-        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        let v: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(v, 1);
-        let sv: String = conn.query_row(
-            "SELECT value FROM meta WHERE key='schema_version'", [],
-            |r| r.get(0),
-        ).unwrap_or_else(|_| "1".to_string());
+        let sv: String = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|_| "1".to_string());
         // schema_version is optional (we don't force-write it), but user_version
         // MUST be 1 — that's the load-bearing forward-compat stamp.
         let _ = sv;
@@ -2566,11 +3358,16 @@ mod io_tests {
         assert_eq!(count_presets_in_skin(dir.path()), 3);
         // Legacy JSON path (must NOT migrate): same content, parsed directly.
         std::fs::remove_file(dir.path().join(CONFIG_FILENAME)).unwrap();
-        std::fs::write(dir.path().join(CONFIG_FILENAME), serde_json::to_string(&json!({
-            "nextPresetId": 3, "nextGroupId": 3,
-            "presets": [{ "id": 1 }, { "id": 2 }],
-            "groups": [{ "id": 2, "name": "G2", "type": "table", "children": [] }],
-        })).unwrap()).unwrap();
+        std::fs::write(
+            dir.path().join(CONFIG_FILENAME),
+            serde_json::to_string(&json!({
+                "nextPresetId": 3, "nextGroupId": 3,
+                "presets": [{ "id": 1 }, { "id": 2 }],
+                "groups": [{ "id": 2, "name": "G2", "type": "table", "children": [] }],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(count_presets_in_skin(dir.path()), 3);
         // Confirms count did not trigger migration:
         assert!(!is_sqlite_file(&dir.path().join(CONFIG_FILENAME)));
@@ -2599,22 +3396,41 @@ mod phase_b_tests {
         // One preset, one table group (id 2) with collapsed=false, no shortcut,
         // a description, preview media, and own actions; sparse skin meta.
         Config {
-            next_preset_id: 2, next_group_id: 3,
+            next_preset_id: 2,
+            next_group_id: 3,
             root_children: vec![
-                ChildRef { kind: "preset".into(), id: 1 },
-                ChildRef { kind: "group".into(), id: 2 },
+                ChildRef {
+                    kind: "preset".into(),
+                    id: 1,
+                },
+                ChildRef {
+                    kind: "group".into(),
+                    id: 2,
+                },
             ],
             groups: vec![Group {
-                id: 2, name: "G2".into(), collapsed: false,
-                children: vec![ChildRef { kind: "preset".into(), id: 1 }],
-                kind: "table".into(), shortcut: None,
+                id: 2,
+                name: "G2".into(),
+                collapsed: false,
+                children: vec![ChildRef {
+                    kind: "preset".into(),
+                    id: 1,
+                }],
+                kind: "table".into(),
+                shortcut: None,
                 description: Some("orig".into()),
-                preview_path: Some("a.png".into()), preview_kind: Some("image".into()),
-                preview_frames: Some(vec!["a.png".into()]), preview_fps: Some(15),
-                actions: Some(json!({"skinIni":[{"x":1}],"fileCopies":[],"fileDeletes":[],"fileTints":[],"fileLayers":[]})),
+                preview_path: Some("a.png".into()),
+                preview_kind: Some("image".into()),
+                preview_frames: Some(vec!["a.png".into()]),
+                preview_fps: Some(15),
+                actions: Some(
+                    json!({"skinIni":[{"x":1}],"fileCopies":[],"fileDeletes":[],"fileTints":[],"fileLayers":[]}),
+                ),
             }],
-            presets: vec![json!({ "id": 1, "meta": { "name": "P1", "description": "", "previewPath": "" },
-                "actions": { "skinIni": [], "fileCopies": [], "fileDeletes": [], "fileTints": [], "fileLayers": [] } })],
+            presets: vec![
+                json!({ "id": 1, "meta": { "name": "P1", "description": "", "previewPath": "" },
+                "actions": { "skinIni": [], "fileCopies": [], "fileDeletes": [], "fileTints": [], "fileLayers": [] } }),
+            ],
             table_expanded_children: json!({ "2": [] }),
             table_row_selection: json!({ "2": { "2:__direct__": 1 } }),
             table_activations: json!({}),
@@ -2651,10 +3467,18 @@ mod phase_b_tests {
         let sp = seeded({
             let mut c = baseline();
             c.groups.push(Group {
-                id: 3, name: "G3".into(), collapsed: false, children: vec![],
-                kind: "".into(), shortcut: None, description: None,
-                preview_path: None, preview_kind: None, preview_frames: None,
-                preview_fps: None, actions: None,
+                id: 3,
+                name: "G3".into(),
+                collapsed: false,
+                children: vec![],
+                kind: "".into(),
+                shortcut: None,
+                description: None,
+                preview_path: None,
+                preview_kind: None,
+                preview_frames: None,
+                preview_fps: None,
+                actions: None,
             });
             c.next_group_id = 4;
             c
@@ -2698,7 +3522,10 @@ mod phase_b_tests {
             // Add a second preset so we can assert it is NOT rewritten/touched.
             c.presets.push(json!({ "id": 5, "meta": { "name": "P5", "description": "keep", "previewPath": "" },
                 "actions": { "skinIni": [], "fileCopies": [], "fileDeletes": [], "fileTints": [], "fileLayers": [] } }));
-            c.root_children.push(ChildRef { kind: "preset".into(), id: 5 });
+            c.root_children.push(ChildRef {
+                kind: "preset".into(),
+                id: 5,
+            });
             c.next_preset_id = 6;
             c
         });
@@ -2746,11 +3573,22 @@ mod phase_b_tests {
     #[test]
     fn set_group_preview_direct() {
         let sp = seeded(baseline());
-        set_group_preview(&sp, 2, Some("b.png"), Some("seq"), Some(vec!["b1.png".into(), "b2.png".into()]), Some(30)).unwrap();
+        set_group_preview(
+            &sp,
+            2,
+            Some("b.png"),
+            Some("seq"),
+            Some(vec!["b1.png".into(), "b2.png".into()]),
+            Some(30),
+        )
+        .unwrap();
         let g = &load_config(&sp).groups[0];
         assert_eq!(g.preview_path.as_deref(), Some("b.png"));
         assert_eq!(g.preview_kind.as_deref(), Some("seq"));
-        assert_eq!(g.preview_frames.as_deref(), Some(&["b1.png".to_string(), "b2.png".to_string()][..]));
+        assert_eq!(
+            g.preview_frames.as_deref(),
+            Some(&["b1.png".to_string(), "b2.png".to_string()][..])
+        );
         assert_eq!(g.preview_fps, Some(30));
         // Clear preview.
         set_group_preview(&sp, 2, None, None, None, None).unwrap();
@@ -2786,17 +3624,28 @@ mod phase_b_tests {
         let sp = seeded({
             let mut c = baseline();
             c.groups.push(Group {
-                id: 3, name: "G3".into(), collapsed: false, children: vec![],
-                kind: "".into(), shortcut: None, description: None,
-                preview_path: None, preview_kind: None, preview_frames: None,
-                preview_fps: None, actions: None,
+                id: 3,
+                name: "G3".into(),
+                collapsed: false,
+                children: vec![],
+                kind: "".into(),
+                shortcut: None,
+                description: None,
+                preview_path: None,
+                preview_kind: None,
+                preview_frames: None,
+                preview_fps: None,
+                actions: None,
             });
             c.next_group_id = 4;
             c
         });
         set_group_shortcuts_batch(&sp, &[2, 3], "Alt+1").unwrap();
         let cfg = load_config(&sp);
-        assert!(cfg.groups.iter().all(|g| g.shortcut.as_deref() == Some("Alt+1")));
+        assert!(cfg
+            .groups
+            .iter()
+            .all(|g| g.shortcut.as_deref() == Some("Alt+1")));
         // Clear.
         set_group_shortcuts_batch(&sp, &[2, 3], "").unwrap();
         assert!(load_config(&sp).groups.iter().all(|g| g.shortcut.is_none()));
@@ -2810,25 +3659,52 @@ mod phase_b_tests {
         // (matching delete_preset/remove_group). Without compaction, group 3's
         // old id would leave a gap and next_group_id would be stale.
         let sp = seeded(Config {
-            next_preset_id: 12, next_group_id: 4,
-            root_children: vec![ChildRef { kind: "group".into(), id: 2 }],
+            next_preset_id: 12,
+            next_group_id: 4,
+            root_children: vec![ChildRef {
+                kind: "group".into(),
+                id: 2,
+            }],
             groups: vec![
                 Group {
-                    id: 2, name: "outer".into(), collapsed: false,
+                    id: 2,
+                    name: "outer".into(),
+                    collapsed: false,
                     children: vec![
-                        ChildRef { kind: "preset".into(), id: 10 },
-                        ChildRef { kind: "group".into(), id: 3 },
+                        ChildRef {
+                            kind: "preset".into(),
+                            id: 10,
+                        },
+                        ChildRef {
+                            kind: "group".into(),
+                            id: 3,
+                        },
                     ],
-                    kind: "".into(), shortcut: None, description: None,
-                    preview_path: None, preview_kind: None, preview_frames: None,
-                    preview_fps: None, actions: None,
+                    kind: "".into(),
+                    shortcut: None,
+                    description: None,
+                    preview_path: None,
+                    preview_kind: None,
+                    preview_frames: None,
+                    preview_fps: None,
+                    actions: None,
                 },
                 Group {
-                    id: 3, name: "inner".into(), collapsed: false,
-                    children: vec![ChildRef { kind: "preset".into(), id: 11 }],
-                    kind: "".into(), shortcut: None, description: None,
-                    preview_path: None, preview_kind: None, preview_frames: None,
-                    preview_fps: None, actions: None,
+                    id: 3,
+                    name: "inner".into(),
+                    collapsed: false,
+                    children: vec![ChildRef {
+                        kind: "preset".into(),
+                        id: 11,
+                    }],
+                    kind: "".into(),
+                    shortcut: None,
+                    description: None,
+                    preview_path: None,
+                    preview_kind: None,
+                    preview_frames: None,
+                    preview_fps: None,
+                    actions: None,
                 },
             ],
             presets: vec![
@@ -2838,7 +3714,10 @@ mod phase_b_tests {
             table_expanded_children: json!({}),
             table_row_selection: json!({}),
             table_activations: json!({}),
-            accent_hue: None, custom_text1: None, custom_text2: None, skin_link: None,
+            accent_hue: None,
+            custom_text1: None,
+            custom_text2: None,
+            skin_link: None,
         });
         flatten_group_subgroups(&sp, 2).unwrap();
         let cfg = load_config(&sp);
@@ -2851,7 +3730,11 @@ mod phase_b_tests {
         assert_eq!(g.id, 1, "group id compacted to 1");
         assert_eq!(cfg.next_group_id, 2);
         assert_eq!(cfg.next_preset_id, 3);
-        assert!(cfg.presets.iter().enumerate().all(|(i, p)| p["id"] == (i + 1) as i64));
+        assert!(cfg
+            .presets
+            .iter()
+            .enumerate()
+            .all(|(i, p)| p["id"] == (i + 1) as i64));
     }
 }
 
@@ -2881,24 +3764,54 @@ mod color_vars_tests {
     fn upsert_list_delete_round_trip() {
         let (_dir, sp) = fresh_skin();
         let sp: &str = sp.as_str();
-        let id = upsert_color_var(sp, &ColorVar {
-            id: 0, kind: "rgb".into(), name: "red".into(), value: "255,0,0".into(),
-            mode: None, hue_shift: None, sat_shift: None, light_shift: None,
-        }).unwrap();
+        let id = upsert_color_var(
+            sp,
+            &ColorVar {
+                id: 0,
+                kind: "rgb".into(),
+                name: "red".into(),
+                value: "255,0,0".into(),
+                mode: None,
+                hue_shift: None,
+                sat_shift: None,
+                light_shift: None,
+            },
+        )
+        .unwrap();
         assert!(id > 0);
         // Update via upsert on same (kind,name) — no new row.
-        upsert_color_var(sp, &ColorVar {
-            id: 0, kind: "rgb".into(), name: "red".into(), value: "250,0,0".into(),
-            mode: None, hue_shift: None, sat_shift: None, light_shift: None,
-        }).unwrap();
+        upsert_color_var(
+            sp,
+            &ColorVar {
+                id: 0,
+                kind: "rgb".into(),
+                name: "red".into(),
+                value: "250,0,0".into(),
+                mode: None,
+                hue_shift: None,
+                sat_shift: None,
+                light_shift: None,
+            },
+        )
+        .unwrap();
         let vars = list_color_vars(sp).unwrap();
         assert_eq!(vars.len(), 1, "upsert updated, not inserted");
         assert_eq!(vars[0].value, "250,0,0");
         // A different kind with the same name is a SEPARATE variable.
-        upsert_color_var(sp, &ColorVar {
-            id: 0, kind: "tint".into(), name: "red".into(), value: "255,0,0,255".into(),
-            mode: Some("multiply".into()), hue_shift: None, sat_shift: None, light_shift: None,
-        }).unwrap();
+        upsert_color_var(
+            sp,
+            &ColorVar {
+                id: 0,
+                kind: "tint".into(),
+                name: "red".into(),
+                value: "255,0,0,255".into(),
+                mode: Some("multiply".into()),
+                hue_shift: None,
+                sat_shift: None,
+                light_shift: None,
+            },
+        )
+        .unwrap();
         assert_eq!(list_color_vars(sp).unwrap().len(), 2);
         delete_color_var(sp, id).unwrap();
         assert_eq!(list_color_vars(sp).unwrap().len(), 1);
@@ -2908,10 +3821,20 @@ mod color_vars_tests {
     fn rename_rewrites_preset_and_group_refs() {
         let (_dir, sp) = fresh_skin();
         let sp: &str = sp.as_str();
-        upsert_color_var(sp, &ColorVar {
-            id: 0, kind: "rgb".into(), name: "old".into(), value: "1,2,3".into(),
-            mode: None, hue_shift: None, sat_shift: None, light_shift: None,
-        }).unwrap();
+        upsert_color_var(
+            sp,
+            &ColorVar {
+                id: 0,
+                kind: "rgb".into(),
+                name: "old".into(),
+                value: "1,2,3".into(),
+                mode: None,
+                hue_shift: None,
+                sat_shift: None,
+                light_shift: None,
+            },
+        )
+        .unwrap();
         // Seed a preset blob referencing var:rgb:old in skinIni + a tint ref,
         // and a group actions blob referencing it.
         let preset = json!({
@@ -2935,11 +3858,28 @@ mod color_vars_tests {
 
         rename_color_var(sp, "rgb", "old", "new").unwrap();
         let p = load_preset(sp, 1).unwrap();
-        assert_eq!(p["actions"]["skinIni"][0]["value"], "var:rgb:new", "preset ini ref rewritten");
-        assert_eq!(p["actions"]["fileLayers"][0]["layers"][0]["color"], "var:rgb:new", "preset layer ref rewritten");
-        assert_eq!(p["actions"]["fileTints"][0]["color"], "var:tint:other", "other-kind ref untouched");
-        let g2 = load_config(sp).groups.into_iter().find(|g| g.id == 5).unwrap();
-        assert_eq!(g2.actions.unwrap()["skinIni"][0]["value"], "var:rgb:new", "group ref rewritten");
+        assert_eq!(
+            p["actions"]["skinIni"][0]["value"], "var:rgb:new",
+            "preset ini ref rewritten"
+        );
+        assert_eq!(
+            p["actions"]["fileLayers"][0]["layers"][0]["color"], "var:rgb:new",
+            "preset layer ref rewritten"
+        );
+        assert_eq!(
+            p["actions"]["fileTints"][0]["color"], "var:tint:other",
+            "other-kind ref untouched"
+        );
+        let g2 = load_config(sp)
+            .groups
+            .into_iter()
+            .find(|g| g.id == 5)
+            .unwrap();
+        assert_eq!(
+            g2.actions.unwrap()["skinIni"][0]["value"],
+            "var:rgb:new",
+            "group ref rewritten"
+        );
     }
 
     #[test]
@@ -2947,10 +3887,20 @@ mod color_vars_tests {
         let (_dir, sp) = fresh_skin();
         let sp: &str = sp.as_str();
         for name in &["a", "b"] {
-            upsert_color_var(sp, &ColorVar {
-                id: 0, kind: "rgb".into(), name: (*name).into(), value: "1,1,1".into(),
-                mode: None, hue_shift: None, sat_shift: None, light_shift: None,
-            }).unwrap();
+            upsert_color_var(
+                sp,
+                &ColorVar {
+                    id: 0,
+                    kind: "rgb".into(),
+                    name: (*name).into(),
+                    value: "1,1,1".into(),
+                    mode: None,
+                    hue_shift: None,
+                    sat_shift: None,
+                    light_shift: None,
+                },
+            )
+            .unwrap();
         }
         // Rename a→b collides with existing b.
         assert!(rename_color_var(sp, "rgb", "a", "b").is_err());

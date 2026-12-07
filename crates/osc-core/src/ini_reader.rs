@@ -25,7 +25,10 @@ pub fn parse_ini(content: &str) -> Vec<Section> {
         // section header [Name]
         if line.starts_with('[') && line.ends_with(']') {
             let name = line[1..line.len() - 1].trim().to_string();
-            result.push(Section { section: name, keys: IndexMap::new() });
+            result.push(Section {
+                section: name,
+                keys: IndexMap::new(),
+            });
             current = Some(result.len() - 1);
             continue;
         }
@@ -75,7 +78,9 @@ pub fn serialize_ini(sections: &[Section]) -> String {
         lines.push(String::new());
     }
     let mut joined = lines.join("\n");
-    joined = joined.trim_end_matches(|c: char| c.is_whitespace()).to_string();
+    joined = joined
+        .trim_end_matches(|c: char| c.is_whitespace())
+        .to_string();
     joined.push('\n');
     joined
 }
@@ -129,7 +134,11 @@ pub struct IniEdit {
 pub fn merge_ini_edits(sections: &mut Vec<Section>, edits: &[IniEdit]) {
     for edit in edits {
         let target_key = if edit.section == "Mania" {
-            let mk = edit.mania_keys.as_ref().map(|v| v.to_string()).unwrap_or_else(|| "?".to_string());
+            let mk = edit
+                .mania_keys
+                .as_ref()
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "?".to_string());
             format!("Mania◆Keys:{}", mk)
         } else {
             edit.section.clone()
@@ -147,7 +156,10 @@ pub fn merge_ini_edits(sections: &mut Vec<Section>, edits: &[IniEdit]) {
                         keys.insert("Keys".to_string(), mk.to_string());
                     }
                 }
-                sections.push(Section { section: edit.section.clone(), keys });
+                sections.push(Section {
+                    section: edit.section.clone(),
+                    keys,
+                });
                 sections.len() - 1
             }
         };
@@ -155,7 +167,9 @@ pub fn merge_ini_edits(sections: &mut Vec<Section>, edits: &[IniEdit]) {
         if edit.delete {
             sections[idx].keys.shift_remove(&edit.key);
         } else {
-            sections[idx].keys.insert(edit.key.clone(), edit.value.clone());
+            sections[idx]
+                .keys
+                .insert(edit.key.clone(), edit.value.clone());
         }
     }
 }

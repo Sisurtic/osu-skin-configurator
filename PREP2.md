@@ -159,3 +159,67 @@ error: could not compile `xattr` (lib) due to 1 previous error
 3. **预览图显示**：先静态图（GPUI img 元素按路径加载，天然绕开 A3 的 base64 问题），再按审计 B4-3 路线做动图帧解码（序列帧轮播先行，APNG/WebP 单文件随后）。
 4. **补齐使用模式边角**：折叠状态回写、确认对话框（含警告明细）、语言切换入口、路径设置对话框、每皮肤主题色。
 5. **编辑模式**：按审计路线 ini → file-copy → layer → tint → preset（拖拽与激活绑定 UI 最后）。
+
+---
+
+## 布局修复（第 1 轮）
+
+真机首跑反馈：界面布局全乱。本轮目标经用户追加要求改为**按原 Tauri 版使用模式的布局规格复刻**（不再是自由发挥的树列表）。规格来源（只读）：原仓库 `src/renderer/css/variables.css`、`css/layout.css`、`css/components.css`、`index.html`、`js/components/preset-selector.js`、`js/components/skin-list.js`。
+
+### 关键核对结论（与任务预设不同的一点）
+
+原版使用模式右侧**不是卡片网格**。`preset-selector.js` 的 render 结构是：选择器头部（标题+提示 / 皮肤元信息卡）+ 列表区，列表是「分组标题行 + 预设行」的分区结构：普通分组递归渲染（`renderGroupTree`），预设行（`renderPresetRow`）由**单选圆点（radio）+ 名字 + 快捷键徽章**构成，点击在组内单选并由工具栏的「应用」按钮统一应用；表格组是另一套「标签 + 选项片」渲染（`renderTableGroup`）。本轮按此同构复刻普通分组路径；表格组与 hover 预览浮层列入无法等价项。
+
+### 原版布局规格表（数值出自上述 CSS，代码逐项对齐）
+
+| 元素 | 原版数值 | 出处 | GPUI 实现 |
+|---|---|---|---|
+| 全局工具栏 | 高 48px，bg-secondary，底部 1px border，padding 0 16px，gap 12px | layout.css `.toolbar` / variables `--toolbar-height` | 顶栏 `h(48)`、`px_4`、`gap_3`，flex_none |
+| 工具栏路径文本 | 12px，text-muted，max-width 400px，省略截断，左侧 1px 分隔线（margin-left 8 / padding-left 10） | layout.css `.toolbar__path` | `max_w(400)` + truncate + `border_l_1` |
+| 应用按钮 | `.btn--secondary .btn--sm`：bg-tertiary、1px border、text-primary、padding 4px 10px、12px、圆角 4px；禁用 opacity 0.4 且 pointer-events:none；带 ▶ 图标 | index.html `#btn-apply-preset` / components.css | 同数值 div 按钮；禁用时 `opacity(0.4)` 且不挂 on_click |
+| 侧栏 | 宽 280px（min 200），bg-secondary，右 1px border | variables `--sidebar-width` / layout.css `.sidebar` | `w(280)`、`flex_none`、bg-secondary |
+| 侧栏小节标题 | padding 10px 14px，11px，600，大写，字距 0.5px，text-muted | layout.css `.sidebar__header` | 同数值；大写在渲染时对文案做 uppercase |
+| 皮肤行 | padding 8px 10px，gap 10px；名字 13px 600、单行省略；选中 bg = accent-bg 且文字 accent 色；hover bg-hover | components.css `.skin-item` | 行高 34px（= 8+18+8），名字 truncate |
+| 皮肤计数徽章 | 仅 count>0 显示；11px，bg-tertiary，text-muted，padding 1px 7px，圆角 10px（pill），文案 `{count} preset(s)` | components.css `.skin-item__badge` / skin-list.js | 同数值 pill |
+| 选择器容器 | padding 24px 16px | components.css `.preset-selector` | 头部 `pt(24) px_4`，列表 `pb(24)` |
+| 选择器头部 | h3 16px（文案 `selector.heading` = “Presets”）+ 提示 12px text-muted；与内容间距 16px | preset-selector.js render / `.preset-selector__header` | 同数值两行文本块 |
+| 列表区 | flex-1 独占滚动，padding 8px 12px 8px 0 | `.preset-selector__list` | 滚动元素 flex_1/min_h_0，内层 `pt(8) pl_4 pr(28)`（多出的右边距给滚动条让位，见无法等价项） |
+| 分组块 | margin-bottom 4px | `.preset-group` | 分组行 `mt(4)`（首行除外）+ 列表 gap 2px 近似行间距 |
+| 分组标题行 | padding 8px 8px 6px，gap 8px；caret 图标；标签 10px/500/text-muted/字距 0.5px；计数 `[n]` 12px text-muted；底部 2px 主色渐变下划线（色相随深度 +25°），折叠时不画下划线 | `.preset-group__header` / `__label` / `__count` / `__header-underline` | 行高 28px + 2px 实色 accent 条（色相 = 140 + depth*25） |
+| 分组子容器 | padding-top 4px；背景逐层压暗：黑 veil (depth+1)*17%，层层叠加 | `.preset-group__children` | 扁平行为每行算等效实色 `depth_shade(depth)`：L = 10% * Π(1-(d+1)*17%) |
+| 预设行 | padding 6px 8px，margin 1px 0，gap 8px，圆角 4px；hover bg-hover；选中（editing）bg accent-bg | `.preset-group__item` | 行高 28px，左右以 margin 模拟（ml = 缩进、mr 2），圆角 4px |
+| 单选圆点 | 16×16，圆，2px border；选中 border+bg 均为 accent，带辉光 | `.preset-radio` | 同数值（辉光未做，见无法等价项） |
+| 预设名 | 12px，flex-1，单行省略 | `.preset-group__name` | `flex_1 min_w_0 truncate`，12px |
+| 快捷键徽章 | 10px，色相 +20° 的 shortcut 色，bg 同色 15%，1px 边框同色 45%，padding 1px 6px，圆角 4px | `.preset-group__shortcut` | 同数值（分组与预设行都支持，数据来自 Row.shortcut，本轮新增字段） |
+| 居中卡片（空状态） | max-width 520，bg-secondary，1px border，圆角 12，padding 32；标题 16px，描述 13px text-secondary；外层 padding 40 居中 | layout.css `.card` / `.centered-view` | 同数值（卡片顶部 48px 图标未做，见无法等价项） |
+| 颜色变量 | text 91/69/44（灰阶明度）；bg 10 / secondary 240-5-15 / tertiary 240-8-20 / hover 240-6-22；accent hsl(140,60%,65%)，accent-bg 同色 10%；border 240-4-24；danger 0-80-65；success 120-80-65 | variables.css | main.rs 内 `hsl()/hsla()` 调色板函数逐项对齐，**不再使用 gpui-component 主题色画主体**（主题仅剩字体与 Button 基础设施） |
+| 圆角 | radius 8 / sm 4 / lg 12 | variables.css | 按钮与行 4，卡片 12 |
+
+### 截图 4 个问题的根因与修法
+
+1. **顶栏重叠 / 幽灵「应用」**：根因有二——(a) 第二阶段把工具栏放在右侧列内、且分组行自带「应用」按钮，与原版入口位置不符，首个分组行被滚动区上沿裁掉一半时它的按钮就成了浮在内容区的重影；(b) 行高被内容撑大后滚动几何错位（见问题 2 的机制）。修法：按原版改为全局工具栏（48px、flex_none、不参与滚动）独占顶部，应用按钮只在此一处；右侧列改为「选择器头部（flex_none）+ 列表（flex_1/min_h_0 独占滚动）」；分组行不再画应用按钮（`apply_group` 保留待表格组里程碑，已标 dead_code 并注释）。
+2. **皮肤列表行高不一、折行挤压、计数贴边**：根因是名字容器只有 `overflow_hidden`、没有 nowrap——文本折成多行后，`items_center` 的 flex 子项按内容定高，超出行高（30px）的文字直接画到相邻行上；计数是无固定宽的普通文本，被长名字挤压。修法：按原版规格，名字 `flex_1 + min_w_0 + truncate()`（gpui Styled 的 truncate = overflow hidden + whitespace nowrap + text ellipsis，与 CSS 的 text-overflow 三件套等价，FlyingPan 列表行同款用法），行固定 34px + `flex_none + overflow_hidden`；计数改原版 pill 徽章（固定内边距、nowrap、仅 count>0 显示）。
+3. **预设树行距/缩进乱、文字被裁、摘要贴边**：原版根本没有「动作摘要」列——那是第二阶段自创的，摘要文本无 nowrap 在 30px 行内折行外溢是裁切主因。修法：删摘要列，回到原版三元素行（radio + 名字 + 快捷键徽章）；缩进改为每级 24px 的左 margin（原版靠 children 容器嵌套 + 行 padding 8px，本扁平实现以 ml 等效）；行高统一 28px（原版 6+16+6）+ flex_none + overflow_hidden，分组标题行按规格表复刻（10px 标签、[n] 计数、2px 下划线、逐层压暗背景）。
+4. **选中态**：保留整行高亮的做法，但按原版对齐具体样式——皮肤行选中 = accent-bg + accent 文字；预设行选中 = accent-bg + radio 实心 accent。所有行高固定且高亮只改背景/边框色，不改尺寸，无布局跳动。
+
+### 无法等价项（与最接近做法）
+
+| 项 | 差异 | 本轮做法 |
+|---|---|---|
+| CSS grid | 原版编辑器大量用 grid；使用模式主体是 flex，无 grid 依赖 | 无影响，不涉及 |
+| 分组下划线渐变 | CSS linear-gradient（accent → accent 深色） | GPUI 背景渐变 API 未在 FlyingPan 代码中验证过，用同色相实色 2px 条，色相随深度 +25° 与原版一致 |
+| 逐层压暗 | CSS color-mix 黑 veil 叠加（半透明合成） | 扁平行列无法嵌套容器，改为逐行算等效实色（公式见规格表），视觉等价 |
+| hover 预览浮层 + 预览面板 | 原版右侧有可拖拽分隔的预览区，hover 预设显示预览图 | 本期不做（与第二阶段范围一致）；列表因此占满原版 body 宽度，与原版「无预览时」的布局一致 |
+| 表格组渲染 | 原版是「行标签（60px）+ 选项片换行排布」的表格形态 | 本轮按普通分组渲染（标题+子行）；选项片形态列为下一里程碑，需先移植行激活算法 |
+| 选择语义 | 原版点击 = 组内单选（radio），多组各保留一个 active | 本轮保留第二阶段的多选切换语义（点选可叠加/取消），仅视觉复刻 radio；语义对齐需与行激活一起做，列入下一里程碑 |
+| 滚动条 | 原版隐藏滚动条（scrollbar-width:none） | gpui-component 滚动条始终可见；列表右边距加大到 28px 避免压字 |
+| 图标 | 原版 SVG sprite（文件夹、caret、play 等） | caret/play 用文本字形（▾/▸/▶）；文件夹图标与卡片 48px 图标未做（需 SVG 资源管线） |
+| radio 辉光 | CSS box-shadow 辉光 | 未做（GPUI 阴影与 CSS 语义不同，收益低） |
+| 状态反馈 | 原版 toast 浮层 | 以工具栏内状态文本近似（成功绿 / 失败红 / 右对齐截断） |
+| 皮肤元信息卡 | 头部右侧两行自定义文本 + 链接竖条 | 未做（第二阶段已列未做项，数据在 skinMeta，本轮不扩范围） |
+
+### 验证
+
+- `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc`（假 MSVC 垫片，方法同 §4，另需把垫片目录加入 PATH 并设 `AR_x86_64_pc_windows_msvc` 指到垫片 lib.exe）：**零错误、零警告**（一度出现的 Row 未读字段警告已通过给 `has_actions` / `ini_count` / `file_count` 加 `#[allow(dead_code)]` 并注明用途清除——这三个字段是为应用对话框与表格组里程碑保留的行模型数据，原版行上本就不显示）。
+- 功能行为未动：皮肤列表、预选、重扫、分组折叠、预设多选、三条应用路径的调用代码（apply_selected / apply_group / summarise）与 i18n 反馈均保持，仅 UI 入口位置按原版调整（应用统一到工具栏；分组应用按钮移除，函数保留）。
+- 未做链接与真机运行验证：仍需用户在 Windows 上跑 Run-GPUI.bat 验收本轮布局。

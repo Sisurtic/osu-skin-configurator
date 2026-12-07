@@ -47,14 +47,22 @@ pub(crate) fn locale_tags() -> &'static [&'static str] {
     static TAGS: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
     TAGS.get_or_init(|| {
         Box::leak(
-            registry().iter().map(|e| e.tag.as_str()).collect::<Vec<_>>().into_boxed_slice(),
+            registry()
+                .iter()
+                .map(|e| e.tag.as_str())
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
         )
     })
 }
 
 /// The registry's fallback tag (exactly one entry is marked fallback).
 pub(crate) fn locale_fallback() -> &'static str {
-    registry().iter().find(|e| e.fallback).map(|e| e.tag.as_str()).unwrap_or("zh-CN")
+    registry()
+        .iter()
+        .find(|e| e.fallback)
+        .map(|e| e.tag.as_str())
+        .unwrap_or("zh-CN")
 }
 
 static ACTIVE: Mutex<Option<&'static str>> = Mutex::new(None);
@@ -78,7 +86,11 @@ pub fn set_locale(tag: &str) {
 }
 
 pub fn current() -> &'static str {
-    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap_or(&locale_fallback())
+    *ACTIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .unwrap_or(&locale_fallback())
 }
 
 // OS-language → tag, data-driven from the registry entries (mirrors the
@@ -140,32 +152,172 @@ fn lookup(locale: &str, key: &str) -> Option<&'static str> {
     }
     match key {
         // ── errors (lib.rs) ──
-        "err.osu_path_unset" => row!("osu! path not set", "osu! パスが未設定です", "osu! 경로가 설정되지 않음", "Путь osu! не задан", "未設定 osu! 路徑", "未设置 osu! 路径"),
-        "err.shortcut_taken" => row!("Shortcut is taken or invalid", "ショートカットが使用中または無効です", "단축키가 사용 중이거나 잘못되었습니다", "Горячая клавиша занята или недействительна", "快捷鍵已被佔用或無效", "快捷键已被占用或无效"),
+        "err.osu_path_unset" => row!(
+            "osu! path not set",
+            "osu! パスが未設定です",
+            "osu! 경로가 설정되지 않음",
+            "Путь osu! не задан",
+            "未設定 osu! 路徑",
+            "未设置 osu! 路径"
+        ),
+        "err.shortcut_taken" => row!(
+            "Shortcut is taken or invalid",
+            "ショートカットが使用中または無効です",
+            "단축키가 사용 중이거나 잘못되었습니다",
+            "Горячая клавиша занята или недействительна",
+            "快捷鍵已被佔用或無效",
+            "快捷键已被占用或无效"
+        ),
 
         // ── errors (preset_manager.rs / preset_applier.rs) ──
-        "err.preset_not_found" => row!("Preset not found: {id}", "プリセットが見つかりません: {id}", "프리셋을 찾을 수 없습니다: {id}", "Пресет не найден: {id}", "預設不存在: {id}", "预设不存在: {id}"),
-        "err.group_not_found" => row!("Group not found: {id}", "グループが見つかりません: {id}", "그룹을 찾을 수 없습니다: {id}", "Группа не найдена: {id}", "分組不存在: {id}", "分组不存在: {id}"),
-        "err.target_group_not_found" => row!("Target group not found: {id}", "目標グループが見つかりません: {id}", "대상 그룹을 찾을 수 없습니다: {id}", "Целевая группа не найдена: {id}", "目標分組不存在: {id}", "目标分组不存在: {id}"),
-        "err.preset_at_root" => row!("A preset cannot be placed at the root level", "プリセットをルート階層に配置できません", "프리셋은 루트 레벨에 배치할 수 없습니다", "Пресет нельзя поместить на корневой уровень", "預設不能放置在根層級", "预设不能放置在根层级"),
-        "err.group_not_empty" => row!("Group is not empty; cannot delete", "グループが空ではないため削除できません", "그룹이 비어있지 않아 삭제할 수 없습니다", "Группа не пуста; удаление невозможно", "分組非空，無法刪除", "分组非空，无法删除"),
-        "err.group_move_into_self" => row!("A group cannot be moved into itself", "グループを自身の中に移動できません", "그룹을 자기 자신 안으로 이동할 수 없습니다", "Группу нельзя переместить в саму себя", "不能將分組移動到自身內部", "不能将分组移动到自身内部"),
-        "err.group_move_into_child" => row!("A group cannot be moved into its own child group", "グループを自身の子グループ内に移動できません", "그룹을 자기 자식 그룹 안으로 이동할 수 없습니다", "Группу нельзя переместить в её дочернюю группу", "不能將分組移動到其子分組內部", "不能将分组移动到其子分组内部"),
+        "err.preset_not_found" => row!(
+            "Preset not found: {id}",
+            "プリセットが見つかりません: {id}",
+            "프리셋을 찾을 수 없습니다: {id}",
+            "Пресет не найден: {id}",
+            "預設不存在: {id}",
+            "预设不存在: {id}"
+        ),
+        "err.group_not_found" => row!(
+            "Group not found: {id}",
+            "グループが見つかりません: {id}",
+            "그룹을 찾을 수 없습니다: {id}",
+            "Группа не найдена: {id}",
+            "分組不存在: {id}",
+            "分组不存在: {id}"
+        ),
+        "err.target_group_not_found" => row!(
+            "Target group not found: {id}",
+            "目標グループが見つかりません: {id}",
+            "대상 그룹을 찾을 수 없습니다: {id}",
+            "Целевая группа не найдена: {id}",
+            "目標分組不存在: {id}",
+            "目标分组不存在: {id}"
+        ),
+        "err.preset_at_root" => row!(
+            "A preset cannot be placed at the root level",
+            "プリセットをルート階層に配置できません",
+            "프리셋은 루트 레벨에 배치할 수 없습니다",
+            "Пресет нельзя поместить на корневой уровень",
+            "預設不能放置在根層級",
+            "预设不能放置在根层级"
+        ),
+        "err.group_not_empty" => row!(
+            "Group is not empty; cannot delete",
+            "グループが空ではないため削除できません",
+            "그룹이 비어있지 않아 삭제할 수 없습니다",
+            "Группа не пуста; удаление невозможно",
+            "分組非空，無法刪除",
+            "分组非空，无法删除"
+        ),
+        "err.group_move_into_self" => row!(
+            "A group cannot be moved into itself",
+            "グループを自身の中に移動できません",
+            "그룹을 자기 자신 안으로 이동할 수 없습니다",
+            "Группу нельзя переместить в саму себя",
+            "不能將分組移動到自身內部",
+            "不能将分组移动到自身内部"
+        ),
+        "err.group_move_into_child" => row!(
+            "A group cannot be moved into its own child group",
+            "グループを自身の子グループ内に移動できません",
+            "그룹을 자기 자식 그룹 안으로 이동할 수 없습니다",
+            "Группу нельзя переместить в её дочернюю группу",
+            "不能將分組移動到其子分組內部",
+            "不能将分组移动到其子分组内部"
+        ),
 
         // ── fallback names / defaults ──
-        "preset.fallback_name" => row!("Preset {id}", "プリセット {id}", "프리셋 {id}", "Пресет {id}", "預設 {id}", "预设 {id}"),
-        "group.default_empty_name" => row!("New group", "新しいグループ", "새 그룹", "Новая группа", "新分組", "新分组"),
-        "group.unnamed" => row!("Unnamed", "無題", "이름 없음", "Без названия", "未命名", "未命名"),
+        "preset.fallback_name" => row!(
+            "Preset {id}",
+            "プリセット {id}",
+            "프리셋 {id}",
+            "Пресет {id}",
+            "預設 {id}",
+            "预设 {id}"
+        ),
+        "group.default_empty_name" => row!(
+            "New group",
+            "新しいグループ",
+            "새 그룹",
+            "Новая группа",
+            "新分組",
+            "新分组"
+        ),
+        "group.unnamed" => row!(
+            "Unnamed",
+            "無題",
+            "이름 없음",
+            "Без названия",
+            "未命名",
+            "未命名"
+        ),
 
         // ── apply warnings (preset_applier.rs) ──
-        "warn.copy_invalid_path" => row!("Skipped \"{name}\": invalid target path", "スキップ \"{name}\": 無効なターゲットパス", "건너뜀 \"{name}\": 잘못된 대상 경로", "Пропущено \"{name}\": недействительный путь", "跳過 \"{name}\": 目標路徑無效", "跳过 \"{name}\": 目标路径无效"),
-        "warn.copy_outside_skin" => row!("Skipped \"{name}\": target path is outside the skin folder", "スキップ \"{name}\": ターゲットパスがスキンフォルダ外です", "건너뜀 \"{name}\": 대상 경로가 스킨 폴더 밖입니다", "Пропущено \"{name}\": путь вне папки скина", "跳過 \"{name}\": 目標路徑超出皮膚目錄", "跳过 \"{name}\": 目标路径超出皮肤目录"),
-        "warn.copy_source_missing" => row!("Skipped \"{name}\": source file does not exist", "スキップ \"{name}\": ソースファイルが存在しません", "건너뜀 \"{name}\": 원본 파일이 없습니다", "Пропущено \"{name}\": исходный файл не существует", "跳過 \"{name}\": 來源檔案不存在", "跳过 \"{name}\": 源文件不存在"),
-        "warn.del_invalid_path" => row!("Skipped delete \"{path}\": invalid path", "削除をスキップ \"{path}\": 無効なパス", "삭제 건너뜀 \"{path}\": 잘못된 경로", "Удаление пропущено \"{path}\": недействительный путь", "跳過刪除 \"{path}\": 路徑無效", "跳过删除 \"{path}\": 路径无效"),
-        "warn.del_outside_skin" => row!("Skipped delete \"{path}\": path is outside the skin folder", "削除をスキップ \"{path}\": パスがスキンフォルダ外です", "삭제 건너뜀 \"{path}\": 경로가 스킨 폴더 밖입니다", "Удаление пропущено \"{path}\": путь вне папки скина", "跳過刪除 \"{path}\": 路徑超出皮膚目錄", "跳过删除 \"{path}\": 路径超出皮肤目录"),
-        "warn.del_missing" => row!("Skipped delete \"{path}\": file does not exist", "削除をスキップ \"{path}\": ファイルが存在しません", "삭제 건너뜀 \"{path}\": 파일이 없습니다", "Удаление пропущено \"{path}\": файл не существует", "跳過刪除 \"{path}\": 檔案不存在", "跳过删除 \"{path}\": 文件不存在"),
-        "warn.tint_failed" => row!("Skipped tint \"{name}\": {msg}", "色替えをスキップ \"{name}\": {msg}", "색조 건너뜀 \"{name}\": {msg}", "Тонировка пропущена \"{name}\": {msg}", "跳過調色 \"{name}\": {msg}", "跳过调色 \"{name}\": {msg}"),
-        "warn.var_unresolved" => row!("Skipped \"{ref}\": color variable not found", "スキップ \"{ref}\": カラー変数が見つかりません", "건너뜀 \"{ref}\": 색상 변수를 찾을 수 없습니다", "Пропущено \"{ref}\": цветовая переменная не найдена", "跳過 \"{ref}\": 找不到顏色變數", "跳过 \"{ref}\": 找不到颜色变量"),
+        "warn.copy_invalid_path" => row!(
+            "Skipped \"{name}\": invalid target path",
+            "スキップ \"{name}\": 無効なターゲットパス",
+            "건너뜀 \"{name}\": 잘못된 대상 경로",
+            "Пропущено \"{name}\": недействительный путь",
+            "跳過 \"{name}\": 目標路徑無效",
+            "跳过 \"{name}\": 目标路径无效"
+        ),
+        "warn.copy_outside_skin" => row!(
+            "Skipped \"{name}\": target path is outside the skin folder",
+            "スキップ \"{name}\": ターゲットパスがスキンフォルダ外です",
+            "건너뜀 \"{name}\": 대상 경로가 스킨 폴더 밖입니다",
+            "Пропущено \"{name}\": путь вне папки скина",
+            "跳過 \"{name}\": 目標路徑超出皮膚目錄",
+            "跳过 \"{name}\": 目标路径超出皮肤目录"
+        ),
+        "warn.copy_source_missing" => row!(
+            "Skipped \"{name}\": source file does not exist",
+            "スキップ \"{name}\": ソースファイルが存在しません",
+            "건너뜀 \"{name}\": 원본 파일이 없습니다",
+            "Пропущено \"{name}\": исходный файл не существует",
+            "跳過 \"{name}\": 來源檔案不存在",
+            "跳过 \"{name}\": 源文件不存在"
+        ),
+        "warn.del_invalid_path" => row!(
+            "Skipped delete \"{path}\": invalid path",
+            "削除をスキップ \"{path}\": 無効なパス",
+            "삭제 건너뜀 \"{path}\": 잘못된 경로",
+            "Удаление пропущено \"{path}\": недействительный путь",
+            "跳過刪除 \"{path}\": 路徑無效",
+            "跳过删除 \"{path}\": 路径无效"
+        ),
+        "warn.del_outside_skin" => row!(
+            "Skipped delete \"{path}\": path is outside the skin folder",
+            "削除をスキップ \"{path}\": パスがスキンフォルダ外です",
+            "삭제 건너뜀 \"{path}\": 경로가 스킨 폴더 밖입니다",
+            "Удаление пропущено \"{path}\": путь вне папки скина",
+            "跳過刪除 \"{path}\": 路徑超出皮膚目錄",
+            "跳过删除 \"{path}\": 路径超出皮肤目录"
+        ),
+        "warn.del_missing" => row!(
+            "Skipped delete \"{path}\": file does not exist",
+            "削除をスキップ \"{path}\": ファイルが存在しません",
+            "삭제 건너뜀 \"{path}\": 파일이 없습니다",
+            "Удаление пропущено \"{path}\": файл не существует",
+            "跳過刪除 \"{path}\": 檔案不存在",
+            "跳过删除 \"{path}\": 文件不存在"
+        ),
+        "warn.tint_failed" => row!(
+            "Skipped tint \"{name}\": {msg}",
+            "色替えをスキップ \"{name}\": {msg}",
+            "색조 건너뜀 \"{name}\": {msg}",
+            "Тонировка пропущена \"{name}\": {msg}",
+            "跳過調色 \"{name}\": {msg}",
+            "跳过调色 \"{name}\": {msg}"
+        ),
+        "warn.var_unresolved" => row!(
+            "Skipped \"{ref}\": color variable not found",
+            "スキップ \"{ref}\": カラー変数が見つかりません",
+            "건너뜀 \"{ref}\": 색상 변수를 찾을 수 없습니다",
+            "Пропущено \"{ref}\": цветовая переменная не найдена",
+            "跳過 \"{ref}\": 找不到顏色變數",
+            "跳过 \"{ref}\": 找不到颜色变量"
+        ),
 
         _ => None,
     }
