@@ -1511,7 +1511,21 @@ impl gpui::Render for UseModeView {
                     .rounded(px(4.))
                     .text_size(px(12.))
                     .text_color(text_primary())
-                    .child(Input::new(&self.skin_search).appearance(false)),
+                    // The 12px must also be set on the Input itself:
+                    // gpui-component's Input applies its own
+                    // `input_text_size` (Size::Medium → text_sm =
+                    // 0.875rem = 14px) on its root element, closer to
+                    // the text than this wrapper, so the wrapper's
+                    // 12px alone loses and the field renders at 14px
+                    // (round-8 pixel measurement). A user style on
+                    // the Input refines after the component's own
+                    // size (see gpui-component input.rs: refine_style
+                    // is applied last), so this one wins.
+                    .child(
+                        Input::new(&self.skin_search)
+                            .appearance(false)
+                            .text_size(px(12.)),
+                    ),
             )
             .child(skin_list);
 
