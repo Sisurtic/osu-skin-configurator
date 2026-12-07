@@ -1,0 +1,21 @@
+[package]
+name = "osc-platform"
+version = "1.2.0"
+description = "osu! Skin Configurator platform layer: Win32 foreground detection, .osp file association; hotkey engine and single-instance are interface drafts (not yet implemented)"
+edition = "2021"
+
+[lib]
+name = "osc_platform"
+path = "src/lib.rs"
+
+# Everything in this crate is Windows-only. Dependencies hang off the windows
+# target so the crate still type-checks on other platforms (the Windows code
+# is cfg'd out there). Versions match the Tauri app's src-tauri/Cargo.toml.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+winreg = "0.52"

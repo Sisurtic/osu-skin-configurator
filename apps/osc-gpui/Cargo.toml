@@ -1,0 +1,17 @@
+[package]
+name = "osc-gpui"
+version = "1.2.0"
+description = "osu! Skin Configurator — GPUI shell (milestone 1: use mode only)"
+edition = "2021"
+
+[[bin]]
+name = "osc-gpui"
+path = "src/main.rs"
+
+[dependencies]
+gpui.workspace = true
+gpui-component.workspace = true
+gpui-component-assets.workspace = true
+osc-core = { path = "../../crates/osc-core" }
+osc-platform = { path = "../../crates/osc-platform" }
+serde_json.workspace = true
