@@ -89,7 +89,6 @@ const api = {
   getAppVersion: () => window.tauriAPI.getAppVersion(),
   listLocales: () => window.tauriAPI.listLocales(),
   checkLatestRelease: () => window.tauriAPI.checkLatestRelease(),
-  downloadAndRunLatestRelease: () => window.tauriAPI.downloadAndRunLatestRelease(),
   onOpenOspFile: (callback) => window.tauriAPI.onOpenOspFile(callback),
   onGlobalShortcutApplied: (callback) => window.tauriAPI.onGlobalShortcutApplied(callback),
 };

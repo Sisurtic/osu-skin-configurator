@@ -14,14 +14,10 @@ mod preset_manager;
 mod skin_scanner;
 
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_decorum::WebviewWindowExt; // custom titlebar helpers (hide native decoration, keep native resize frame)
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
-/// Set by `cancel_update_download` to abort the in-flight download stream.
-static DOWNLOAD_CANCEL: AtomicBool = AtomicBool::new(false);
 
 /// Pending .osp skin name from cold-start argv (drained one-shot by
 /// app_get_open_file).
@@ -663,16 +659,9 @@ fn locales_list() -> Value {
 const GH_API_LATEST: &str = "https://api.github.com/repos/Sisurtic/osu-skin-configurator/releases/latest";
 
 #[derive(serde::Deserialize)]
-struct GhAsset {
-    name: String,
-    browser_download_url: String,
-}
-#[derive(serde::Deserialize)]
 struct GhRelease {
     tag_name: String,
     html_url: String,
-    #[serde(default)]
-    assets: Vec<GhAsset>,
 }
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -692,10 +681,7 @@ fn parse_semver(s: &str) -> (u32, u32, u32) {
 fn gh_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("osu-skin-configurator-updater")
-        // Only the CONNECT phase gets a short timeout; the body read must be
-        // allowed to take as long as the download needs (release exe ~5MB over a
-        // slow link can exceed 10s). A whole-request timeout aborts streaming
-        // mid-download → a truncated file + "download read failed".
+        // Only the CONNECT phase gets a short timeout.
         .connect_timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| format!("client build failed: {}", e))
@@ -723,116 +709,6 @@ async fn check_latest_release(app: AppHandle) -> Value {
         release_url: body.html_url,
         is_update,
     }))
-}
-
-/// Download the latest release's exe to a user-chosen path (save dialog).
-/// Does NOT auto-launch — the user replaces the old exe manually.
-#[tauri::command]
-async fn download_and_run_latest_release(app: AppHandle) -> Value {
-    let client = match gh_client() { Ok(c) => c, Err(e) => return wrap_err(&e) };
-
-    let resp = match client.get(GH_API_LATEST).header("Accept", "application/vnd.github+json").send().await {
-        Ok(r) => r,
-        Err(_) => return wrap_err("network error"),
-    };
-    if !resp.status().is_success() {
-        return wrap_err("github request failed");
-    }
-    let release: GhRelease = match resp.json().await {
-        Ok(b) => b,
-        Err(_) => return wrap_err("parse error"),
-    };
-
-    // Prefer a Windows exe asset; fall back to the first asset.
-    let asset = release.assets.iter()
-        .find(|a| {
-            let n = a.name.to_ascii_lowercase();
-            n.ends_with(".exe")
-        })
-        .or_else(|| release.assets.first());
-    let asset = match asset {
-        Some(a) => a,
-        None => return wrap_err("no installer asset found"),
-    };
-
-    // Ask the user where to save via a file dialog.
-    use tauri_plugin_dialog::DialogExt;
-    let dest = match app.dialog().file()
-        .set_file_name(&asset.name)
-        .add_filter("Executable", &["exe"])
-        .blocking_save_file()
-    {
-        Some(p) => match p.as_path() {
-            Some(path) => path.to_path_buf(),
-            None => return wrap_err("invalid path"),
-        },
-        None => return wrap_ok(json!("cancelled")),
-    };
-
-    // Stream the download to disk, emitting progress events so the UI can show
-    // a progress bar. Falls back to a single write if streaming fails.
-    let dl_resp = match client.get(&asset.browser_download_url).send().await {
-        Ok(r) => r,
-        Err(_) => return wrap_err("download failed"),
-    };
-    let total = dl_resp.content_length().unwrap_or(0); // 0 = unknown
-    let mut file = match std::fs::File::create(&dest) {
-        Ok(f) => f,
-        Err(_) => return wrap_err("write failed"),
-    };
-    use std::io::Write;
-    let mut downloaded: u64 = 0;
-    let mut streamed_ok = true;
-    let mut cancelled = false;
-    DOWNLOAD_CANCEL.store(false, Ordering::SeqCst);
-    let mut stream = dl_resp.bytes_stream();
-    use futures_util::StreamExt;
-    while let Some(chunk) = stream.next().await {
-        if DOWNLOAD_CANCEL.load(Ordering::SeqCst) {
-            cancelled = true;
-            break;
-        }
-        match chunk {
-            Ok(bytes) => {
-                if file.write_all(&bytes).is_err() {
-                    streamed_ok = false;
-                    break;
-                }
-                downloaded = downloaded.saturating_add(bytes.len() as u64);
-                let _ = app.emit("update-download-progress", json!({
-                    "downloaded": downloaded,
-                    "total": total,
-                }));
-            }
-            Err(_) => { streamed_ok = false; break; }
-        }
-    }
-    if cancelled {
-        drop(file);
-        let _ = std::fs::remove_file(&dest);   // delete the partial download
-        return wrap_ok(json!("cancelled"));
-    }
-    if streamed_ok {
-        let _ = app.emit("update-download-progress", json!({ "done": true, "downloaded": downloaded, "total": total }));
-        return wrap_ok(json!(dest.to_string_lossy().to_string()));
-    }
-    // Fallback: streaming failed mid-way — re-fetch and write in one shot.
-    drop(file);
-    let content = match client.get(&asset.browser_download_url).send().await {
-        Ok(r) => match r.bytes().await { Ok(b) => b, Err(_) => return wrap_err("download read failed") },
-        Err(_) => return wrap_err("download failed"),
-    };
-    if std::fs::write(&dest, &content).is_err() {
-        return wrap_err("write failed");
-    }
-    wrap_ok(json!(dest.to_string_lossy().to_string()))
-}
-
-/// Cancel an in-flight update download (the stream loop checks DOWNLOAD_CANCEL).
-#[tauri::command]
-fn cancel_update_download() -> Value {
-    DOWNLOAD_CANCEL.store(true, Ordering::SeqCst);
-    wrap_ok(json!(true))
 }
 
 // ── .osp argv parsing ──
@@ -939,7 +815,7 @@ pub fn run() {
             shortcuts_load, shortcuts_save,
             prefs_get_mute_ini_warn, prefs_set_mute_ini_warn, prefs_get_locale, prefs_set_locale, prefs_get_user_colors, prefs_set_user_colors, prefs_get_volume, prefs_set_volume, prefs_get_audio_muted, prefs_set_audio_muted,
             global_shortcuts_bind, global_shortcuts_unbind, global_shortcuts_bind_batch, global_shortcuts_reload, set_edit_mode,
-            app_get_open_file, app_get_version, check_latest_release, download_and_run_latest_release, cancel_update_download, locales_list, set_locale,
+            app_get_open_file, app_get_version, check_latest_release, locales_list, set_locale,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

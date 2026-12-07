@@ -51,6 +51,32 @@ Relative to the v1.1.1 release. Covers all changes since the v1.1.1 version bump
 - **Toolbar path click opens the folder picker directly** (the intermediate "path is set" settings screen was removed).
 - **Edit-mode tab bar: wheel cycles tabs** when hovered, stops at edges.
 
+### Per-skin color variables (new)
+- **Color variables per skin**: define named color variables in a skin and reference them from tint / layer / picker color fields in var mode, instead of repeating raw color values.
+  - Values **persist across variable CRUD**, and editors **follow renames** automatically; deleting or renaming a variable updates its references.
+  - **Reference counts and a reference-details view** show exactly where each variable is used, with **jump navigation** from the details list to the referencing editor row.
+  - Variables are resolved to concrete colors **at apply time**, so a preset keeps working with the skin's current variable values.
+  - Var-mode selection state survives editor re-renders and nested-editor round-trips.
+
+### Interaction sound effects (SFX)
+- **Unified SFX layer** for UI interactions (tab switches, group open/close, selection, collapse, wheel adjustments, tint/layer toggles), preferring the **current skin's own sounds** when available and falling back to bundled files.
+- **Toolbar volume control**: discrete dashed slider, plus mute; volume/mute persist in app prefs. Logo click plays the osu! heartbeat; apply plays success/fail chimes.
+- **Audio source files** get an inline preview (waveform + duration) in the file editor.
+
+### Image formats
+- **JPEG support**: tint and layer apply paths decode `.jpg` sources and export by destination extension (`.jpg` → JPEG, quality 90); layer-editor thumbnails recognise JPG files.
+
+### Selector, preview & shortcuts
+- The **selected preset's preview stays visible after hover ends**.
+- Sequence-frame **FPS dialog is shared** between create and edit flows.
+- **Global hotkeys now also fire when this app itself is focused**, are disabled in edit mode, and foreground detection uses a targeted Win32 process query instead of a full process-table rescan.
+- A **toast on startup** announces a newly found release.
+- Op-table: clicking the only selected row deselects it.
+
+### Storage
+- `config.osp` storage migrated from JSON text to **SQLite** (bundled rusqlite), with ID compaction on save.
+
+
 ## Fixes
 - presetDirty cleared when deleting the edited preset/group.
 - Tab labels shortened (INI/文件/图像).
@@ -77,3 +103,8 @@ Relative to the v1.1.1 release. Covers all changes since the v1.1.1 version bump
 - Removed probe-based column-width pipelines (file-copy/ini) — single table + auto/fixed layout handles it.
 - Sticky thead + drag auto-scroll in OpTable (container-level, 2× fade-height zones).
 - **Operation lists migrated to CSS Grid** (`op-row`/`op-cell`), replacing the old `<table>` layout; toggle + row-highlight styles unified across editors.
+- **Layer right-click tint toggle** no longer fires when the click lands on interactive controls inside the row.
+- **Hue-shift preview base color** moved to the HSL 50%/50% midpoint so saturation/lightness offsets preview accurately.
+- **Tint GL preview blur** fixed (double half-texel offset removed).
+- **Preview preload IPC storm** fixed: an eviction-proof dispatched-paths set stops re-fetching every preset preview on each render.
+- Color-variable values lost on CRUD / stale references after rename (see color variables above).

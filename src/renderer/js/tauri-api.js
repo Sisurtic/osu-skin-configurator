@@ -126,7 +126,6 @@
     listLocales: () => call('locales_list'),
     setLocale: (tag) => call('set_locale', { tag }),
     checkLatestRelease: () => call('check_latest_release'),
-    downloadAndRunLatestRelease: () => call('download_and_run_latest_release'),
     onOpenOspFile: (callback) => {
       if (!T || !T.event || !T.event.listen) return;
       T.event.listen('open-osp-file', (event) => {

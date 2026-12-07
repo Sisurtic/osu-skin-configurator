@@ -26,7 +26,7 @@ A desktop tool for creating **presets** of osu! skin changes and switching betwe
 | 🎞️ **Sequence-frame grouping** | Animated previews auto-group numbered frames (`-N` suffix or allowlist match) and apply as a unit in file-copy & tint operations |
 | 🔧 **Rebindable shortcuts** | All in-app actions (refresh, mode toggle, save, new, etc.) have customizable hotkeys, plus a dedicated global-shortcuts manager view |
 | 🪟 **Borderless window** | Custom titlebar with native resize frame; drag to move, double-click to maximize, Windows 11 Snap Layout |
-| 🔄 **Auto-update** | Checks GitHub for new releases on startup; one-click download with a live progress ring on the titlebar dot (right-click to cancel) |
+| 🔄 **Auto-update** | Checks GitHub for new releases on startup and toasts when one is found; clicking opens the release page in your browser |
 | 📎 **`.osp` file association** | Double-click a skin's `config.osp` to open it directly |
 
 ### Two modes

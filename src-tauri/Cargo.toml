@@ -34,10 +34,9 @@ base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # Parallel pixel processing for large-image generation.
 rayon = "1"
-# Used only for the GitHub update check + installer download.
+# Used only for the GitHub update check.
 # rustls-tls-native-roots uses Windows system root certs (no OpenSSL needed).
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "stream"] }
-futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 # OS locale detection for backend-side i18n.
 sys-locale = "0.3"
 
