@@ -644,3 +644,45 @@ GPUI 搜索框整体高度 46 逻辑 px vs 原版 ≈29：组件 `input_h`（Med
 - `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc`（假 MSVC 垫片，方法同前）：**零错误、零警告**。
 - `cargo check --workspace --all-targets --profile release-fast --target x86_64-pc-windows-msvc`：**零错误、零警告**。
 - 真机验收口径：重跑 Run-GPUI.bat 后——① 皮肤名应全部左对齐紧贴图标（短名如「test」不再居中），正文墨迹起点与原版同法量测应恒在 x≈68（设备 px）；② 搜索框占位符左起点应左移约 19 设备 px、与原版基本齐平；③ 搜索框高度仍比原版高（第三节附带观察，未动），其余布局与功能不应有变化。
+
+## 修复（第 10 轮）：搜索框高度对齐原版
+
+处理第 9 轮第三节的附带观察（GPUI 搜索框总高 46 vs 原版），用户已确认单开一轮。只动 `apps/osc-gpui/src/main.rs` 一处。
+
+### 一、46 的构成账（GPUI 侧）
+
+| 构成 | 值 | 出处 |
+|---|---|---|
+| Input 根固定高（Size::Medium → `input_h` = h_8） | 32 | gpui-component 0.5.1 styled.rs `StyleSized::input_h` |
+| 包装 div 的 py(6) ×2 | 12 | main.rs 搜索框包装层（按原版 padding 设的） |
+| 包装 div 的 border_1 ×2 | 2 | main.rs 包装层 |
+| **合计** | **46** | 与第 9 轮量测一致 |
+
+注：Input 根另有 `input_py`（Medium = 8px），但根高已被 `input_h` 固定，py 不再叠加进总高，只影响内部排版。
+
+### 二、原版依据（CSS 侧，总高 32）
+
+`.search-input input`（components.css）无显式 height，只有 `padding: 6px 10px`、`border: 1px solid`、`font-size: 12px`。总高由内容行盒决定：base.css 的 `body { line-height: 1.5 }`，input 的 line-height 继承之（base.css 只对 input 重置了 font-family/font-size，未动 line-height），故行盒 = 12 × 1.5 = **18**；总高 = 18 + 6×2 + 1×2 = **32 逻辑 px**。第 9 轮截图量测的 ≈29 是墨迹阈值法的近似值，本轮按任务要求以 CSS 推导的 32 为准。
+
+巧合值得记一笔：组件 Medium 的 `input_h` = 32 恰好等于原版的**总高**——第 9 轮的结构等于把原版总高当成了内容高，再叠上包装层的 padding 与边框，才多出 14。
+
+Size 档位核对（styled.rs `input_h`）：Large = h_11 = 44、Medium = h_8 = 32、Small = h_6 = 24、XSmall = h_5 = 20。换档方案被否：Small/XSmall 都到不了目标内容高 18，且换档会连带改 `input_text_size`（Small → text_sm = 14px，破坏第 8 轮的 12px 对齐；XSmall 虽为 text_xs = 12px，但总高仍差 2px 且 input_px/py 一并变化），不如直接设高干净。
+
+### 三、修法
+
+在搜索框的 `Input` 本体上加 `.h(px(18.))`：18 正是原版的内容行盒，包装层继续提供 padding 6×2 与边框 1×2，合计 18 + 12 + 2 = **32 = 原版总高**。覆盖机制与第 8/9 轮同源——input.rs 的 render 把 `.refine_style(&self.style)` 放在组件自有样式（`input_h` 等）之后，用户高度胜出。改动只限这一个 Input（应用内目前唯一的输入框），未动全局、未换 Size 档位。代码处有注释写明 32 的构成与来由。
+
+一点内部细节：组件根的 line-height 是固定 `LINE_HEIGHT = 1.25rem = 20px`（input.rs），比 18px 的根高多 2px；根为 `items_center` 且无 overflow 裁剪，单行文字垂直居中渲染，2px 对称溢出落在包装层 padding 区内，不产生可见差异。真机若发现文字垂直位置异常，先查这一条。
+
+### 四、第 8/9 轮成果复核（防回归）
+
+- 字号：`.text_size(px(12.))` 仍在 Input 本体，未动。
+- 占位起点：水平方向只由包装 px(10) + Input `.px(px(0.))` 决定，本轮未触碰水平样式，占位起点应保持 ≈11–13 逻辑 px。
+- 垂直居中：修后内容高 18 = 行盒名义值，`items_center` 居中，占位文字应在框内垂直居中（见第三节的 20px line-height 说明）。
+
+### 五、验证
+
+- `cargo fmt --all` 已跑，跑后复检。
+- `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc`（假 MSVC 垫片，方法同前）：**零错误、零警告**。
+- `cargo check --workspace --all-targets --profile release-fast --target x86_64-pc-windows-msvc`：**零错误、零警告**。
+- 修后预计总高 32 逻辑 px（= 48 设备 px @1.5 缩放），较修前 46 减少 14。真机验收口径：重跑 Run-GPUI.bat 后量测搜索框总高（框外缘上下，设备 px）应 ≈48；占位符左起点应维持 x≈30（设备 px，与原版同值）；占位文字垂直居中；皮肤列表位置随之上移 14 逻辑 px 属预期，其余布局与功能不应有变化。VM 跑不了 GUI，以上均为口径，需真机量测复核。

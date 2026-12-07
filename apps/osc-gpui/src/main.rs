@@ -1536,6 +1536,22 @@ impl gpui::Render for UseModeView {
                         Input::new(&self.skin_search)
                             .appearance(false)
                             .text_size(px(12.))
+                            // The original's total height is 32px:
+                            // the 18px line box (12px font × the 1.5
+                            // line-height inherited from body) + 6px×2
+                            // padding + 1px×2 border. The wrapper
+                            // above already provides the padding and
+                            // border, so this root must be exactly the
+                            // 18px line box. The component's own
+                            // input_h (Size::Medium → h_8 = 32px) is
+                            // the original's *total* height; applied
+                            // as the content height it stacked the
+                            // wrapper's 14px on top for 46px total
+                            // (round-9 observation). A user height
+                            // refines after the component's own (same
+                            // refine_style order as the text_size
+                            // above), so this one wins.
+                            .h(px(18.))
                             // The wrapper above already provides the
                             // original's 10px horizontal padding;
                             // the component additionally applies its
