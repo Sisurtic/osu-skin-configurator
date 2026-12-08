@@ -16,6 +16,12 @@ osc-core = { path = "../../crates/osc-core" }
 osc-platform = { path = "../../crates/osc-platform" }
 serde_json.workspace = true
 rust-embed = "8"
+# Preview image decode (the FlyingPan wallpaper.rs pattern: decode on a
+# background thread, downscale, hand GPUI a single-frame RenderImage).
+# Full default feature set — previews may be GIF/WebP/BMP, not just the
+# PNG/JPEG pair osc-core enables for its apply path.
+image = "0.25"
+smallvec = "1"
 
 # HWND access for the self-drawn titlebar's native window controls
 # (src/window_native.rs, the FlyingPan approach — round 6).

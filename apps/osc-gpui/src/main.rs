@@ -8,7 +8,14 @@
 //!
 //! Scope of this milestone: skin list, preset/group tree (read-only),
 //! preset selection, apply (single / multiple / group) with text status
-//! feedback. No edit mode, no image preview.
+//! feedback. No edit mode.
+//!
+//! Preview milestone: the right panel is a real preview — hovering a
+//! preset row, group header, table chip or table label shows that
+//! target's name/description/image (or sequence) plus its colour-
+//! variable rows, and leaving restores the selected preset's preview
+//! after the original's 1s delay. Decoding is async and LRU-cached;
+//! see `preview.rs`.
 //!
 //! Row-activation milestone: table groups render their real table
 //! (label + option chips) when active, and the activation recompute
@@ -19,22 +26,24 @@
 //! did (loose presets minus the ones the groups cover).
 
 mod assets;
+mod preview;
 mod ui_text;
 mod window_native;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, point, px, relative, size, svg, uniform_list, App, AppContext, Application, Bounds,
-    ClickEvent, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Size,
-    StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
-    WindowOptions,
+    div, img, point, px, relative, size, svg, uniform_list, App, AppContext, Application, Bounds,
+    ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels,
+    Point, RenderImage, Size, StatefulInteractiveElement, Styled, StyledImage, Subscription,
+    TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use gpui_component::{
     input::{Input, InputEvent, InputState},
@@ -43,6 +52,7 @@ use gpui_component::{
 use osc_core::row_activation::{self, Activations, ExpandedMap, OptKey, SelBuckets};
 use osc_core::skin_scanner::SkinInfo;
 use osc_core::{config_store, i18n, osu_path, preset_applier, skin_scanner};
+use preview::{PreviewTarget, VarRow};
 use serde_json::Value;
 
 /// App identifier — must stay identical to the Tauri app's
@@ -215,6 +225,143 @@ struct TableCtx<'a> {
     /// Width available to the preset list (for table-row height
     /// estimation).
     list_w: f32,
+}
+
+fn bump_var_ref(counts: &mut HashMap<String, i64>, v: Option<&Value>) {
+    if let Some((kind, name)) = v
+        .and_then(|v| v.as_str())
+        .and_then(osc_core::preset_manager::parse_var_ref)
+    {
+        *counts.entry(format!("{kind}:{name}")).or_insert(0) += 1;
+    }
+}
+
+/// The variables-section rows for a set of presets — a port of
+/// preset-selector.js `buildVarsHtml` on top of color-vars-manager.js
+/// `collectVarRefs`: count the `var:` references inside the presets'
+/// actions (skinIni values, fileTints colours, fileLayers colours),
+/// then join with the skin's variable list in its stored order,
+/// rgb/rgba rows first and tint rows after the divider. Runs on a
+/// background thread; the caller caches the result per skin.
+fn compute_var_rows(skin_path: &str, preset_ids: &[i64]) -> Vec<VarRow> {
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    for id in preset_ids {
+        let Some(p) = osc_core::preset_manager::load_preset(skin_path, *id) else {
+            continue;
+        };
+        let actions = &p["actions"];
+        if let Some(arr) = actions["skinIni"].as_array() {
+            for e in arr {
+                bump_var_ref(&mut counts, e.get("value"));
+            }
+        }
+        if let Some(arr) = actions["fileTints"].as_array() {
+            for e in arr {
+                bump_var_ref(&mut counts, e.get("color"));
+            }
+        }
+        if let Some(arr) = actions["fileLayers"].as_array() {
+            for stack in arr {
+                if let Some(layers) = stack["layers"].as_array() {
+                    for l in layers {
+                        bump_var_ref(&mut counts, l.get("color"));
+                    }
+                }
+            }
+        }
+    }
+    if counts.is_empty() {
+        return Vec::new();
+    }
+    let Ok(vars) = osc_core::preset_manager::list_color_vars(skin_path) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<VarRow> = Vec::new();
+    for v in &vars {
+        let Some(&n) = counts.get(&format!("{}:{}", v.kind, v.name)) else {
+            continue;
+        };
+        let parts: Vec<f32> = v
+            .value
+            .split(',')
+            .map(|p| p.trim().parse::<f32>().unwrap_or(0.))
+            .collect();
+        let rgba = if parts.len() >= 3 {
+            (
+                parts[0] / 255.,
+                parts[1] / 255.,
+                parts[2] / 255.,
+                if parts.len() >= 4 {
+                    parts[3] / 255.
+                } else {
+                    1.
+                },
+            )
+        } else {
+            (0., 0., 0., 0.)
+        };
+        rows.push(VarRow {
+            rgba,
+            tag: if v.kind == "tint" {
+                ui_text::text(&format!(
+                    "tint.mode_{}",
+                    v.mode.as_deref().unwrap_or("replace")
+                ))
+            } else {
+                v.kind.to_uppercase()
+            },
+            name: v.name.clone(),
+            refs_label: if n > 1 {
+                ui_text::text_with("vars.refs", &[("n", &n.to_string())])
+            } else {
+                String::new()
+            },
+            is_tint: v.kind == "tint",
+        });
+    }
+    // rgb/rgba first, tint last (stable partition — list order is
+    // preserved inside each half, the divider sits between them).
+    rows.sort_by_key(|r| r.is_tint);
+    rows
+}
+
+/// What a hoverable row points at, for the preview panel.
+#[derive(Clone, Copy)]
+enum HoverSrc {
+    Preset(i64),
+    Group(i64),
+}
+
+/// Build the `on_hover` handler routing row hovers into the preview
+/// panel — the FlyingPan pattern (a plain closure updating the view
+/// through a captured entity handle, as in its workshop cards). The
+/// target is rebuilt from the current scan data on entry, so a stale
+/// row can never show a deleted preset.
+fn preview_hover(
+    entity: Entity<UseModeView>,
+    src: HoverSrc,
+) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    let key = match src {
+        HoverSrc::Preset(pid) => format!("preset:{pid}"),
+        HoverSrc::Group(gid) => format!("group:{gid}"),
+    };
+    move |hovered: &bool, _window, cx| {
+        let hovered = *hovered;
+        let key = key.clone();
+        let _ = entity.update(cx, |this, cx| {
+            if hovered {
+                let target = this.skin_data.as_ref().and_then(|d| match src {
+                    HoverSrc::Preset(pid) => preview::preset_target(d, pid),
+                    HoverSrc::Group(gid) => preview::group_target(d, gid),
+                });
+                if let Some(t) = target {
+                    this.hover_enter(t, cx);
+                }
+            } else {
+                this.hover_leave(&key, cx);
+            }
+        });
+    }
 }
 
 /// Parse the scan result's groups into typed core groups.
@@ -652,6 +799,30 @@ fn depth_shade(depth: usize) -> gpui::Hsla {
     gpui::hsla(0., 0., l, 1.)
 }
 
+/// One entry of the preview cache (keyed by relative path — the
+/// original keys by relPath because preset ids are compacted on
+/// delete while the path travels with the preset).
+enum PvEntry {
+    /// A decode is in flight (the original's `null` marker). A hover
+    /// treats this like "not loaded" and starts its own delayed load,
+    /// exactly as the JS does.
+    Loading,
+    Ready(Arc<RenderImage>),
+    /// Load failed / file missing (the original's `false`).
+    Missing,
+}
+
+/// The media state of the currently displayed preview target.
+enum PvMedia {
+    /// Nothing to show — the target carries no preview path, or the
+    /// media is still on its way (the original renders the same
+    /// "no preview" placeholder in both cases while loading).
+    Placeholder,
+    Image(Arc<RenderImage>),
+    /// The preview file is missing on disk.
+    Missing,
+}
+
 struct UseModeView {
     config_dir: PathBuf,
     cfg: config_store::Config,
@@ -714,6 +885,47 @@ struct UseModeView {
     /// all. gpui-component's own `List` stores the handle in its
     /// state the same way.
     preset_scroll: VirtualListScrollHandle,
+    // ── Preview panel state (preset-selector.js showPreview) ───────
+    /// The target currently displayed in the panel; `None` is the
+    /// empty hint state.
+    pv_target: Option<PreviewTarget>,
+    pv_media: PvMedia,
+    /// Decoded frames of the current sequence target and the frame
+    /// currently shown; the cycling task advances the index under
+    /// the generation guard.
+    pv_seq: Vec<Arc<RenderImage>>,
+    pv_seq_ix: usize,
+    /// Variable rows for the current target (empty until the async
+    /// build lands, and for group targets).
+    pv_vars: Vec<VarRow>,
+    /// The row target the pointer is currently over, if any. While
+    /// set, selection changes do not move the panel (the original's
+    /// hover path wins over the selection path).
+    pv_hover: Option<PreviewTarget>,
+    /// Pointer is over the preview panel itself.
+    pv_panel_hover: bool,
+    /// Generation guard for media loads and sequence cycling: bumped
+    /// whenever the displayed target changes, so a late decode can
+    /// never paint over a newer target.
+    pv_gen: u64,
+    /// Separate guard for the 1s restore timer, so entering a row
+    /// can cancel a pending restore without invalidating an
+    /// in-flight load for the current target.
+    pv_restore_seq: u64,
+    /// Decoded previews, LRU-capped at the original's 60 entries.
+    pv_cache: HashMap<String, PvEntry>,
+    pv_cache_order: VecDeque<String>,
+    /// Paths a preload was started for — the original's
+    /// `preloadedPaths` guard against re-fetching evicted entries on
+    /// every render (an IPC storm there; a decode storm here).
+    pv_requested: HashSet<String>,
+    /// Skin the preview caches were populated for; a different skin
+    /// clears them (the original's `previewCacheSkin` check).
+    pv_cache_skin: Option<String>,
+    /// Variable rows per var-id set ("vars:1,2"), computed once per
+    /// skin — variable values cannot change inside the shell (the
+    /// editor lives in the colour-variables manager milestone).
+    pv_vars_cache: HashMap<String, Vec<VarRow>>,
     /// Root focus handle: the original routed all program shortcuts
     /// through a document-level keydown listener; here the root view
     /// holds focus (when no input does) and does the same routing.
@@ -775,6 +987,20 @@ impl UseModeView {
             filtered_skins: Vec::new(),
             row_sizes: Rc::new(Vec::new()),
             preset_scroll: VirtualListScrollHandle::new(),
+            pv_target: None,
+            pv_media: PvMedia::Placeholder,
+            pv_seq: Vec::new(),
+            pv_seq_ix: 0,
+            pv_vars: Vec::new(),
+            pv_hover: None,
+            pv_panel_hover: false,
+            pv_gen: 0,
+            pv_restore_seq: 0,
+            pv_cache: HashMap::new(),
+            pv_cache_order: VecDeque::new(),
+            pv_requested: HashSet::new(),
+            pv_cache_skin: None,
+            pv_vars_cache: HashMap::new(),
             focus_handle,
             last_titlebar_click: None,
             _subscriptions: subscriptions,
@@ -789,7 +1015,7 @@ impl UseModeView {
                 .filter(|n| this.skins.iter().any(|s| &s.name == n))
                 .or_else(|| this.skins.first().map(|s| s.name.clone()));
             if let Some(name) = initial {
-                this.load_skin(&name);
+                this.load_skin(&name, cx);
             }
         } else {
             this.status = ui_text::text("app.pathUnset");
@@ -850,7 +1076,7 @@ impl UseModeView {
         self.status_is_error = is_error;
     }
 
-    fn load_skin(&mut self, name: &str) {
+    fn load_skin(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(osu_path) = self.cfg.osu_path.clone() else {
             return;
         };
@@ -897,6 +1123,11 @@ impl UseModeView {
         self.selected_skin = Some(name.to_string());
         self.selected_presets.clear();
         self.refresh_apply_units();
+        // Preview: a skin load resets the panel to the empty state
+        // and invalidates the caches (the original clears them when
+        // the skin changes), then warms the cache in the background.
+        self.reset_preview();
+        self.preload_previews(cx);
         self.set_status(String::new(), false);
         // Mirror the Tauri app: selecting a skin records it as last skin.
         if self.cfg.last_skin.as_deref() != Some(name) {
@@ -1164,13 +1395,410 @@ impl UseModeView {
         cx.notify();
     }
 
+    // ── Preview panel (preset-selector.js showPreview) ─────────────
+
+    /// Back to the empty hint state: invalidate pending loads,
+    /// restores and sequence cycles, and drop the per-skin caches
+    /// (the original clears them when the skin changes).
+    fn reset_preview(&mut self) {
+        self.pv_gen += 1;
+        self.pv_restore_seq += 1;
+        self.pv_target = None;
+        self.pv_media = PvMedia::Placeholder;
+        self.pv_vars = Vec::new();
+        self.pv_seq.clear();
+        self.pv_hover = None;
+        self.pv_panel_hover = false;
+        self.pv_cache.clear();
+        self.pv_cache_order.clear();
+        self.pv_requested.clear();
+        self.pv_cache_skin = self.selected_skin.clone();
+        self.pv_vars_cache.clear();
+    }
+
+    /// Cache lookup with LRU touch. `Some(Some(img))` = decoded,
+    /// `Some(None)` = known missing, `None` = not resolved yet
+    /// (absent or still loading).
+    fn pv_cached(&mut self, rel: &str) -> Option<Option<Arc<RenderImage>>> {
+        if !self.pv_cache.contains_key(rel) {
+            return None;
+        }
+        if let Some(pos) = self.pv_cache_order.iter().position(|k| k == rel) {
+            let k = self.pv_cache_order.remove(pos).expect("position found");
+            self.pv_cache_order.push_back(k);
+        }
+        match self.pv_cache.get(rel) {
+            Some(PvEntry::Ready(img)) => Some(Some(img.clone())),
+            Some(PvEntry::Missing) => Some(None),
+            _ => None,
+        }
+    }
+
+    fn pv_cache_put(&mut self, rel: String, entry: PvEntry) {
+        if self.pv_cache.insert(rel.clone(), entry).is_none() {
+            self.pv_cache_order.push_back(rel);
+        }
+        while self.pv_cache_order.len() > preview::PREVIEW_CACHE_CAP {
+            if let Some(old) = self.pv_cache_order.pop_front() {
+                self.pv_cache.remove(&old);
+            }
+        }
+    }
+
+    /// Display `target` in the panel (preset-selector.js
+    /// `showPreview`): same-target calls are dropped; name and
+    /// description land immediately; cached media renders at once;
+    /// uncached media starts loading behind the original's delay
+    /// (200 ms single image, 100 ms sequence) with the "no preview"
+    /// placeholder showing meanwhile — the original's exact staging.
+    fn show_preview(&mut self, target: PreviewTarget, cx: &mut Context<Self>) {
+        // The original dedupes on the target alone; the shell also
+        // compares the variable set, because a selection change can
+        // keep the target while widening the vars section.
+        if self
+            .pv_target
+            .as_ref()
+            .is_some_and(|t| t.key == target.key && t.var_ids == target.var_ids)
+        {
+            return;
+        }
+        self.pv_restore_seq += 1;
+        self.pv_gen += 1;
+        let gen = self.pv_gen;
+        self.pv_seq.clear();
+        if target.kind == "sequence" && !target.frames.is_empty() {
+            self.pv_media = PvMedia::Placeholder;
+            self.start_sequence_load(target.clone(), gen, cx);
+        } else if let Some(rel) = target.path.clone() {
+            match self.pv_cached(&rel) {
+                Some(Some(img)) => self.pv_media = PvMedia::Image(img),
+                Some(None) => self.pv_media = PvMedia::Missing,
+                None => {
+                    self.pv_media = PvMedia::Placeholder;
+                    self.start_image_load(rel, gen, 200, cx);
+                }
+            }
+        } else {
+            self.pv_media = PvMedia::Placeholder;
+        }
+        // Variables section: instant from the per-skin cache, else
+        // built on a background thread (the original awaits an IPC
+        // round-trip for the same data).
+        self.pv_vars = Vec::new();
+        if !target.var_ids.is_empty() {
+            let vkey = format!(
+                "vars:{}",
+                target
+                    .var_ids
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            if let Some(rows) = self.pv_vars_cache.get(&vkey) {
+                self.pv_vars = rows.clone();
+            } else if let Some(skin_path) = self.skin_path.clone() {
+                let ids = target.var_ids.clone();
+                cx.spawn(async move |this, cx| {
+                    let rows = cx
+                        .background_executor()
+                        .spawn(async move { compute_var_rows(&skin_path, &ids) })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.pv_gen == gen {
+                            this.pv_vars_cache.insert(vkey, rows.clone());
+                            this.pv_vars = rows;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+        self.pv_target = Some(target);
+        cx.notify();
+    }
+
+    /// Delayed single-image decode (the original's hoverTimer
+    /// path): the wait comes first — a superseding target cancels
+    /// the load before it starts, like clearTimeout — then the
+    /// decode runs on the background executor. The result always
+    /// lands in the cache, and in the panel only if this target is
+    /// still current (generation guard).
+    fn start_image_load(&mut self, rel: String, gen: u64, delay_ms: u64, cx: &mut Context<Self>) {
+        let Some(skin_path) = self.skin_path.clone() else {
+            return;
+        };
+        let abs = PathBuf::from(&skin_path).join(&rel);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay_ms))
+                .await;
+            let alive = this
+                .update(cx, |this, _cx| this.pv_gen == gen)
+                .unwrap_or(false);
+            if !alive {
+                return;
+            }
+            let decoded = cx
+                .background_executor()
+                .spawn(async move { preview::decode_preview_image(&abs, None) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.pv_cache_put(
+                    rel,
+                    match &decoded {
+                        Some(img) => PvEntry::Ready(img.clone()),
+                        None => PvEntry::Missing,
+                    },
+                );
+                if this.pv_gen == gen {
+                    this.pv_media = match decoded {
+                        Some(img) => PvMedia::Image(img),
+                        None => PvMedia::Missing,
+                    };
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Sequence preview: after the original's 100 ms delay, decode
+    /// every frame; show the first, then cycle the rest at the
+    /// stored frame rate (−1 cycles the whole set in one second).
+    /// Frames that fail to decode drop out, as in the original.
+    fn start_sequence_load(&mut self, target: PreviewTarget, gen: u64, cx: &mut Context<Self>) {
+        let Some(skin_path) = self.skin_path.clone() else {
+            return;
+        };
+        let base = PathBuf::from(&skin_path);
+        let frames = target.frames.clone();
+        let fps = target.fps;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let alive = this
+                .update(cx, |this, _cx| this.pv_gen == gen)
+                .unwrap_or(false);
+            if !alive {
+                return;
+            }
+            let decoded = cx
+                .background_executor()
+                .spawn(async move {
+                    frames
+                        .iter()
+                        .filter_map(|f| preview::decode_preview_image(&base.join(f), None))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.pv_gen != gen {
+                    return;
+                }
+                if decoded.is_empty() {
+                    this.pv_media = PvMedia::Missing;
+                    cx.notify();
+                    return;
+                }
+                this.pv_seq = decoded;
+                this.pv_seq_ix = 0;
+                this.pv_media = PvMedia::Image(this.pv_seq[0].clone());
+                cx.notify();
+                if this.pv_seq.len() < 2 {
+                    return;
+                }
+                let interval_ms = if fps == -1 {
+                    1000 / this.pv_seq.len() as i64
+                } else {
+                    1000 / fps.max(1)
+                }
+                .max(5) as u64;
+                cx.spawn(async move |this, cx| loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(interval_ms))
+                        .await;
+                    let cont = this
+                        .update(cx, |this, cx| {
+                            if this.pv_gen != gen || this.pv_seq.len() < 2 {
+                                return false;
+                            }
+                            this.pv_seq_ix = (this.pv_seq_ix + 1) % this.pv_seq.len();
+                            this.pv_media = PvMedia::Image(this.pv_seq[this.pv_seq_ix].clone());
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !cont {
+                        break;
+                    }
+                })
+                .detach();
+            });
+        })
+        .detach();
+    }
+
+    /// The selection-driven preview (preset-selector.js
+    /// `showSelectedPreview`): the first selected preset, with the
+    /// variables of ALL selected presets. Table-group selections
+    /// are nested and intentionally land on the empty state, as in
+    /// the original.
+    fn restore_selected_preview(&mut self, cx: &mut Context<Self>) {
+        match self.selected_preview_target() {
+            Some(t) => self.show_preview(t, cx),
+            None => {
+                if self.pv_target.is_some() {
+                    self.pv_restore_seq += 1;
+                    self.pv_gen += 1;
+                    self.pv_target = None;
+                    self.pv_media = PvMedia::Placeholder;
+                    self.pv_vars = Vec::new();
+                    self.pv_seq.clear();
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn selected_preview_target(&self) -> Option<PreviewTarget> {
+        let data = self.skin_data.as_ref()?;
+        // The original scans its per-group selection buckets in
+        // order; the shell's selection is a flat set, so the lowest
+        // id stands in for "first" (the vars still cover them all).
+        let pid = *self.selected_presets.iter().min()?;
+        let mut t = preview::preset_target(data, pid)?;
+        let mut ids: Vec<i64> = self.selected_presets.iter().copied().collect();
+        ids.sort_unstable();
+        t.var_ids = ids;
+        Some(t)
+    }
+
+    /// Leaving a row (or the panel) schedules the fallback to the
+    /// selected preset's preview after the original's 1 s delay —
+    /// unless the pointer settles on the panel while the current
+    /// preview carries media (a media-less hover is never held).
+    fn schedule_restore(&mut self, cx: &mut Context<Self>) {
+        self.pv_restore_seq += 1;
+        let seq = self.pv_restore_seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1000))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.pv_restore_seq != seq {
+                    return;
+                }
+                let held = this.pv_panel_hover
+                    && this.pv_target.as_ref().is_some_and(|t| t.path.is_some());
+                if !held {
+                    this.restore_selected_preview(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Pointer entered a preset row, group header, table chip or
+    /// table label: cancel any pending restore and show that target
+    /// (preset-selector.js mouseenter).
+    fn hover_enter(&mut self, target: PreviewTarget, cx: &mut Context<Self>) {
+        self.pv_restore_seq += 1;
+        self.pv_hover = Some(target.clone());
+        self.show_preview(target, cx);
+    }
+
+    /// Pointer left a hover target. A stale leave (a newer enter
+    /// already replaced the hover) is ignored — DOM mouseleave
+    /// ordering guarantees this in the browser; here it is checked
+    /// explicitly by target key.
+    fn hover_leave(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.pv_hover.as_ref().is_some_and(|t| t.key == key) {
+            self.pv_hover = None;
+            self.schedule_restore(cx);
+        }
+    }
+
+    /// Pointer over the preview panel itself: entering holds a
+    /// media-carrying preview (and re-arms the restore timer for a
+    /// media-less one, as the JS does); leaving schedules the
+    /// restore.
+    fn panel_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.pv_panel_hover = hovered;
+        if hovered {
+            if self.pv_target.as_ref().is_some_and(|t| t.path.is_some()) {
+                self.pv_restore_seq += 1;
+            } else {
+                self.schedule_restore(cx);
+            }
+        } else {
+            self.schedule_restore(cx);
+        }
+    }
+
+    /// Warm the preview cache for the current skin
+    /// (preset-selector.js `preloadPreviews`): every preset's and
+    /// group's previewPath decodes in the background so hovers
+    /// render instantly. Guarded by `pv_requested`, so an evicted
+    /// entry is never re-fetched on later renders.
+    fn preload_previews(&mut self, cx: &mut Context<Self>) {
+        let Some(data) = &self.skin_data else { return };
+        let Some(skin_path) = self.skin_path.clone() else {
+            return;
+        };
+        let mut rels: Vec<String> = Vec::new();
+        if let Some(arr) = data["presets"].as_array() {
+            for p in arr {
+                if let Some(r) = p["meta"]["previewPath"].as_str().filter(|s| !s.is_empty()) {
+                    rels.push(r.to_string());
+                }
+            }
+        }
+        if let Some(arr) = data["groups"].as_array() {
+            for g in arr {
+                if let Some(r) = g["previewPath"].as_str().filter(|s| !s.is_empty()) {
+                    rels.push(r.to_string());
+                }
+            }
+        }
+        for rel in rels {
+            if !self.pv_requested.insert(rel.clone()) {
+                continue;
+            }
+            self.pv_cache_put(rel.clone(), PvEntry::Loading);
+            let abs = PathBuf::from(&skin_path).join(&rel);
+            cx.spawn(async move |this, cx| {
+                let decoded = cx
+                    .background_executor()
+                    .spawn(async move { preview::decode_preview_image(&abs, None) })
+                    .await;
+                let _ = this.update(cx, |this, _cx| {
+                    // Fill only the slot this preload opened; a hover
+                    // load may have beaten it with a fresher result.
+                    if matches!(this.pv_cache.get(&rel), Some(PvEntry::Loading)) {
+                        this.pv_cache_put(
+                            rel,
+                            match decoded {
+                                Some(img) => PvEntry::Ready(img),
+                                None => PvEntry::Missing,
+                            },
+                        );
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
     fn rescan(&mut self, cx: &mut Context<Self>) {
         if let Some(osu_path) = self.cfg.osu_path.clone() {
             self.skins = skin_scanner::scan_skins(&osu_path);
             self.refilter();
             if let Some(name) = self.selected_skin.clone() {
                 if self.skins.iter().any(|s| s.name == name) {
-                    self.load_skin(&name);
+                    self.load_skin(&name, cx);
                 }
             }
             self.set_status(ui_text::text("toast.skinsRefreshed"), false);
@@ -1221,6 +1849,7 @@ impl UseModeView {
         self.apply_units = 0;
         self.rebuild_rows();
         self.selected_presets.clear();
+        self.reset_preview();
         self.custom_text1.clear();
         self.custom_text2.clear();
         self.accent_hue = DEFAULT_ACCENT_HUE;
@@ -1328,6 +1957,9 @@ impl UseModeView {
                 self.refresh_activation_view();
                 self.refresh_apply_units();
                 self.rebuild_rows();
+                // With the selection gone, the panel falls back to
+                // the (now empty) selection preview.
+                self.restore_selected_preview(cx);
                 cx.notify();
             } else if self.selected_skin.is_some() {
                 self.deselect_skin(cx);
@@ -1378,6 +2010,13 @@ impl UseModeView {
         self.refresh_activation_view();
         self.refresh_apply_units();
         self.rebuild_rows();
+        // Click-select refreshes the panel to the new selection at
+        // once (preset-selector.js calls showSelectedPreview in the
+        // item handler); a hovered row still wins while the pointer
+        // stays over it.
+        if self.pv_hover.is_none() {
+            self.restore_selected_preview(cx);
+        }
         cx.notify();
     }
 
@@ -1536,7 +2175,7 @@ impl UseModeView {
                     .hover(|el| el.bg(bg_hover()))
             })
             .on_click(cx.listener(move |this, _ev, _window, cx| {
-                this.load_skin(&name);
+                this.load_skin(&name, cx);
                 cx.notify();
             }))
             .child(icon(
@@ -1583,6 +2222,7 @@ impl UseModeView {
     /// unchanged.
     fn render_preset_row(&mut self, ix: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let hue = self.accent_hue;
+        let entity = cx.entity();
         let row = self.rows[ix].clone();
         let shade = depth_shade(row.depth);
         match row.kind {
@@ -1614,6 +2254,7 @@ impl UseModeView {
                             let m = ev.modifiers();
                             this.toggle_table(gid, m.control || m.platform, cx)
                         }))
+                        .on_hover(preview_hover(entity, HoverSrc::Group(gid)))
                         .child(radio(active, hue))
                         .child(
                             div()
@@ -1655,6 +2296,7 @@ impl UseModeView {
                         .on_click(
                             cx.listener(move |this, _ev, _window, cx| this.toggle_group(gid, cx)),
                         )
+                        .on_hover(preview_hover(entity, HoverSrc::Group(gid)))
                         .child(icon(
                             if is_collapsed {
                                 "caret-right"
@@ -1747,7 +2389,36 @@ impl UseModeView {
                     el = el.on_click(cx.listener(move |this, _ev, _window, cx| {
                         this.click_chip(scope_gid, row_key.clone(), key, disabled, cx)
                     }));
+                    el = el.on_hover(preview_hover(
+                        entity.clone(),
+                        match key {
+                            OptKey::Preset(pid) => HoverSrc::Preset(pid),
+                            OptKey::Group(gid) => HoverSrc::Group(gid),
+                        },
+                    ));
                     chips_row = chips_row.child(el.child(chip.name.clone()));
+                }
+                let mut label = div()
+                    .id(("row-label", ix))
+                    .w(px(60.))
+                    .flex_none()
+                    .truncate()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_secondary())
+                    .child(row.name.clone());
+                // Hovering a plain sub-group's label previews that
+                // group (the original binds only those labels; the
+                // __direct__ row's label carries no group).
+                if !row.row_key.ends_with("__direct__") {
+                    if let Some(gid) = row
+                        .row_key
+                        .rsplit(':')
+                        .next()
+                        .and_then(|s| s.parse::<i64>().ok())
+                    {
+                        label = label.on_hover(preview_hover(entity, HoverSrc::Group(gid)));
+                    }
                 }
                 let mut body = div()
                     .flex()
@@ -1756,16 +2427,7 @@ impl UseModeView {
                     .w_full()
                     .pl(px(32.))
                     .py(px(4.))
-                    .child(
-                        div()
-                            .w(px(60.))
-                            .flex_none()
-                            .truncate()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(text_secondary())
-                            .child(row.name.clone()),
-                    )
+                    .child(label)
                     .child(chips_row);
                 if row.table_row_border {
                     body = body.border_b_1().border_color(border_color());
@@ -1797,6 +2459,7 @@ impl UseModeView {
                             let m = ev.modifiers();
                             this.toggle_preset(pid, m.control || m.platform, cx)
                         }))
+                        .on_hover(preview_hover(entity, HoverSrc::Preset(pid)))
                         .child(radio(is_selected, hue))
                         .child(
                             div()
@@ -1815,7 +2478,214 @@ impl UseModeView {
             }
         }
     }
+
+    /// The right preview panel (`.preset-preview-panel`, flex
+    /// 0 0 40%, min-width 200px, padding 20px, gap 12px). The empty
+    /// state is the centred hint text; a target renders its name,
+    /// description, the media area (the image contained in the
+    /// remaining space, or the placeholder / missing note centred
+    /// in it), and the variables section below the media.
+    fn render_preview_panel(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let entity = cx.entity();
+        let mut panel = div()
+            .id("preview-panel")
+            .w(relative(0.40))
+            .min_w(px(200.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .p(px(20.))
+            .gap(px(12.))
+            .overflow_hidden()
+            .on_hover(move |hovered: &bool, _window, cx| {
+                let hovered = *hovered;
+                let _ = entity.update(cx, |this, cx| this.panel_hover(hovered, cx));
+            });
+        let Some(target) = self.pv_target.clone() else {
+            let hint_line = |key: &'static str| {
+                div()
+                    .text_size(px(13.))
+                    .line_height(relative(1.5))
+                    .text_color(text_muted())
+                    .child(ui_text::text(key))
+            };
+            return panel
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(hint_line("selector.hoverHint"))
+                        .child(hint_line("selector.hoverHint2"))
+                        .child(div().h(px(20.)))
+                        .child(hint_line("selector.clickSelect"))
+                        .child(hint_line("selector.rightClickShortcut"))
+                        .child(hint_line("selector.ctrlMulti")),
+                )
+                .into_any_element();
+        };
+        panel = panel
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_primary())
+                    .text_center()
+                    .child(target.name.clone()),
+            )
+            .when(!target.desc.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(relative(1.6))
+                        .text_color(text_secondary())
+                        .text_center()
+                        .child(target.desc.clone()),
+                )
+            });
+        let media: gpui::AnyElement = match &self.pv_media {
+            PvMedia::Image(image) => img(image.clone())
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .object_fit(ObjectFit::Contain)
+                .rounded(px(4.))
+                .into_any_element(),
+            PvMedia::Missing => div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(text_muted())
+                .child(ui_text::text("selector.previewMissing"))
+                .into_any_element(),
+            PvMedia::Placeholder => div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(text_muted())
+                .child(ui_text::text("selector.noPreview"))
+                .into_any_element(),
+        };
+        panel = panel.child(media);
+        if !self.pv_vars.is_empty() {
+            panel = panel.child(self.render_vars_section());
+        }
+        panel.into_any_element()
+    }
+
+    /// The variables section (`.preset-preview-panel__vars`): a
+    /// heading plus `.cvm__*` rows — 18px swatch, kind tag (tint
+    /// rows carry their mode name in that slot), name, and the
+    /// reference count when above one. The original's rows are
+    /// editable (swatch opens a colour picker, tint rows carry a
+    /// mode dropdown); the shell renders them read-only — editing
+    /// belongs to the colour-variables manager milestone.
+    fn render_vars_section(&self) -> gpui::AnyElement {
+        let mut list = div().flex().flex_col().gap(px(2.)).p(px(2.));
+        let mut prev_tint = false;
+        for (i, row) in self.pv_vars.iter().enumerate() {
+            if row.is_tint && !prev_tint && i > 0 {
+                // .cvm__divider between the rgb/rgba and tint groups
+                list = list.child(
+                    div()
+                        .h(px(1.))
+                        .flex_none()
+                        .mx(px(2.))
+                        .my(px(6.))
+                        .bg(border_color()),
+                );
+            }
+            prev_tint = row.is_tint;
+            let swatch: gpui::Hsla = gpui::Rgba {
+                r: row.rgba.0,
+                g: row.rgba.1,
+                b: row.rgba.2,
+                a: row.rgba.3,
+            }
+            .into();
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_h(px(26.))
+                    .px(px(6.))
+                    .py(px(4.))
+                    .rounded(px(4.))
+                    .hover(|el| el.bg(bg_hover()))
+                    .child(
+                        div()
+                            .w(px(18.))
+                            .h(px(18.))
+                            .flex_none()
+                            .rounded(px(3.))
+                            .border_1()
+                            .border_color(border_color())
+                            .bg(swatch),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(3.))
+                            .bg(bg_tertiary())
+                            .text_size(px(10.))
+                            .text_color(text_muted())
+                            .child(row.tag.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .text_color(text_primary())
+                            .child(row.name.clone()),
+                    )
+                    .when(!row.refs_label.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(text_muted())
+                                .child(row.refs_label.clone()),
+                        )
+                    }),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_secondary())
+                    // The CSS uppercases the heading
+                    // (text-transform); GPUI has no transform, so
+                    // the string itself is uppercased (a no-op for
+                    // the CJK locales).
+                    .child(ui_text::text("vars.previewHeading").to_uppercase()),
+            )
+            .child(list)
+            .into_any_element()
+    }
 }
+
 /// Toolbar ghost icon button (original `.btn--ghost.btn--sm
 /// .toolbar__icon-btn`: 5px padding around a 16px icon; hover adds
 /// the hover bg and brightens the icon to text-primary, per
@@ -2488,63 +3358,7 @@ impl gpui::Render for UseModeView {
                                     .hover(move |el| el.bg(accent(hue))),
                             ),
                         )
-                        .child(
-                            // .preset-preview-panel in its empty state:
-                            // centred hint text. Hover previews are a
-                            // later milestone.
-                            div()
-                                .w(relative(0.40))
-                                .flex_none()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .p(px(20.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .line_height(relative(1.5))
-                                                .text_color(text_muted())
-                                                .child(ui_text::text("selector.hoverHint")),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .line_height(relative(1.5))
-                                                .text_color(text_muted())
-                                                .child(ui_text::text("selector.hoverHint2")),
-                                        )
-                                        .child(div().h(px(20.)))
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .line_height(relative(1.5))
-                                                .text_color(text_muted())
-                                                .child(ui_text::text("selector.clickSelect")),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .line_height(relative(1.5))
-                                                .text_color(text_muted())
-                                                .child(ui_text::text(
-                                                    "selector.rightClickShortcut",
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .line_height(relative(1.5))
-                                                .text_color(text_muted())
-                                                .child(ui_text::text("selector.ctrlMulti")),
-                                        ),
-                                ),
-                        ),
+                        .child(self.render_preview_panel(cx)),
                 )
                 .into_any_element()
         };

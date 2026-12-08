@@ -4060,11 +4060,13 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gpui-component-assets",
+ "image",
  "osc-core",
  "osc-platform",
  "raw-window-handle",
  "rust-embed",
  "serde_json",
+ "smallvec",
 ]
 
 [[package]]

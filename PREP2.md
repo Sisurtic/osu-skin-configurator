@@ -812,3 +812,48 @@ Size 档位核对（styled.rs `input_h`）：Large = h_11 = 44、Medium = h_8 = 
 - 表格展开/折叠：`row_sizes` 变化触发 sizes/origins/content_size 重算，偏移超限自动钳制，不回归。
 - 应用/行点击：未触碰事件与应用路径；仅新增句柄绑定与载入时复位。
 - `cargo fmt --all` 已跑；Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast` 均**零错误、零警告**。链接与真机滚动手感仍需用户跑 Run-GPUI.bat 验收。
+
+## 里程碑：预览图（2026-12-09）
+
+使用模式右侧面板从纯提示块做成真预览：悬停/选中预设（或分组）时显示名字、描述、预览图与变量区，语义逐条对齐原版 `preset-selector.js`。渲染路径照 FlyingPan 真机已验证写法（`apps/flyingpan/src/ui/wallpaper.rs`），不自创。
+
+### 原版规格（出处：`osu-cleanup-src/src/renderer/js/components/preset-selector.js` 与对应 CSS）
+
+- **面板构成**（`.preset-preview-panel`，`components.css`）：flex 0 0 40%、min-width 200px、padding 20px、纵向、align center、gap 12px、overflow hidden。自上而下：名字（14px/600 居中）、描述（12px 次色、行高 1.6、pre-wrap、居中，无描述不渲染）、图片区（flex:1，图 contain 居中，圆角 --radius-sm=4px）、底部变量区（全宽）。无图时图片区位置显示 12px muted 文字：未加载/无预览路径 = `selector.noPreview`（「暂无预览图」），文件缺失 = `selector.previewMissing`（「预览文件缺失」）。空状态（无悬停无选择）= 原五段提示文字居中。
+- **悬停时序**：mouseenter 立即 `showPreview`，按 `lastPreviewId` 去重（同目标不重入）。未缓存单图：先渲染占位，200ms 后才发起加载（快速划过不发请求），加载失败/文件缺失记缓存 `false` 并显示缺失文字；缓存命中即时出图。序列（sequence）：先占位渲染，100ms 后加载首帧并显示，其余帧后台加载齐后才开始轮播，间隔 = 1000/fps（fps=-1 时 1000/帧数）；坏帧被过滤，不中断整体。
+- **离开与恢复**：mouseleave 后 1000ms 定时器恢复到 `showSelectedPreview`；指针停在面板上且当前预览有媒体（有 previewPath）时保持不恢复，无媒体的悬停不被面板保持。`showSelectedPreview` 取首个顶层/普通组作用域里第一个有效预设出图，变量取该作用域全部已选预设；只有表格组选择时落回空状态。点击预设行也调用它（原版注释：悬停路径在指针仍在行上时优先——其 DOM 重渲染会让新行元素重新触发 mouseenter，等效于「点击只在未悬停时刷新面板」）。
+- **悬停目标**：预设行、普通组标题、表格组标题、表格选项片（预设片→该预设、组标签片→子组）、带 data-group-id 的表格行标签（普通子组行；`__direct__` 行标签不绑）。
+- **预加载**：换皮肤时全部预设 + 分组的 previewPath 入 LRU-60 缓存（键 = 相对路径，三态：未加载/加载中或失败/数据），`preloadedPaths` 保证被淘汰的条目也不重复取；换皮肤清缓存与 lastPreviewId。
+- **变量区**（`buildVarsHtml` + `color-vars-manager.js` 的 `collectVarRefs`）：标题 `vars.previewHeading`（11px/600、大写变换）；引用计数扫描 actions 的 `skinIni[].value`、`fileTints[].color`、`fileLayers[].layers[].color` 三处 `var:` 引用；行按变量列表原序过滤已引用者，rgb/rgba 在前、分隔线（`.cvm__divider`：1px、margin 6px 2px）、tint 在后。行构成（`.cvm__*`）：色块 18×18 圆角 3px 带边框、类型标签 10px muted（rgb/rgba 显示 RGB/RGBA，tint 显示模式名）、名字 14px（base 字号）、refs>1 时显示 `vars.refs`。原版此区**可编辑**：色块点开取色器、tint 行带模式下拉——属颜色变量管理器范畴。
+- **染色与预览的关系（关键裁定）**：原版使用模式面板从不给预览图染色——面板显示的是预设自带的静态 previewPath 图；WebGL 染色预览（`gl-preview.js`）只存在于编辑模式的染色页。故本里程碑面板传 `tint=None` 保持忠实；解码管线预留 `Option<&TintOp>` 并在给定时调用 osc-core `apply_tint_stage1`，供编辑模式里程碑直接复用。
+- **染色算法对应**（`gl-preview.js` 着色器 vs `tint-pipeline.js` 的 `TINT_MODE_IDX` vs osc-core `apply_tint_stage1`）：15 种模式（枚举 0–14）一一对应，`replace` 为 CPU 默认臂/着色器 else 支；`parseColorUniforms` 与 core 的 `parse_color` 同规则（缺分量→0、alpha 缺省 255、clamp、round），强度 t=alpha/255，hue-shift 偏移 /360、/100、/100 两边一致。差异：着色器 f32 + 纹理双线性采样（crop 重映射时）vs CPU f64 逐像素（CPU 结果由 golden 测试与 JS 对齐固定）；overlay 阈值着色器 px<0.5 vs CPU p<128（半步边界差）；源像素 a==0 时着色器输出透明黑、CPU 跳过保留原像素（a>0 时两边都保留源 alpha）；着色器单 pass 含 crop+darken，CPU 分阶段执行。
+
+### 实现映射（`apps/osc-gpui`）
+
+- 新增 `src/preview.rs`：`PreviewTarget{key,name,desc,kind,path,frames,fps,var_ids}` 与 `preset_target()`/`group_target()`（从当前 scan 数据现场构造，悬停进入时才建，删掉的预设不会被显示）；`decode_preview_image(abs, Option<&TintOp>)`——先 exists + `path_matches_case` 检查（与原版缺失判定一致），再解码、缩略到最长边 1024、可选 stage1 染色、R/B 通道互换成 BGRA 后包 `RenderImage`（FlyingPan wallpaper.rs 同款：`image` crate 解码 → `to_rgba8` → 通道互换 → `RenderImage::new(SmallVec::from_elem(Frame::new(..), 1))`，渲染 `img(..).object_fit(ObjectFit::Contain)`）。依赖新增 `image="0.25"`、`smallvec="1"`（与 FlyingPan 同版本）。
+- `UseModeView` 预览状态：`pv_target/pv_media{Placeholder,Image,Missing}/pv_seq+pv_seq_ix/pv_vars/pv_hover/pv_panel_hover/pv_gen/pv_restore_seq/pv_cache+pv_cache_order/pv_requested/pv_vars_cache`。方法组：`show_preview`（去重比较 key+var_ids——原版只比 key，壳里多比变量集，因为选择变化可保持目标不变而扩大变量区）、`start_image_load`（200ms 延迟）、`start_sequence_load`（100ms 延迟）、`restore_selected_preview`/`selected_preview_target`、`schedule_restore`（1000ms，含面板保持判定）、`hover_enter`/`hover_leave`（按 key 防陈旧 leave）、`panel_hover`、`preload_previews`、`reset_preview`。
+- 悬停挂载：`preview_hover()` 构造函数——照 FlyingPan workshop 卡片的写法（普通闭包捕获 `Entity` handle 后 `entity.update`，不用 `cx.listener`）；挂在预设行、普通组标题行、表格组标题行、选项片、表格行标签（非 `__direct__` 行，gid 取 row_key 末段）上。纯 `Div` 没有 `on_hover`，标签与面板都先 `.id()` 成 Stateful（编译器报错后按 FlyingPan 元素形态修正）。
+- 面板渲染 `render_preview_panel()`：空状态保留原五段提示；有目标时名字/描述/图片区/变量区按上表规格；变量区 `render_vars_section()` 只读渲染（色块由 `gpui::Rgba` 转 `Hsla` 上色；标题无 text-transform 可用，直接对本地化字符串 `to_uppercase()`，中文无影响）。`load_skin` 时 `reset_preview()` + `preload_previews(cx)`，与原版换皮肤清缓存一致。
+- 变量行计算 `compute_var_rows()`：在后台执行器上跑（原版是 IPC 往返），按皮肤缓存结果；计数规则、排序（rgb/rgba 前、tint 后，稳定分区）、色块值解析（分量 <3 → 全 0；alpha = 第 4 分量/255，缺省 1）均按原版。
+
+### 缓存与异步设计
+
+- 图片缓存：LRU 容量 60（与原版同值），键 = 皮肤内相对路径，三态条目（Loading/Ready/Missing）；`pv_requested` 集合保证被淘汰条目不被预加载重复取（对应原版 `preloadedPaths`）。换皮肤整表清空。
+- 异步：全部解码/染色/变量计算走 `cx.background_executor().spawn`，UI 线程只做状态写入；`pv_gen` 代数守卫——目标切换即自增，迟到的解码结果与序列轮播 tick 比对代数后丢弃，不会旧图盖新图。序列轮播用后台 timer 循环推进帧索引（间隔下限钳 5ms 防 fps 异常值空转）。
+- 解码上限：最长边 1024（原版存全分辨率 dataURL；面板显示区远小于此，取舍记入差异）。
+
+### 已知差异
+
+1. **动画图**：GIF/APNG/WebP 的普通单图预设只显首帧（原版靠浏览器自动播放）；sequence 类预设已按原版轮播语义实现（GPUI 无现成动画支持，不自写帧引擎——sequence 的轮播是原版自己的逻辑，故照做）。
+2. **序列坏帧**：原版逐帧过滤坏帧、用剩余帧轮播；壳里任一帧解码失败整组按缺失处理。且壳里全部帧解码完才开始轮播（原版首帧先行）——帧多时首帧出现略慢。
+3. **变量区只读**：原版色块可点开取色器、tint 行有模式下拉；壳里只读，待颜色变量管理器/编辑模式里程碑。
+4. **变量区出现时机**：原版等变量数据就绪后名字+图+变量一次写齐；壳里名字与图先行、变量算好后补入（本机文件读，通常同帧感知不到；慢盘上可能闪一下）。
+5. **恢复预览的取预设**：原版按作用域顺序取首个作用域的第一个预设、变量只取该作用域；壳的选择是平坦集合，取最小 id、变量取全部已选——单选（绝大多数情况）完全一致，多作用域多选时变量集合略宽。
+6. **解码分辨率**：壳缩略到 1024，原版全分辨率；在面板 contain 显示下肉眼无差，极端放大场景不适用（面板无放大功能）。
+7. **表格行标签悬停**：用 row_key 末段数字作 gid 近似原版 data-group-id（嵌套子组行）；`__direct__` 行不绑，与原版一致。
+
+### 验证
+
+- `cargo test -p osc-core`：**75 passed / 0 failed / 1 ignored**，无回归。
+- Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast`：均**零错误、零警告**（`cargo fmt --all` 已跑）。首轮 4 个编译错误（StyledImage 未导入、纯 Div 无 on_hover、像素迭代类型歧义）均按 FlyingPan 实际代码/gpui 0.2.2 源码修正，无编造 API。
+- 边界照旧：check 不链接不运行，垫片下 C 依赖为空对象——真机验收（Run-GPUI.bat）口径：① 悬停/点击切换预设时预览跟随速度（预加载后应即时）；② 大图预设悬停是否卡顿（解码在后台，应不卡 UI）；③ sequence 预设轮播是否正常起播；④ 预览缺失/无预览路径预设的占位文字是否正确；⑤ 变量区色块颜色、refs 计数、tint 分隔线位置与原版并排对照；⑥ 指针从行移到面板上停留，预览是否保持、移开 1 秒后是否恢复到选中预设。
