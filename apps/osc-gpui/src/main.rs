@@ -30,14 +30,15 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, relative, size, svg, uniform_list, App, AppContext, Application, Bounds, ClickEvent,
-    Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Size, StatefulInteractiveElement,
-    Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, point, px, relative, size, svg, uniform_list, App, AppContext, Application, Bounds,
+    ClickEvent, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Size,
+    StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
+    WindowOptions,
 };
 use gpui_component::{
     input::{Input, InputEvent, InputState},
-    v_virtual_list, Root, Theme, ThemeMode,
+    v_virtual_list, Root, Theme, ThemeMode, VirtualListScrollHandle,
 };
 use osc_core::row_activation::{self, Activations, ExpandedMap, OptKey, SelBuckets};
 use osc_core::skin_scanner::SkinInfo;
@@ -703,6 +704,16 @@ struct UseModeView {
     /// Slot sizes for the virtualised preset list, kept in sync with
     /// `rows` by rebuild_rows().
     row_sizes: Rc<Vec<Size<Pixels>>>,
+    /// Persistent scroll handle for the preset list. This MUST live
+    /// in the view and be bound via `track_scroll`: gpui-component's
+    /// `v_virtual_list` constructor creates a throwaway handle per
+    /// render, and a tracked handle is the scroll offset's only
+    /// source of truth in gpui (the element-state fallback is skipped
+    /// when a handle is tracked) — without this binding the offset
+    /// reset to zero every frame and the list could not scroll at
+    /// all. gpui-component's own `List` stores the handle in its
+    /// state the same way.
+    preset_scroll: VirtualListScrollHandle,
     /// Root focus handle: the original routed all program shortcuts
     /// through a document-level keydown listener; here the root view
     /// holds focus (when no input does) and does the same routing.
@@ -763,6 +774,7 @@ impl UseModeView {
             skin_query: String::new(),
             filtered_skins: Vec::new(),
             row_sizes: Rc::new(Vec::new()),
+            preset_scroll: VirtualListScrollHandle::new(),
             focus_handle,
             last_titlebar_click: None,
             _subscriptions: subscriptions,
@@ -842,6 +854,9 @@ impl UseModeView {
         let Some(osu_path) = self.cfg.osu_path.clone() else {
             return;
         };
+        // A freshly loaded skin's preset list starts at the top (the
+        // original's selector re-renders from scratch on skin load).
+        self.preset_scroll.set_offset(point(px(0.), px(0.)));
         let skin_path = skin_scanner::resolve_skin_path(&osu_path, name);
         let data = osc_core::preset_manager::scan_skin(&skin_path);
         // Per-skin meta the original renderer consumed from the same
@@ -2419,6 +2434,10 @@ impl gpui::Render for UseModeView {
                             .collect::<Vec<_>>()
                     },
                 )
+                // Bind the view-owned handle, replacing the
+                // throwaway one the constructor installs — see the
+                // `preset_scroll` field comment.
+                .track_scroll(&self.preset_scroll)
                 .size_full()
                 .into_any_element()
             };

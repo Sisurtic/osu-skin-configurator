@@ -780,3 +780,35 @@ Size 档位核对（styled.rs `input_h`）：Large = h_11 = 44、Medium = h_8 = 
 - 一次性动画（lock/disable/enable pulse、行进出场动画）：GPUI 无对应 CSS 动画机制，静态态已齐。
 - 激活绑定的编辑 UI（拖拽绑定）：属编辑模式里程碑，本期只移植重算与使用模式呈现。
 - 应用确认对话框：沿用此前里程碑的既定状态（未做），应用仍为工具栏点击直执。
+
+## 修复：预设列表无法滚动
+
+用户真机反馈：预设列表滚不动——底部行被裁切后无法继续向下滚（MNA 表格组展开时最明显）；同屏的皮肤列表可滚。根因不在高度链、不在尺寸数组、不在事件遮挡，而是**滚动句柄没有持久化绑定**。
+
+### 根因（代码证据）
+
+1. gpui-component 0.5.1 的 `v_virtual_list` 构造函数（`src/virtual_list.rs` 的 `virtual_list()`）在**每次调用时新建**一个 `VirtualListScrollHandle::new()`，并把内部 base div（`overflow_scroll`）`track_scroll` 到这个临时句柄上。
+2. gpui 0.2.2 的 `Interactivity::request_layout`（`src/elements/div.rs`）：**只要元素 track 了句柄，滚动偏移就只从句柄读**（`self.scroll_offset = Some(scroll_handle.0.borrow().offset.clone())`）；无句柄时才走按元素 id 持久化的 element-state 回退路径。base div 永远 track 着句柄，回退路径永远不会生效。
+3. 滚轮事件处理（同文件 paint 阶段）把 delta 累加进该偏移并 `cx.notify(current_view)` 触发重绘；重绘时 `v_virtual_list(...)` 再次被调用 → 新临时句柄偏移为 (0,0) → `VirtualList::prepaint` 按偏移 0 计算可见范围并钳制。结果是每帧都回到顶部，用户看到的是「完全滚不动」。
+4. 组件自身的标准用法（gpui-component `src/list/list.rs`）：`ListState` 把一个 `VirtualListScrollHandle` 存为字段（构造时创建一次），渲染时在 `v_virtual_list(...)` 结果上链 `.track_scroll(&scroll_handle)` 覆盖临时句柄，`Scrollbar` 也绑同一个句柄。
+5. 本壳现状：`main.rs` 全文没有任何 `ScrollHandle`/`track_scroll`（grep 为空）——视图没有句柄字段，`v_virtual_list` 调用只链了 `.size_full()`。第 5 轮移除第 4 轮的滚动条浮层时，视图里唯一的句柄也随之去掉；而滚轮路径自始未绑持久句柄。
+
+### 对照排除的嫌疑
+
+- **高度约束链**：根 → 选择器列 → body → 列表包装层的 `flex_1 + min_h_0/min_w_0` 完整，`v_virtual_list` 又链了 `.size_full()`，容器高度没有被内容撑开。
+- **尺寸数组一致性**：`rebuild_rows()` 从同一份 `rows` 派生 `row_sizes`（`rows.iter().map(|r| size(px(0.), px(r.slot)))`），一一对应；`VirtualList::request_layout` 在 `item_sizes` 变化时会重算 sizes/origins/content_size，表格展开/折叠后的总高更新没有问题。
+- **事件遮挡**：分隔条与提示面板是列表的同级 flex 子元素、不重叠；行内元素无滚轮监听。
+- **皮肤列表为何能滚**：gpui 核心 `uniform_list` 不 track 句柄，其偏移走 element-state 回退路径、按元素 id 跨帧持久化——与虚拟列表的差异正在于此。
+
+### 修法（`apps/osc-gpui/src/main.rs`）
+
+- `UseModeView` 新增字段 `preset_scroll: VirtualListScrollHandle`（构造时 `VirtualListScrollHandle::new()` 创建一次），字段注释写明上述机制与「必须持久绑定」的原因。
+- 渲染时在 `v_virtual_list(...)` 上链 `.track_scroll(&self.preset_scroll)`，与组件 `List` 的标准用法一致；未绕开虚拟化、未加额外滚动容器。
+- `load_skin` 开头把偏移复位到 (0,0)：换皮肤后列表回顶部，与原版换皮肤重渲染的行为一致（其余 `rebuild_rows` 调用点不复位，折叠/展开时滚动位置由组件钳制保持）。
+
+### 自查与验证
+
+- 滚动范围：偏移钳制上限由 `VirtualList::prepaint` 按 `content_size`（全部行 slot 高之和）计算，修后滚轮 delta 累积在持久句柄上，可达最后一行。
+- 表格展开/折叠：`row_sizes` 变化触发 sizes/origins/content_size 重算，偏移超限自动钳制，不回归。
+- 应用/行点击：未触碰事件与应用路径；仅新增句柄绑定与载入时复位。
+- `cargo fmt --all` 已跑；Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast` 均**零错误、零警告**。链接与真机滚动手感仍需用户跑 Run-GPUI.bat 验收。
