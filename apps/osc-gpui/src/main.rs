@@ -6,9 +6,19 @@
 //! migrate config → load config → init i18n → resolve osu! path
 //! (config value, else auto-detect) → scan skins → preselect last skin.
 //!
-//! Scope of this milestone: skin list, preset/group tree (read-only),
-//! preset selection, apply (single / multiple / group) with text status
-//! feedback. No edit mode.
+//! Scope of the first milestones: skin list, preset/group tree,
+//! preset selection, apply (single / multiple / group) with text
+//! status feedback.
+//!
+//! Edit-mode milestone (phase 1): the mode toggle and Ctrl+E enter a
+//! real edit mode — sidebar becomes the current-skin header + preset
+//! tree + bottom actions (preset-list.js), the main area becomes the
+//! five-tab editor (preset-editor.js). Phase 1 covers structure
+//! editing (create / delete / reorder within a parent), the basic
+//! fields (name / description / preview path) and the full save path
+//! through osc-core, with the original's unsaved-changes guard. The
+//! four action tabs list existing actions read-only; editing them is
+//! a later phase (see PREP2.md, edit-mode section).
 //!
 //! Preview milestone: the right panel is a real preview — hovering a
 //! preset row, group header, table chip or table label shows that
@@ -106,6 +116,170 @@ fn data_dir() -> PathBuf {
 struct Startup {
     config_dir: PathBuf,
     cfg: config_store::Config,
+}
+
+/// Use/edit mode (app.js `appMode`).
+#[derive(Clone, Copy, PartialEq)]
+enum AppMode {
+    Use,
+    Edit,
+}
+
+/// What the editor is editing (preset-editor.js `editData.kind`,
+/// plus the `'__new__'` sentinel for an unsaved preset).
+#[derive(Clone, PartialEq)]
+enum EditTarget {
+    None,
+    New,
+    Preset(i64),
+    Group(i64),
+}
+
+/// Editor tabs (preset-editor.js: basic / ini / files / tint / layer).
+#[derive(Clone, Copy, PartialEq)]
+enum EditTab {
+    Basic,
+    Ini,
+    Files,
+    Tint,
+    Layer,
+}
+
+/// One row of the edit-mode preset tree (preset-list.js renders the
+/// same flattened walk of rootChildren + groups).
+#[derive(Clone)]
+struct EditRow {
+    target: EditTarget, // Preset | Group only
+    depth: usize,
+    name: String,
+    is_table: bool,
+    count: usize,
+    has_children: bool,
+    collapsed: bool,
+}
+
+/// A navigation the unsaved-changes guard may have to ask about
+/// first (preset-list.js `confirmSwitchIfDirty`; the app.js mode
+/// switch has the same three-way dialog).
+#[derive(Clone)]
+enum PendingNav {
+    Select(EditTarget),
+    NewPreset { parent: Option<i64> },
+    ExitToUse,
+}
+
+/// View-level modal (the original's dialogs): the new-group name
+/// prompt, the unsaved-changes guard, the preset delete confirm.
+enum Modal {
+    NamePrompt {
+        table: bool,
+        input: Entity<InputState>,
+    },
+    ConfirmDirty {
+        pending: PendingNav,
+    },
+    ConfirmDeletePreset {
+        id: i64,
+        name: String,
+    },
+}
+
+/// The five empty action arrays (preset-editor.js `emptyActions()`).
+fn empty_actions() -> Value {
+    serde_json::json!({
+        "skinIni": [], "fileCopies": [], "fileDeletes": [],
+        "fileTints": [], "fileLayers": []
+    })
+}
+
+/// Flatten the scan data into edit-tree rows, honouring the local
+/// collapsed set (preset-list.js's recursive tree render).
+fn build_edit_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<EditRow> {
+    let groups: HashMap<i64, &Value> = data["groups"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|g| g["id"].as_i64().map(|id| (id, g)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let pnames: HashMap<i64, String> = data["presets"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| {
+                    p["id"].as_i64().map(|id| {
+                        let name = p["meta"]["name"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| {
+                                osc_core::i18n::t(
+                                    "preset.fallback_name",
+                                    &[("id", &id.to_string())],
+                                )
+                            });
+                        (id, name)
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    fn walk(
+        children: &Value,
+        depth: usize,
+        groups: &HashMap<i64, &Value>,
+        pnames: &HashMap<i64, String>,
+        collapsed: &HashSet<i64>,
+        out: &mut Vec<EditRow>,
+    ) {
+        let Some(arr) = children.as_array() else {
+            return;
+        };
+        for c in arr {
+            let Some(id) = c["id"].as_i64() else { continue };
+            match c["type"].as_str() {
+                Some("preset") => out.push(EditRow {
+                    target: EditTarget::Preset(id),
+                    depth,
+                    name: pnames.get(&id).cloned().unwrap_or_default(),
+                    is_table: false,
+                    count: 0,
+                    has_children: false,
+                    collapsed: false,
+                }),
+                Some("group") => {
+                    let Some(g) = groups.get(&id) else { continue };
+                    let kids = &g["children"];
+                    let count = kids.as_array().map_or(0, |a| a.len());
+                    let is_collapsed = collapsed.contains(&id);
+                    out.push(EditRow {
+                        target: EditTarget::Group(id),
+                        depth,
+                        name: g["name"].as_str().unwrap_or("").to_string(),
+                        is_table: g["type"].as_str() == Some("table"),
+                        count,
+                        has_children: count > 0,
+                        collapsed: is_collapsed,
+                    });
+                    if !is_collapsed {
+                        walk(kids, depth + 1, groups, pnames, collapsed, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(
+        &data["rootChildren"],
+        0,
+        &groups,
+        &pnames,
+        collapsed,
+        &mut out,
+    );
+    out
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -875,6 +1049,35 @@ struct UseModeView {
     /// Slot sizes for the virtualised preset list, kept in sync with
     /// `rows` by rebuild_rows().
     row_sizes: Rc<Vec<Size<Pixels>>>,
+    // ── Edit mode (preset-list.js + preset-editor.js) ────────────
+    mode: AppMode,
+    edit_target: EditTarget,
+    edit_tab: EditTab,
+    /// Full loaded blob of the target: for a preset, `load_preset`'s
+    /// return; for a group, a synthesized `{meta, actions}` value.
+    /// Saves merge the basic fields into it so unknown fields
+    /// survive, and the read-only action tabs render from it.
+    edit_loaded: Option<Value>,
+    /// Whether the group target is a table group (full tab set);
+    /// plain groups get the basic tab only. Unused for presets.
+    edit_is_table: bool,
+    /// Parent group for a not-yet-saved preset (`None` = root).
+    edit_new_parent: Option<i64>,
+    edit_name: Entity<InputState>,
+    edit_desc: Entity<InputState>,
+    edit_preview_path: Entity<InputState>,
+    /// (name, description, previewPath) as loaded / last saved.
+    /// Dirty ⇔ the inputs differ from this snapshot — comparing
+    /// values instead of flagging every Change event makes
+    /// programmatic loads clean by construction.
+    edit_snapshot: (String, String, String),
+    edit_dirty: bool,
+    edit_rows: Vec<EditRow>,
+    edit_collapsed: HashSet<i64>,
+    /// Decoded thumbnail of the target's preview image (basic tab).
+    edit_thumb: Option<Arc<RenderImage>>,
+    edit_thumb_gen: u64,
+    modal: Option<Modal>,
     /// Persistent scroll handle for the preset list. This MUST live
     /// in the view and be bound via `track_scroll`: gpui-component's
     /// `v_virtual_list` constructor creates a throwaway handle per
@@ -946,16 +1149,44 @@ impl UseModeView {
         window_native::ensure_titlebar_subclass(window);
         let skin_search = cx
             .new(|cx| InputState::new(window, cx).placeholder(ui_text::text("sidebar.searchSkin")));
-        let subscriptions =
-            vec![
-                cx.subscribe(&skin_search, |this, state, event: &InputEvent, cx| {
+        let edit_name = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui_text::text("preset.namePlaceholder"))
+        });
+        let edit_desc = cx.new(|cx| {
+            InputState::new(window, cx)
+                .multi_line(true)
+                .placeholder(ui_text::text("preset.descPlaceholder"))
+        });
+        let edit_preview_path = cx.new(|cx| InputState::new(window, cx));
+        let subscriptions = vec![
+            cx.subscribe(&skin_search, |this, state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.skin_query = state.read(cx).value().to_string();
+                    this.refilter();
+                    cx.notify();
+                }
+            }),
+            // Any real edit of a basic field re-evaluates the dirty
+            // flag against the loaded snapshot (see `edit_snapshot`).
+            cx.subscribe(&edit_name, |this, _state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.refresh_edit_dirty(cx);
+                }
+            }),
+            cx.subscribe(&edit_desc, |this, _state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.refresh_edit_dirty(cx);
+                }
+            }),
+            cx.subscribe(
+                &edit_preview_path,
+                |this, _state, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
-                        this.skin_query = state.read(cx).value().to_string();
-                        this.refilter();
-                        cx.notify();
+                        this.refresh_edit_dirty(cx);
                     }
-                }),
-            ];
+                },
+            ),
+        ];
         let mut this = Self {
             config_dir: startup.config_dir,
             cfg: startup.cfg,
@@ -986,6 +1217,22 @@ impl UseModeView {
             skin_query: String::new(),
             filtered_skins: Vec::new(),
             row_sizes: Rc::new(Vec::new()),
+            mode: AppMode::Use,
+            edit_target: EditTarget::None,
+            edit_tab: EditTab::Basic,
+            edit_loaded: None,
+            edit_is_table: false,
+            edit_new_parent: None,
+            edit_name,
+            edit_desc,
+            edit_preview_path,
+            edit_snapshot: (String::new(), String::new(), String::new()),
+            edit_dirty: false,
+            edit_rows: Vec::new(),
+            edit_collapsed: HashSet::new(),
+            edit_thumb: None,
+            edit_thumb_gen: 0,
+            modal: None,
             preset_scroll: VirtualListScrollHandle::new(),
             pv_target: None,
             pv_media: PvMedia::Placeholder,
@@ -1830,6 +2077,12 @@ impl UseModeView {
         self.skin_search.update(cx, |state, cx| {
             state.set_placeholder(ui_text::text("sidebar.searchSkin"), window, cx)
         });
+        self.edit_name.update(cx, |state, cx| {
+            state.set_placeholder(ui_text::text("preset.namePlaceholder"), window, cx)
+        });
+        self.edit_desc.update(cx, |state, cx| {
+            state.set_placeholder(ui_text::text("preset.descPlaceholder"), window, cx)
+        });
         cx.notify();
     }
 
@@ -1860,6 +2113,634 @@ impl UseModeView {
         cx.notify();
     }
 
+    // ── Edit mode ────────────────────────────────────────────────
+
+    fn rebuild_edit_rows(&mut self) {
+        self.edit_rows = match &self.skin_data {
+            Some(data) => build_edit_rows(data, &self.edit_collapsed),
+            None => Vec::new(),
+        };
+    }
+
+    /// Re-scan the current skin and rebuild every derived list,
+    /// without touching selections (the post-save refresh; the
+    /// original re-runs `scanPresets` the same way).
+    fn refresh_skin_data(&mut self, cx: &mut Context<Self>) {
+        let Some(sp) = self.skin_path.clone() else {
+            return;
+        };
+        let data = osc_core::preset_manager::scan_skin(&sp);
+        self.accent_hue = data["accentHue"]
+            .as_f64()
+            .map(|h| h as f32)
+            .unwrap_or(DEFAULT_ACCENT_HUE);
+        self.custom_text1 = data["customText1"].as_str().unwrap_or("").to_string();
+        self.custom_text2 = data["customText2"].as_str().unwrap_or("").to_string();
+        self.skin_data = Some(data);
+        self.refresh_activation_view();
+        self.rebuild_rows();
+        self.rebuild_edit_rows();
+        cx.notify();
+    }
+
+    fn edit_values(&self, cx: &Context<Self>) -> (String, String, String) {
+        (
+            self.edit_name.read(cx).value().to_string(),
+            self.edit_desc.read(cx).value().to_string(),
+            self.edit_preview_path.read(cx).value().to_string(),
+        )
+    }
+
+    fn refresh_edit_dirty(&mut self, cx: &mut Context<Self>) {
+        if self.edit_target != EditTarget::None {
+            self.edit_dirty = self.edit_values(cx) != self.edit_snapshot;
+        }
+        cx.notify();
+    }
+
+    /// Load a target into the editor (preset-editor.js's
+    /// loadPresetIntoEditor / loadGroupIntoEditor / resetNew). The
+    /// snapshot is set BEFORE the input values so the loads read as
+    /// clean. Only a new preset forces the basic tab; other targets
+    /// keep the active tab, like the original's re-render.
+    fn load_edit_target(
+        &mut self,
+        target: EditTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if target == EditTarget::New {
+            self.edit_tab = EditTab::Basic;
+        }
+        self.edit_target = target.clone();
+        let (name, desc, pv) = match &target {
+            EditTarget::None => {
+                self.edit_loaded = None;
+                self.edit_is_table = false;
+                (String::new(), String::new(), String::new())
+            }
+            EditTarget::New => {
+                self.edit_loaded = Some(serde_json::json!({
+                    "meta": {}, "actions": empty_actions()
+                }));
+                self.edit_is_table = false;
+                (String::new(), String::new(), String::new())
+            }
+            EditTarget::Preset(id) => {
+                self.edit_is_table = false;
+                match self
+                    .skin_path
+                    .clone()
+                    .and_then(|sp| osc_core::preset_manager::load_preset(&sp, *id))
+                {
+                    Some(v) => {
+                        let t = (
+                            v["meta"]["name"].as_str().unwrap_or("").to_string(),
+                            v["meta"]["description"].as_str().unwrap_or("").to_string(),
+                            v["meta"]["previewPath"].as_str().unwrap_or("").to_string(),
+                        );
+                        self.edit_loaded = Some(v);
+                        t
+                    }
+                    None => {
+                        self.edit_loaded = None;
+                        (String::new(), String::new(), String::new())
+                    }
+                }
+            }
+            EditTarget::Group(id) => {
+                let g = self.skin_data.as_ref().and_then(|d| {
+                    d["groups"]
+                        .as_array()?
+                        .iter()
+                        .find(|g| g["id"].as_i64() == Some(*id))
+                        .cloned()
+                });
+                match g {
+                    Some(g) => {
+                        self.edit_is_table = g["type"].as_str() == Some("table");
+                        let mut meta = serde_json::Map::new();
+                        meta.insert(
+                            "name".into(),
+                            Value::String(g["name"].as_str().unwrap_or("").to_string()),
+                        );
+                        meta.insert(
+                            "description".into(),
+                            Value::String(g["description"].as_str().unwrap_or("").to_string()),
+                        );
+                        meta.insert(
+                            "previewPath".into(),
+                            Value::String(g["previewPath"].as_str().unwrap_or("").to_string()),
+                        );
+                        for k in ["previewKind", "previewFrames", "previewFps"] {
+                            if let Some(v) = g.get(k) {
+                                if !v.is_null() {
+                                    meta.insert(k.into(), v.clone());
+                                }
+                            }
+                        }
+                        let actions = if g["actions"].is_object() {
+                            g["actions"].clone()
+                        } else {
+                            empty_actions()
+                        };
+                        let t = (
+                            meta["name"].as_str().unwrap_or("").to_string(),
+                            meta["description"].as_str().unwrap_or("").to_string(),
+                            meta["previewPath"].as_str().unwrap_or("").to_string(),
+                        );
+                        self.edit_loaded = Some(Value::Object({
+                            let mut m = serde_json::Map::new();
+                            m.insert("meta".into(), Value::Object(meta));
+                            m.insert("actions".into(), actions);
+                            m
+                        }));
+                        t
+                    }
+                    None => {
+                        self.edit_loaded = None;
+                        self.edit_is_table = false;
+                        (String::new(), String::new(), String::new())
+                    }
+                }
+            }
+        };
+        self.edit_snapshot = (name.clone(), desc.clone(), pv.clone());
+        self.edit_dirty = false;
+        self.edit_name
+            .update(cx, |s, cx| s.set_value(name, window, cx));
+        self.edit_desc
+            .update(cx, |s, cx| s.set_value(desc, window, cx));
+        self.edit_preview_path
+            .update(cx, |s, cx| s.set_value(pv.clone(), window, cx));
+        // Basic-tab thumbnail of the preview image, decoded in the
+        // background under a generation guard (preview.rs pipeline).
+        self.edit_thumb = None;
+        self.edit_thumb_gen += 1;
+        if !pv.is_empty() {
+            if let Some(sp) = self.skin_path.clone() {
+                let gen = self.edit_thumb_gen;
+                let abs = PathBuf::from(sp).join(&pv);
+                cx.spawn(async move |this, cx| {
+                    let img = cx
+                        .background_executor()
+                        .spawn(async move { preview::decode_preview_image(&abs, None) })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.edit_thumb_gen == gen {
+                            this.edit_thumb = img;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Save the current target through osc-core (preset-editor.js
+    /// `doSave` / `doSaveGroup`). The Input states are the source of
+    /// truth, so the original's blur-to-commit step has no analogue
+    /// here. Returns success so the dirty guard can proceed.
+    fn do_save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(sp) = self.skin_path.clone() else {
+            return false;
+        };
+        let (name_raw, desc, pv) = self.edit_values(cx);
+        let name = name_raw.trim().to_string();
+        let is_group = matches!(self.edit_target, EditTarget::Group(_));
+        if name.is_empty() {
+            self.set_status(
+                ui_text::text(if is_group {
+                    "group.nameRequired"
+                } else {
+                    "preset.nameRequired"
+                }),
+                true,
+            );
+            cx.notify();
+            return false;
+        }
+        let target = self.edit_target.clone();
+        let loaded = self.edit_loaded.clone();
+        let new_parent = self.edit_new_parent;
+        let result: Result<EditTarget, String> = (|| {
+            match target {
+                EditTarget::Preset(id) => {
+                    let mut data = loaded.unwrap_or_else(|| serde_json::json!({}));
+                    data["meta"]["name"] = Value::String(name);
+                    data["meta"]["description"] = Value::String(desc);
+                    if pv.is_empty() {
+                        // Image kind drops stale sequence fields
+                        // (doSave's explicit delete).
+                        data["meta"]["previewPath"] = Value::String(String::new());
+                        if let Some(m) = data["meta"].as_object_mut() {
+                            m.remove("previewKind");
+                            m.remove("previewFrames");
+                            m.remove("previewFps");
+                        }
+                    } else {
+                        data["meta"]["previewPath"] = Value::String(pv);
+                    }
+                    osc_core::preset_manager::save_preset(&sp, Some(id), &data)
+                        .map(|_| EditTarget::Preset(id))
+                }
+                EditTarget::New => {
+                    let data = serde_json::json!({
+                        "meta": {"name": name, "description": desc, "previewPath": pv},
+                        "actions": empty_actions()
+                    });
+                    let id = osc_core::preset_manager::save_preset(&sp, None, &data)?;
+                    if let Some(parent) = new_parent {
+                        osc_core::preset_manager::move_preset(&sp, id, Some(parent), None)?;
+                    }
+                    Ok(EditTarget::Preset(id))
+                }
+                EditTarget::Group(id) => {
+                    let orig = loaded
+                        .as_ref()
+                        .and_then(|v| v["meta"]["name"].as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if name != orig {
+                        osc_core::preset_manager::rename_group(&sp, id, &name)?;
+                    }
+                    osc_core::preset_manager::set_group_description(&sp, id, &desc)?;
+                    let meta = loaded.as_ref().map(|v| &v["meta"]);
+                    let kind = meta
+                        .and_then(|m| m["previewKind"].as_str())
+                        .map(str::to_string);
+                    let frames: Option<Vec<String>> = meta.and_then(|m| {
+                        m["previewFrames"].as_array().map(|a| {
+                            a.iter()
+                                .filter_map(|f| f.as_str().map(str::to_string))
+                                .collect()
+                        })
+                    });
+                    let fps = meta
+                        .and_then(|m| m["previewFps"].as_i64())
+                        .map(|f| f as i32);
+                    osc_core::preset_manager::set_group_preview(
+                        &sp,
+                        id,
+                        if pv.is_empty() { None } else { Some(&pv) },
+                        kind.as_deref(),
+                        frames,
+                        fps,
+                    )?;
+                    Ok(EditTarget::Group(id))
+                }
+                EditTarget::None => Ok(EditTarget::None),
+            }
+        })();
+        match result {
+            Ok(saved) => {
+                self.set_status(
+                    ui_text::text(if is_group {
+                        "group.saved"
+                    } else {
+                        "preset.saved"
+                    }),
+                    false,
+                );
+                self.refresh_skin_data(cx);
+                self.load_edit_target(saved, window, cx);
+                true
+            }
+            Err(e) => {
+                self.set_status(
+                    ui_text::text_with(
+                        if is_group {
+                            "group.saveFailed"
+                        } else {
+                            "preset.saveFailed"
+                        },
+                        &[("msg", &e)],
+                    ),
+                    true,
+                );
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    /// The unsaved-changes guard (confirmSwitchIfDirty): an unsaved
+    /// NEW preset has nothing on disk and is discarded silently;
+    /// anything else dirty asks first.
+    fn nav_with_guard(&mut self, nav: PendingNav, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit_dirty {
+            if matches!(self.edit_target, EditTarget::New) {
+                self.edit_dirty = false;
+            } else {
+                self.modal = Some(Modal::ConfirmDirty { pending: nav });
+                cx.notify();
+                return;
+            }
+        }
+        self.execute_nav(nav, window, cx);
+    }
+
+    fn execute_nav(&mut self, nav: PendingNav, window: &mut Window, cx: &mut Context<Self>) {
+        match nav {
+            PendingNav::Select(t) => self.load_edit_target(t, window, cx),
+            PendingNav::NewPreset { parent } => {
+                self.edit_new_parent = parent;
+                self.load_edit_target(EditTarget::New, window, cx);
+            }
+            PendingNav::ExitToUse => {
+                self.mode = AppMode::Use;
+                if let Some(name) = self.selected_skin.clone() {
+                    self.load_skin(&name, cx);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn parent_of_preset(&self, pid: i64) -> Option<i64> {
+        self.skin_data.as_ref()?["groups"]
+            .as_array()?
+            .iter()
+            .find_map(|g| {
+                g["children"].as_array().and_then(|kids| {
+                    kids.iter()
+                        .any(|c| {
+                            c["type"].as_str() == Some("preset") && c["id"].as_i64() == Some(pid)
+                        })
+                        .then(|| g["id"].as_i64())
+                        .flatten()
+                })
+            })
+    }
+
+    fn parent_of_group(&self, gid: i64) -> Option<i64> {
+        self.skin_data.as_ref()?["groups"]
+            .as_array()?
+            .iter()
+            .find_map(|g| {
+                g["children"].as_array().and_then(|kids| {
+                    kids.iter()
+                        .any(|c| {
+                            c["type"].as_str() == Some("group") && c["id"].as_i64() == Some(gid)
+                        })
+                        .then(|| g["id"].as_i64())
+                        .flatten()
+                })
+            })
+    }
+
+    /// Where a new item goes (buildBottomActions' parent rule,
+    /// phase-1 simplification — see PREP2.md): inside the selected
+    /// group, at the selected preset's level, else root.
+    fn current_parent_for_new(&self) -> Option<i64> {
+        match self.edit_target {
+            EditTarget::Group(g) => Some(g),
+            EditTarget::Preset(p) => self.parent_of_preset(p),
+            _ => None,
+        }
+    }
+
+    fn request_new_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = self.current_parent_for_new();
+        self.nav_with_guard(PendingNav::NewPreset { parent }, window, cx);
+    }
+
+    fn open_name_prompt(&mut self, table: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui_text::text("group.namePlaceholder"))
+        });
+        let fh = input.read(cx).focus_handle(cx);
+        window.focus(&fh);
+        self.modal = Some(Modal::NamePrompt { table, input });
+        cx.notify();
+    }
+
+    fn confirm_name_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Modal::NamePrompt { table, input }) = &self.modal else {
+            return;
+        };
+        let table = *table;
+        let name = input.read(cx).value().trim().to_string();
+        self.modal = None;
+        if name.is_empty() {
+            cx.notify();
+            return;
+        }
+        let Some(sp) = self.skin_path.clone() else {
+            return;
+        };
+        let parent = self.current_parent_for_new();
+        match osc_core::preset_manager::add_group(
+            &sp,
+            &name,
+            parent,
+            if table { "table" } else { "" },
+        ) {
+            Ok(id) => {
+                self.set_status(
+                    ui_text::text_with(
+                        if table {
+                            "group.createdTable"
+                        } else {
+                            "group.created"
+                        },
+                        &[("name", &name)],
+                    ),
+                    false,
+                );
+                self.refresh_skin_data(cx);
+                self.load_edit_target(EditTarget::Group(id), window, cx);
+            }
+            Err(e) => {
+                self.set_status(
+                    ui_text::text_with("group.createFailed", &[("msg", &e)]),
+                    true,
+                );
+                cx.notify();
+            }
+        }
+    }
+
+    /// Delete the current target. A preset asks first (doDelete's
+    /// confirm); a group is deleted recursively at once, matching
+    /// the sidebar delete zone's no-confirm behaviour, and reports
+    /// the subtree counts.
+    fn request_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sp) = self.skin_path.clone() else {
+            return;
+        };
+        match self.edit_target.clone() {
+            EditTarget::Preset(id) => {
+                let name = self
+                    .edit_loaded
+                    .as_ref()
+                    .and_then(|v| v["meta"]["name"].as_str().map(str::to_string))
+                    .unwrap_or_else(|| {
+                        osc_core::i18n::t("preset.fallback_name", &[("id", &id.to_string())])
+                    });
+                self.modal = Some(Modal::ConfirmDeletePreset { id, name });
+                cx.notify();
+            }
+            EditTarget::Group(id) => {
+                match osc_core::preset_manager::delete_group_recursive(&sp, id) {
+                    Ok(res) => {
+                        let presets = res["deletedPresets"].as_i64().unwrap_or(0).to_string();
+                        let groups = res["deletedGroups"].as_i64().unwrap_or(0).to_string();
+                        self.set_status(
+                            ui_text::text_with(
+                                "group.deletedRecursive",
+                                &[("presets", &presets), ("groups", &groups)],
+                            ),
+                            false,
+                        );
+                        self.refresh_skin_data(cx);
+                        self.load_edit_target(EditTarget::None, window, cx);
+                    }
+                    Err(e) => {
+                        self.set_status(
+                            ui_text::text_with("group.deleteFailed", &[("msg", &e)]),
+                            true,
+                        );
+                        cx.notify();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn confirm_delete_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Modal::ConfirmDeletePreset { id, .. }) = &self.modal else {
+            return;
+        };
+        let id = *id;
+        self.modal = None;
+        let Some(sp) = self.skin_path.clone() else {
+            return;
+        };
+        osc_core::preset_manager::delete_presets(&sp, &[id]);
+        self.set_status(ui_text::text("preset.deletedToast"), false);
+        self.refresh_skin_data(cx);
+        self.load_edit_target(EditTarget::None, window, cx);
+    }
+
+    /// Reorder the current target within its parent (the drag
+    /// equivalent for phase 1; same `reorder_children` API the
+    /// original's drop handler uses).
+    fn move_target(&mut self, dir: i32, cx: &mut Context<Self>) {
+        let (kind, id, parent) = match self.edit_target {
+            EditTarget::Preset(id) => ("preset", id, self.parent_of_preset(id)),
+            EditTarget::Group(id) => ("group", id, self.parent_of_group(id)),
+            _ => return,
+        };
+        let Some(data) = &self.skin_data else { return };
+        let children: Vec<osc_core::preset_manager::ChildRef> = match parent {
+            None => &data["rootChildren"],
+            Some(pid) => &data["groups"]
+                .as_array()
+                .and_then(|a| a.iter().find(|g| g["id"].as_i64() == Some(pid)))
+                .map(|g| &g["children"])
+                .unwrap_or(&Value::Null),
+        }
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| {
+                    Some(osc_core::preset_manager::ChildRef {
+                        kind: c["type"].as_str()?.to_string(),
+                        id: c["id"].as_i64()?,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+        let Some(pos) = children.iter().position(|c| c.kind == kind && c.id == id) else {
+            return;
+        };
+        let other = pos as i32 + dir;
+        if other < 0 || other as usize >= children.len() {
+            return;
+        }
+        let mut order = children;
+        order.swap(pos, other as usize);
+        let Some(sp) = self.skin_path.clone() else {
+            return;
+        };
+        match osc_core::preset_manager::reorder_children(&sp, parent, order) {
+            Ok(()) => self.refresh_skin_data(cx),
+            Err(e) => {
+                self.set_status(ui_text::text_with("group.moveFailed", &[("msg", &e)]), true);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Toolbar button / Ctrl+E (app.js btnToggleMode handler):
+    /// entering edit mode loads the single use-mode selection if
+    /// there is one; leaving goes through the dirty guard.
+    fn request_toggle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_skin.is_none() {
+            return;
+        }
+        match self.mode {
+            AppMode::Use => {
+                self.mode = AppMode::Edit;
+                self.rebuild_edit_rows();
+                let initial = if self.selected_presets.len() == 1 {
+                    EditTarget::Preset(*self.selected_presets.iter().next().unwrap())
+                } else {
+                    EditTarget::None
+                };
+                self.load_edit_target(initial, window, cx);
+            }
+            AppMode::Edit => self.nav_with_guard(PendingNav::ExitToUse, window, cx),
+        }
+    }
+
+    fn handle_edit_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input_focused = [&self.edit_name, &self.edit_desc, &self.edit_preview_path]
+            .iter()
+            .any(|e| e.read(cx).focus_handle(cx).is_focused(window));
+        // Escape clears the editor selection (through the guard);
+        // while typing it keeps the input's own behaviour.
+        if ev.keystroke.key == "escape" {
+            if input_focused {
+                return;
+            }
+            if self.edit_target != EditTarget::None {
+                self.nav_with_guard(PendingNav::Select(EditTarget::None), window, cx);
+            }
+            return;
+        }
+        if self.selected_skin.is_none() {
+            return;
+        }
+        match self.match_action(ev) {
+            Some("toggle-mode") => {
+                if !input_focused {
+                    self.request_toggle_mode(window, cx);
+                }
+            }
+            Some("save") => {
+                self.do_save_edit(window, cx);
+            }
+            Some("new-preset") => self.request_new_preset(window, cx),
+            Some("new-group") => self.open_name_prompt(false, window, cx),
+            Some("new-table-group") => self.open_name_prompt(true, window, cx),
+            // "refresh" is inert in edit mode (actionRefresh), and
+            // Space-apply reads saved state behind its own dirty
+            // dialog in the original — not part of phase 1.
+            _ => {}
+        }
+    }
+
     // ── In-app keyboard shortcuts ────────────────────────────────────
     // Verified against the original: shortcuts.js DEFAULTS (bindings
     // user-customisable via config shortcut_bindings) + the app.js
@@ -1880,6 +2761,10 @@ impl UseModeView {
             "refresh" => Some("Ctrl+R".to_string()),
             "toggle-mode" => Some("Ctrl+E".to_string()),
             "apply" => Some("Space".to_string()),
+            "save" => Some("Ctrl+S".to_string()),
+            "new-preset" => Some("Ctrl+N".to_string()),
+            "new-group" => Some("Ctrl+G".to_string()),
+            "new-table-group" => Some("Ctrl+Shift+G".to_string()),
             _ => None,
         }
     }
@@ -1925,10 +2810,21 @@ impl UseModeView {
 
     fn match_action(&self, ev: &KeyDownEvent) -> Option<&'static str> {
         let norm = Self::normalize_binding(&Self::key_event_string(ev)?);
-        for id in ["refresh", "toggle-mode", "apply"] {
+        let ids: &[&'static str] = match self.mode {
+            AppMode::Use => &["refresh", "toggle-mode", "apply"],
+            AppMode::Edit => &[
+                "refresh",
+                "toggle-mode",
+                "save",
+                "new-preset",
+                "new-group",
+                "new-table-group",
+            ],
+        };
+        for id in ids {
             if let Some(bound) = self.binding_for(id) {
                 if Self::normalize_binding(&bound) == norm {
-                    return Some(id);
+                    return Some(*id);
                 }
             }
         }
@@ -1936,6 +2832,25 @@ impl UseModeView {
     }
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A modal swallows program keys; Escape dismisses it (the
+        // prompt's input keeps its own editing keys — those are
+        // handled by the input before this routing sees them).
+        if self.modal.is_some() {
+            if ev.keystroke.key == "escape" {
+                self.modal = None;
+                cx.notify();
+            } else if ev.keystroke.key == "enter"
+                && matches!(self.modal, Some(Modal::NamePrompt { .. }))
+            {
+                // The name prompt confirms on Enter (promptNewGroupName).
+                self.confirm_name_prompt(window, cx);
+            }
+            return;
+        }
+        if self.mode == AppMode::Edit {
+            self.handle_edit_key_down(ev, window, cx);
+            return;
+        }
         let search_focused = self
             .skin_search
             .read(cx)
@@ -1981,7 +2896,7 @@ impl UseModeView {
             }
             Some("toggle-mode") => {
                 if !search_focused {
-                    self.not_implemented(cx);
+                    self.request_toggle_mode(window, cx);
                 }
             }
             _ => {}
@@ -2139,6 +3054,855 @@ impl UseModeView {
     /// One skin row (36px — the skin list is a uniform_list, so
     /// every row must share one height). The body is the
     /// pre-virtualisation row rendering, unchanged.
+    fn render_edit_row(&mut self, ix: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let row = self.edit_rows[ix].clone();
+        let hue = self.accent_hue;
+        let selected = self.edit_target == row.target;
+        let gid = match row.target {
+            EditTarget::Group(g) => Some(g),
+            _ => None,
+        };
+        let mut el = div()
+            .id(usize::MAX - ix) // unique per row, disjoint from skin-row ids
+            .flex()
+            .items_center()
+            .h(px(32.))
+            .w_full()
+            .pl(px(8. + row.depth as f32 * 14.))
+            .pr(px(8.))
+            .gap(px(4.))
+            .cursor_pointer()
+            .when(selected, |el| el.bg(accent_bg(hue)))
+            .when(!selected, |el| el.hover(|el| el.bg(bg_hover())));
+        if row.has_children {
+            let icon_name = if row.collapsed {
+                "caret-right"
+            } else {
+                "caret-down"
+            };
+            el = el.child(
+                div()
+                    .id(("edit-caret", ix))
+                    .flex_none()
+                    .size(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(move |this, _ev, _window, cx| {
+                        cx.stop_propagation();
+                        if let Some(g) = gid {
+                            if !this.edit_collapsed.remove(&g) {
+                                this.edit_collapsed.insert(g);
+                            }
+                            this.rebuild_edit_rows();
+                            cx.notify();
+                        }
+                    }))
+                    .child(icon(icon_name, 11., text_muted())),
+            );
+        } else {
+            el = el.child(div().flex_none().size(px(16.)));
+        }
+        el = el.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(text_primary())
+                .child(row.name.clone()),
+        );
+        if row.is_table {
+            el = el.child(
+                div()
+                    .flex_none()
+                    .px(px(5.))
+                    .py(px(1.))
+                    .rounded(px(3.))
+                    .border_1()
+                    .border_color(border_color())
+                    .text_size(px(10.))
+                    .text_color(text_muted())
+                    .child(ui_text::text("group.tableGroup")),
+            );
+        }
+        if gid.is_some() {
+            el = el.child(count_label(row.count));
+        }
+        let target = row.target.clone();
+        el.on_click(cx.listener(move |this, _ev, window, cx| {
+            this.nav_with_guard(PendingNav::Select(target.clone()), window, cx);
+        }))
+        .into_any_element()
+    }
+
+    fn render_edit_sidebar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let hue = self.accent_hue;
+        let skin_name = self.selected_skin.clone().unwrap_or_default();
+        let preset_count = self
+            .skin_data
+            .as_ref()
+            .and_then(|d| d["presets"].as_array().map(|a| a.len()))
+            .unwrap_or(0);
+        let save_enabled = self.edit_dirty || self.edit_target == EditTarget::New;
+        let has_target = !matches!(self.edit_target, EditTarget::None | EditTarget::New);
+        let side_btn = |id: &'static str, label: String| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w_full()
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(4.))
+                .bg(bg_tertiary())
+                .border_1()
+                .border_color(border_color())
+                .text_size(px(12.))
+                .text_color(text_primary())
+                .cursor_pointer()
+                .hover(|el| el.bg(bg_hover()))
+                .child(label)
+        };
+        let mut save_btn = div()
+            .id("btn-save-edit")
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_1()
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(4.))
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _ev, window, cx| {
+                this.do_save_edit(window, cx);
+            }))
+            .child(ui_text::text("group.savePreset"));
+        if save_enabled {
+            save_btn = save_btn
+                .bg(accent(hue))
+                .text_color(on_accent())
+                .hover(|el| el.bg(accent_bg_strong(hue)));
+        } else {
+            save_btn = save_btn
+                .bg(bg_tertiary())
+                .border_1()
+                .border_color(border_color())
+                .text_color(text_primary())
+                .opacity(0.4);
+        }
+        let move_btn = |id: &'static str, glyph: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(34.))
+                .py(px(6.))
+                .rounded(px(4.))
+                .bg(bg_tertiary())
+                .border_1()
+                .border_color(border_color())
+                .text_size(px(12.))
+                .text_color(text_primary())
+                .cursor_pointer()
+                .hover(|el| el.bg(bg_hover()))
+                .child(glyph)
+        };
+        let mut bottom = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(8.))
+            .p(px(12.))
+            .border_t_1()
+            .border_color(border_color())
+            .child(
+                side_btn("btn-new-preset-edit", ui_text::text("group.newPreset")).on_click(
+                    cx.listener(|this, _ev, window, cx| this.request_new_preset(window, cx)),
+                ),
+            )
+            .child(
+                side_btn("btn-new-group-edit", ui_text::text("group.newGroup")).on_click(
+                    cx.listener(|this, _ev, window, cx| this.open_name_prompt(false, window, cx)),
+                ),
+            )
+            .child(
+                side_btn("btn-new-table-edit", ui_text::text("group.newTableGroup")).on_click(
+                    cx.listener(|this, _ev, window, cx| this.open_name_prompt(true, window, cx)),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(save_btn)
+                    .child(
+                        move_btn("btn-move-up", "↑").on_click(
+                            cx.listener(|this, _ev, _window, cx| this.move_target(-1, cx)),
+                        ),
+                    )
+                    .child(
+                        move_btn("btn-move-down", "↓").on_click(
+                            cx.listener(|this, _ev, _window, cx| this.move_target(1, cx)),
+                        ),
+                    ),
+            );
+        if has_target {
+            bottom = bottom.child(
+                div()
+                    .id("btn-delete-edit")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(danger())
+                    .text_size(px(12.))
+                    .text_color(danger())
+                    .cursor_pointer()
+                    .hover(|el| el.bg(danger_important()))
+                    .on_click(cx.listener(|this, _ev, window, cx| this.request_delete(window, cx)))
+                    .child(ui_text::text("dialog.globalClear")),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .w(px(280.))
+            .flex_none()
+            .h_full()
+            .bg(bg_secondary())
+            .border_r_1()
+            .border_color(border_color())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .px(px(14.))
+                    .pt(px(10.))
+                    .pb(px(8.))
+                    .border_b_1()
+                    .border_color(border_color())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(icon("folder", 13., text_muted()))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text_muted())
+                                    .child(ui_text::text("sidebar.currentSkin").to_uppercase()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .mt(px(4.))
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_primary())
+                            .child(skin_name),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_none()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_muted())
+                            .child(ui_text::text("sidebar.presets").to_uppercase()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_muted())
+                            .child(format!("({preset_count})")),
+                    ),
+            )
+            .child(
+                div().flex_1().min_h_0().w_full().pt(px(4.)).child(
+                    uniform_list(
+                        "edit-tree",
+                        self.edit_rows.len(),
+                        cx.processor(|this, range: Range<usize>, _window, cx| {
+                            range
+                                .map(|ix| this.render_edit_row(ix, cx))
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .size_full(),
+                ),
+            )
+            .child(bottom)
+            .into_any_element()
+    }
+
+    /// Read-only summary lines of one action array (phase 1: the
+    /// action tabs show what a preset/group already contains;
+    /// editing arrives in later phases).
+    fn action_lines(&self, tab: EditTab) -> Vec<String> {
+        let Some(loaded) = &self.edit_loaded else {
+            return Vec::new();
+        };
+        let a = &loaded["actions"];
+        let arr = |k: &str| a[k].as_array().cloned().unwrap_or_default();
+        let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
+        match tab {
+            EditTab::Ini => arr("skinIni")
+                .iter()
+                .map(|e| {
+                    let mut line =
+                        format!("[{}] {} = {}", s(e, "section"), s(e, "key"), s(e, "value"));
+                    if let Some(mk) = e["maniaKeys"].as_i64() {
+                        line = format!("[Mania {mk}K] {} = {}", s(e, "key"), s(e, "value"));
+                    }
+                    if e["_delete"].as_bool() == Some(true) {
+                        line = format!("{} — {}", line, ui_text::text("ini.tagDelete"));
+                    }
+                    line
+                })
+                .collect(),
+            EditTab::Files => {
+                let mut out: Vec<String> = arr("fileCopies")
+                    .iter()
+                    .map(|e| {
+                        let dst = s(e, "destination");
+                        if dst.is_empty() {
+                            s(e, "source")
+                        } else {
+                            format!("{} → {}", s(e, "source"), dst)
+                        }
+                    })
+                    .collect();
+                out.extend(
+                    arr("fileDeletes")
+                        .iter()
+                        .map(|e| format!("{} {}", ui_text::text("ini.tagDelete"), s(e, "path"))),
+                );
+                out
+            }
+            EditTab::Tint => arr("fileTints")
+                .iter()
+                .map(|e| {
+                    let dst = s(e, "destination");
+                    let mode = if e["tintEnabled"].as_bool() == Some(true) {
+                        ui_text::text(&format!(
+                            "tint.mode_{}",
+                            if s(e, "mode").is_empty() {
+                                "replace".to_string()
+                            } else {
+                                s(e, "mode")
+                            }
+                        ))
+                    } else {
+                        String::new()
+                    };
+                    let mut line = s(e, "source");
+                    if !dst.is_empty() {
+                        line = format!("{} → {}", line, dst);
+                    }
+                    if !mode.is_empty() {
+                        line = format!("{} ({})", line, mode);
+                    }
+                    line
+                })
+                .collect(),
+            EditTab::Layer => arr("fileLayers")
+                .iter()
+                .map(|e| {
+                    let n = e["layers"].as_array().map_or(0, |a| a.len());
+                    format!("{} ← {} layers", s(e, "destination"), n)
+                })
+                .collect(),
+            EditTab::Basic => Vec::new(),
+        }
+    }
+
+    fn render_edit_main(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let hue = self.accent_hue;
+        let target_none = self.edit_target == EditTarget::None;
+        let plain_group = matches!(self.edit_target, EditTarget::Group(_)) && !self.edit_is_table;
+        let tabs: [(EditTab, &'static str, &'static str); 5] = [
+            (EditTab::Basic, "basic", "preset.tabBasic"),
+            (EditTab::Ini, "ini", "preset.tabIni"),
+            (EditTab::Files, "files", "preset.tabFiles"),
+            (EditTab::Tint, "tint", "preset.tabTint"),
+            (EditTab::Layer, "layer", "preset.tabLayer"),
+        ];
+        let mut tabs_el = div()
+            .flex()
+            .flex_none()
+            .gap(px(4.))
+            .px(px(16.))
+            .pt(px(8.))
+            .border_b_1()
+            .border_color(border_color());
+        for (tab_ix, (tab, _name, key)) in tabs.iter().enumerate() {
+            let tab = *tab;
+            let enabled = !target_none && (tab == EditTab::Basic || !plain_group);
+            let active = self.edit_tab == tab;
+            let mut t = div()
+                .id(("etab", tab_ix))
+                .px(px(12.))
+                .py(px(7.))
+                .text_size(px(13.))
+                .whitespace_nowrap()
+                .child(ui_text::text(*key));
+            if active {
+                t = t
+                    .text_color(text_primary())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .border_b_2()
+                    .border_color(accent(hue));
+            } else {
+                t = t
+                    .text_color(text_muted())
+                    .border_b_2()
+                    .border_color(gpui::transparent_black());
+            }
+            if enabled {
+                t = t
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _ev, _window, cx| {
+                        this.edit_tab = tab;
+                        cx.notify();
+                    }));
+            } else {
+                t = t.opacity(0.4);
+            }
+            tabs_el = tabs_el.child(t);
+        }
+
+        let content: gpui::AnyElement = match self.edit_tab {
+            EditTab::Basic if !target_none => {
+                let is_group = matches!(self.edit_target, EditTarget::Group(_));
+                let id_tag = match self.edit_target {
+                    EditTarget::Preset(id) | EditTarget::Group(id) => format!(" [#{id}]"),
+                    _ => String::new(),
+                };
+                let field_label = |text: String| {
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(text_primary())
+                        .child(text)
+                };
+                let input_wrap = |child: gpui::AnyElement, tall: bool| {
+                    let mut w = div()
+                        .w_full()
+                        .px(px(10.))
+                        .bg(bg_primary())
+                        .border_1()
+                        .border_color(border_color())
+                        .rounded(px(4.))
+                        .text_size(px(12.))
+                        .text_color(text_primary())
+                        .child(child);
+                    if tall {
+                        w = w.py(px(6.));
+                    } else {
+                        w = w.py(px(6.));
+                    }
+                    w
+                };
+                let mut form = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .max_w(px(560.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(field_label(format!(
+                                "{}{}",
+                                ui_text::text(if is_group {
+                                    "group.nameLabel"
+                                } else {
+                                    "preset.nameLabel"
+                                }),
+                                id_tag
+                            )))
+                            .child(input_wrap(
+                                Input::new(&self.edit_name)
+                                    .appearance(false)
+                                    .text_size(px(12.))
+                                    .h(px(18.))
+                                    .px(px(0.))
+                                    .into_any_element(),
+                                false,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(field_label(ui_text::text(if is_group {
+                                "group.descLabel"
+                            } else {
+                                "preset.descLabel"
+                            })))
+                            .child(input_wrap(
+                                Input::new(&self.edit_desc)
+                                    .appearance(false)
+                                    .text_size(px(12.))
+                                    .h(px(54.))
+                                    .px(px(0.))
+                                    .into_any_element(),
+                                true,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(field_label(ui_text::text("preview.heading")))
+                            .child(input_wrap(
+                                Input::new(&self.edit_preview_path)
+                                    .appearance(false)
+                                    .text_size(px(12.))
+                                    .h(px(18.))
+                                    .px(px(0.))
+                                    .into_any_element(),
+                                false,
+                            )),
+                    );
+                if let Some(thumb) = &self.edit_thumb {
+                    form = form.child(
+                        div().h(px(140.)).child(
+                            img(thumb.clone())
+                                .object_fit(ObjectFit::Contain)
+                                .size_full(),
+                        ),
+                    );
+                }
+                if is_group && self.edit_is_table {
+                    form = form.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(text_muted())
+                            .child(ui_text::text("group.tableGroup")),
+                    );
+                }
+                form.into_any_element()
+            }
+            EditTab::Basic => {
+                // Empty state: tabs + the original's help text.
+                let mut col = div().flex().flex_col().gap(px(3.)).max_w(px(640.));
+                for line in ui_text::text("editor.emptyHint").split('\n') {
+                    if line.is_empty() {
+                        col = col.child(div().h(px(8.)));
+                    } else {
+                        col = col.child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(19.))
+                                .text_color(text_secondary())
+                                .child(line.to_string()),
+                        );
+                    }
+                }
+                col.into_any_element()
+            }
+            tab => {
+                let lines = self.action_lines(tab);
+                if lines.is_empty() {
+                    let key = match tab {
+                        EditTab::Ini => "ini.empty",
+                        EditTab::Files => "preset.none",
+                        EditTab::Tint => "tint.empty",
+                        EditTab::Layer => "layer.empty",
+                        EditTab::Basic => "editor.emptyHint",
+                    };
+                    div()
+                        .text_size(px(12.))
+                        .text_color(text_muted())
+                        .child(ui_text::text(key))
+                        .into_any_element()
+                } else {
+                    let mut col = div().flex().flex_col().gap(px(2.)).max_w(px(720.));
+                    for line in lines {
+                        col = col.child(
+                            div()
+                                .truncate()
+                                .px(px(8.))
+                                .py(px(5.))
+                                .rounded(px(3.))
+                                .text_size(px(12.))
+                                .text_color(text_secondary())
+                                .hover(|el| el.bg(bg_hover()))
+                                .child(line),
+                        );
+                    }
+                    col.into_any_element()
+                }
+            }
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(tabs_el)
+            .child(
+                div()
+                    .id("edit-content")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(24.))
+                    .child(content),
+            )
+            .into_any_element()
+    }
+
+    fn render_modal(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let hue = self.accent_hue;
+        let primary_btn = |id: &'static str, label: String| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(14.))
+                .py(px(6.))
+                .rounded(px(4.))
+                .bg(accent(hue))
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(on_accent())
+                .cursor_pointer()
+                .hover(|el| el.bg(accent_bg_strong(hue)))
+                .child(label)
+        };
+        let secondary_btn = |id: &'static str, label: String| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(14.))
+                .py(px(6.))
+                .rounded(px(4.))
+                .bg(bg_tertiary())
+                .border_1()
+                .border_color(border_color())
+                .text_size(px(12.))
+                .text_color(text_primary())
+                .cursor_pointer()
+                .hover(|el| el.bg(bg_hover()))
+                .child(label)
+        };
+        let card = |title: String, body: gpui::AnyElement, actions: gpui::Div| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(hsla(0., 0., 0., 0.45))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.))
+                        .w(px(400.))
+                        .p(px(20.))
+                        .bg(bg_secondary())
+                        .border_1()
+                        .border_color(border_color())
+                        .rounded(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_primary())
+                                .child(title),
+                        )
+                        .child(body)
+                        .child(actions),
+                )
+                .into_any_element()
+        };
+        match &self.modal {
+            None => None,
+            Some(Modal::NamePrompt { table, input }) => {
+                let input = input.clone();
+                let body = div()
+                    .w_full()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .bg(bg_primary())
+                    .border_1()
+                    .border_color(border_color())
+                    .rounded(px(4.))
+                    .child(
+                        Input::new(&input)
+                            .appearance(false)
+                            .text_size(px(12.))
+                            .h(px(18.))
+                            .px(px(0.)),
+                    )
+                    .into_any_element();
+                let actions = div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        primary_btn("modal-confirm", ui_text::text("dialog.confirm")).on_click(
+                            cx.listener(|this, _ev, window, cx| {
+                                this.confirm_name_prompt(window, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        secondary_btn("modal-cancel", ui_text::text("dialog.cancel")).on_click(
+                            cx.listener(|this, _ev, _window, cx| {
+                                this.modal = None;
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                Some(card(
+                    ui_text::text(if *table {
+                        "group.createTableTitle"
+                    } else {
+                        "group.createTitle"
+                    }),
+                    body,
+                    actions,
+                ))
+            }
+            Some(Modal::ConfirmDirty { .. }) => {
+                let is_group = matches!(self.edit_target, EditTarget::Group(_));
+                let body = div()
+                    .text_size(px(12.))
+                    .line_height(px(19.))
+                    .text_color(text_secondary())
+                    .child(ui_text::text(if is_group {
+                        "dialog.unsavedSwitchGroup"
+                    } else {
+                        "dialog.unsavedSwitch"
+                    }))
+                    .into_any_element();
+                let actions = div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        primary_btn("modal-save-switch", ui_text::text("dialog.saveAndSwitch"))
+                            .on_click(cx.listener(|this, _ev, window, cx| {
+                                if this.do_save_edit(window, cx) {
+                                    if let Some(Modal::ConfirmDirty { pending }) = this.modal.take()
+                                    {
+                                        this.execute_nav(pending, window, cx);
+                                    }
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("modal-discard")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .px(px(14.))
+                            .py(px(6.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(danger())
+                            .text_size(px(12.))
+                            .text_color(danger())
+                            .cursor_pointer()
+                            .hover(|el| el.bg(danger_important()))
+                            .on_click(cx.listener(|this, _ev, window, cx| {
+                                this.edit_dirty = false;
+                                if let Some(Modal::ConfirmDirty { pending }) = this.modal.take() {
+                                    this.execute_nav(pending, window, cx);
+                                }
+                            }))
+                            .child(ui_text::text("dialog.discard")),
+                    )
+                    .child(
+                        secondary_btn("modal-cancel2", ui_text::text("dialog.cancel")).on_click(
+                            cx.listener(|this, _ev, _window, cx| {
+                                this.modal = None;
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                Some(card(ui_text::text("dialog.confirm"), body, actions))
+            }
+            Some(Modal::ConfirmDeletePreset { name, .. }) => {
+                let body = div()
+                    .text_size(px(12.))
+                    .line_height(px(19.))
+                    .text_color(text_secondary())
+                    .child(ui_text::text_with(
+                        "preset.deletePresetConfirm",
+                        &[("name", name)],
+                    ))
+                    .into_any_element();
+                let actions = div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .id("modal-delete-confirm")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .px(px(14.))
+                            .py(px(6.))
+                            .rounded(px(4.))
+                            .bg(danger())
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(on_accent())
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _ev, window, cx| {
+                                this.confirm_delete_preset(window, cx)
+                            }))
+                            .child(ui_text::text("dialog.globalClear")),
+                    )
+                    .child(
+                        secondary_btn("modal-cancel3", ui_text::text("dialog.cancel")).on_click(
+                            cx.listener(|this, _ev, _window, cx| {
+                                this.modal = None;
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                Some(card(ui_text::text("dialog.confirm"), body, actions))
+            }
+        }
+    }
+
     fn render_skin_row(&mut self, rix: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let ix = self.filtered_skins[rix];
         let hue = self.accent_hue;
@@ -2932,8 +4696,8 @@ impl gpui::Render for UseModeView {
             apply_btn = apply_btn.opacity(0.4);
         }
         // Mode toggle: form matches the original (secondary button,
-        // edit icon + label); edit mode is a later milestone — the
-        // click reports that instead of doing nothing.
+        // icon + label of the TARGET mode — app.js swaps both).
+        let edit_mode = self.mode == AppMode::Edit;
         let toggle_btn = div()
             .id("toggle-mode")
             .flex()
@@ -2951,9 +4715,17 @@ impl gpui::Render for UseModeView {
             .whitespace_nowrap()
             .cursor_pointer()
             .hover(|el| el.bg(bg_hover()))
-            .on_click(cx.listener(|this, _ev, _window, cx| this.not_implemented(cx)))
-            .child(icon("edit", 14., text_primary()))
-            .child(ui_text::text("mode.edit"));
+            .on_click(cx.listener(|this, _ev, window, cx| this.request_toggle_mode(window, cx)))
+            .child(icon(
+                if edit_mode { "play" } else { "edit" },
+                14.,
+                text_primary(),
+            ))
+            .child(ui_text::text(if edit_mode {
+                "mode.use"
+            } else {
+                "mode.edit"
+            }));
 
         let toolbar =
             div()
@@ -3159,8 +4931,19 @@ impl gpui::Render for UseModeView {
             )
             .child(skin_list);
 
+        // In edit mode the sidebar swaps to the edit layer (current
+        // skin + preset tree + bottom actions), like the original's
+        // two overlapping sidebar layers.
+        let sidebar: gpui::AnyElement = if edit_mode {
+            self.render_edit_sidebar(cx)
+        } else {
+            sidebar.into_any_element()
+        };
+
         // ── main area ──
-        let main_area: gpui::AnyElement = if self.selected_skin.is_none() {
+        let main_area: gpui::AnyElement = if edit_mode {
+            self.render_edit_main(cx)
+        } else if self.selected_skin.is_none() {
             let (title, desc) = if self.cfg.osu_path.is_none() {
                 (
                     ui_text::text("app.pathUnset"),
@@ -3363,7 +5146,7 @@ impl gpui::Render for UseModeView {
                 .into_any_element()
         };
 
-        div()
+        let root = div()
             .flex()
             .flex_col()
             .size_full()
@@ -3380,7 +5163,13 @@ impl gpui::Render for UseModeView {
                     .min_h_0()
                     .child(sidebar)
                     .child(main_area),
-            )
+            );
+        let root = if let Some(modal) = self.render_modal(cx) {
+            root.child(modal)
+        } else {
+            root
+        };
+        root.relative()
     }
 }
 fn main() {

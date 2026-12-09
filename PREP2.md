@@ -857,3 +857,119 @@ Size 档位核对（styled.rs `input_h`）：Large = h_11 = 44、Medium = h_8 = 
 - `cargo test -p osc-core`：**75 passed / 0 failed / 1 ignored**，无回归。
 - Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast`：均**零错误、零警告**（`cargo fmt --all` 已跑）。首轮 4 个编译错误（StyledImage 未导入、纯 Div 无 on_hover、像素迭代类型歧义）均按 FlyingPan 实际代码/gpui 0.2.2 源码修正，无编造 API。
 - 边界照旧：check 不链接不运行，垫片下 C 依赖为空对象——真机验收（Run-GPUI.bat）口径：① 悬停/点击切换预设时预览跟随速度（预加载后应即时）；② 大图预设悬停是否卡顿（解码在后台，应不卡 UI）；③ sequence 预设轮播是否正常起播；④ 预览缺失/无预览路径预设的占位文字是否正确；⑤ 变量区色块颜色、refs 计数、tint 分隔线位置与原版并排对照；⑥ 指针从行移到面板上停留，预览是否保持、移开 1 秒后是否恢复到选中预设。
+
+## 里程碑：编辑模式（2026-12-09）
+
+最后一个大里程碑。本节先盘点原版编辑模式的全部功能面（逐项带出处），再拆分期，最后落第一期。原版出处根目录 `osu-cleanup-src/src/renderer/`，下文 `js/…` 均指 `src/renderer/js/…`。
+
+### 一、原版规格盘点
+
+#### 1. 模式切换与整体布局
+
+| 项 | 原版规格 | 出处 |
+|---|---|---|
+| 切换入口 | 工具栏 `#btn-toggle-mode` 按钮（图标+文字随目标模式换：去编辑显示 edit 图标+「编辑模式」）；快捷键 Ctrl+E（两模式）；无皮肤时点击无效 | `index.html:118`、`js/shortcuts.js:5`、`js/app.js:1190,1344` |
+| 脏守卫 | edit→use 且 `presetDirty` → 三选对话框（保存并切换／不保存／取消，`dialog.unsavedSwitch`，分组时文案换 `dialog.unsavedSwitchGroup`）；保存失败中止切换；use→edit 无守卫。进 edit 时清使用模式选择状态防旧 id 串扰；后端另有 `set_edit_mode(on)` 通知 | `js/app.js:1193-1229,891-893`、`js/tauri-api.js:103` |
+| 切换动画 | 侧栏双层（use/edit 两层叠放）交叉滑动＋主区标签/内容淡入淡出，两段 `MODE_PHASE` 串行；切换中禁用按钮 | `index.html:127-167`、`js/app.js:118-188` |
+| 编辑布局 | 侧栏编辑层＝「当前皮肤」头（文件夹图标＋皮肤名）＋「预设」区（计数＋预设树＋底部动作区）；主区＝`#view-editor`（编辑器）。编辑模式下 rescan 禁用、刷新动作直接返回（编辑假定磁盘上皮肤稳定） | `index.html:143-184`、`js/app.js:1383-1384`、`actionRefresh` |
+| 皮肤元数据 | 点侧栏「当前皮肤」名打开元数据对话框：主题色相（滑杆拖拽实时全 UI 变色、取消回滚）＋自定义文字两行＋皮肤链接 → `skin_set_meta` 落盘 | `js/components/skin-meta-dialog.js:1-9`、`js/app.js`（updateSkinHeader） |
+
+#### 2. 预设树／分组树（编辑侧栏，`js/components/preset-list.js`）
+
+| 项 | 原版规格 |
+|---|---|
+| 树渲染 | `rootChildren`＋`groups` 递归；组头＝折叠箭头＋名＋子项计数，预设行＝名；层级缩进 |
+| 选择模型 | 单击单选（`selectedPreset`／`selectedGroup` 互斥）、Ctrl 切换、Shift 范围选（`js/components/selection.js`）；恰好单选才载入编辑器，多选（>1）时编辑器整体锁定（标签禁用＋内容不可交互） |
+| 折叠 | 点箭头切换（`setGroupCollapsed` 落盘）、Shift 递归展开/折叠；右键组头＝折叠切换（屏蔽系统菜单） |
+| 底部动作区 | 「+ 新建预设」「+ 新建分组」「+ 新建复选组」「保存」（主按钮，未脏禁用，文案随脏态/选中类型变）＋虚线红框删除区（拖拽目标） |
+| 新建预设 | 先过脏守卫；父级推导：选中分组→其子级、选中预设→其同级、无选择→根；以 `__new__` 打开空表单（保持原选中高亮作参照）；保存得新 id 后 `movePresetGroup` 移入目标父级并选中它 |
+| 新建分组/复选组 | 无选择→名称弹窗后 `addGroup(名, 父=null, kind)`；有选择→`createGroupWithSelected(kind)`：命名→在共同祖先层建组→选中项整体移入；表格嵌套冲突时有拍平规则（见下） |
+| 表格行 | 表格组头旁有「+ 新增行」：在表格组下建普通子分组即一行 |
+| 拖拽排序/移动 | 预设行与组头均可拖；落点三区：上 40%＝之前、下 40%＝之后、中 20%＝嵌套（仅组头）；同父排序走 `reorderChildren` 原子全序 API，跨父先 `move*` 再 reorder；拖到列表空白＝移到根层末尾；表格约束在 drop 时校验：行内禁再嵌普通组（`group.cannotNestInTableRow`）、表格组嵌套深度超限须拍平（`needsFlattenBeforeNest`→`group.flattenConfirm` 对话框→`flattenGroupSubgroups`） |
+| 删除 | 拖到删除区即删（无确认框）：预设 `deletePresets` 批量；分组 `deleteGroupRecursive` 递归并回报删除计数；删后 id 紧凑化、重注册全局快捷键、清预览缓存 |
+| 复制 | Ctrl+Shift+C → `duplicateSelected`：预设原地深拷贝（名加后缀「 - 副本」）；分组整棵子树深拷贝（逐组/逐预设新建＋`cloneTableStateForGroups` 按 id 映射复制表格状态与激活边） |
+| 脏切换守卫 | 点任何新选择前 `confirmSwitchIfDirty`：未保存的新预设（`__new__`）静默丢弃；其余弹三选（保存并切换／不保存／取消），保存失败中止切换 |
+
+#### 3. 编辑器（`js/components/preset-editor.js`）
+
+| 项 | 原版规格 |
+|---|---|
+| 标签页 | 基本信息／INI／文件／图像／图层 五页，滑动下划线指示器；Shift+滚轮切页、数字键 1–4、Tab 键序定制；切页关取色器 |
+| 空状态 | 五标签（禁用貌）＋`editor.emptyHint` 长帮助文（新建流程、嵌套、表格语义、快捷键一览） |
+| 分组差异 | 普通分组只有基本信息可用（其余标签禁用）；表格分组与预设五页全开（表格组有自有 actions）；编辑数据统一走 `editData{kind, meta, actions, _preview*, _groupId, _isTableGroup, _originalName}` |
+| 基本信息 | 名称（标签带 `[#id]` 调试图标）、描述（多行）；名称/描述在 change（回车/失焦）时写回 editData，脏标记由容器 input 委托在首次真实输入时置位（checkbox 除外） |
+| 预览图槽 | 基本信息内嵌 `preview-upload.js`：点选文件→写入并设路径；kind＝image/sequence；sequence 可改 fps（−1＝1 秒播完所有帧）；可移除；预设走 meta.preview*、分组走 `setGroupPreview`，同一组件 |
+| 激活绑定槽 | 基本信息内、仅当当前项是某最外层表格组内的选项时出现（`findOptionContext`）：拖另一选项入投放区＝绑定激活（select），Shift+拖＝禁用（disable）；合法目标＝不同顶层行、或源的自身后代（`topRowOf`/`isAllowedTarget`）；同一行内 select 与 disable 互斥；绑定行可多选、拖到删除区解绑；存储 `tableActivations[srcGid][srcOptionKey]=[{dstRowKey,dstOption,effect}]`（消费端已在行激活里程碑实现） |
+| 保存 | Ctrl+S／侧栏保存按钮→`doSave`：先 blur 当前字段提交在途值、关取色器浮层；预设走 `savePreset`（meta 组装规则：kind≠image 才存 previewKind、sequence 才存 frames/fps、image 时显式删除残留 sequence 字段）；分组走 `doSaveGroup` 四段：改名才 `renameGroup`＋`setGroupDescription`＋`setGroupPreview`＋（仅表格组）`setGroupActions`；成功后重扫、清预览缓存、清脏、把编辑器重载为落盘态 |
+| 单删 | `doDelete`（确认框＋`deletePreset`）存在于模块 API，但当前 UI 无入口调用它——删除一律走侧栏拖拽删除区（盘点备注，非遗漏） |
+
+#### 4. 动作编辑（`actions = { skinIni, fileCopies, fileDeletes, fileTints, fileLayers }` 五数组，`preset-editor.js:7,142`）
+
+| 类 | 编辑器 | 规格要点 |
+|---|---|---|
+| skinIni | `ini-editor.js`＋`ini-field-defs.js`＋`op-table.js` | 行＝section／maniaKeys／key／value；字段定义表驱动类型化输入（布尔/颜色/字符串/枚举）；[Mania] 按键数多实例；perColumn 列展开成组、组头聚合编辑；条目可为变量引用（`varMode`）或删除操作（`_delete`）；行可拖到删除区删；「轨道居中」「填充全部列」等批量工具 |
+| fileCopies＋fileDeletes | `file-copy-editor.js` | 拷贝与删除同一张表；行＝source／destination／exact；系统文件选择器选源；同目标多源成 seq 组（组头可整组重选源）；音频源（mp3/wav/ogg）渲染波形可试听、图片源有缩略图；拖到删除区删行 |
+| fileTints | `tint-editor.js`＋`gl-preview.js`＋`tint-pipeline.js` | 左操作表、右实时预览＋三段控件：染色（15 种模式分组、颜色、强度＝颜色 alpha、hue-shift 三偏移、变量模式）→裁剪（cropA–D、平铺与方向）→变暗（darken 距离/不透明度）；预览 WebGL 单 pass（数学与后端 apply 同源）；多选行批量改参；拖动颜色时 rAF 实时预览 |
+| fileLayers | `layer-editor.js` | 合成操作＝destination＋canvasMode（bottom＝底层尺寸／max＝各轴最大）＋图层栈（自上而下：source／exact／blendMode／opacity／offsetX/offsetY＋每层独立 Stage-1 染色）；右键切换单行普通/染色视图、按钮一键全切；9 宫格对齐只写 offset；右侧合成预览；多选仅用于批量删除 |
+
+动作复制粘贴（`preset-editor.js` copyActions/pasteActions）：Ctrl+C 复制**当前标签**的选中行（按类深拷贝），Ctrl+V 粘到另一预设/表格组；按类别去重键判冲突（INI＝section◆maniaKeys◆key、拷贝＝source、删除＝path、染色＝source、图层＝destination），冲突逐类弹窗选跳过/覆盖/追加（INI 无追加）；Esc/关窗＝整次粘贴取消。
+
+#### 5. 其余功能面
+
+| 项 | 原版规格 | 出处 |
+|---|---|---|
+| skin.ini「编辑器」 | 即 INI 标签：编辑的是「应用时写入 skin.ini 的键值动作」，不直接改皮肤的 skin.ini 文件；字段全集由定义表给出（约 165 行） | `js/utils/ini-field-defs.js` |
+| 颜色变量 | 工具栏调色板按钮打开管理器（两模式可用）：三类 rgb/rgba/tint；行＝色块＋名（tint 带模式下拉）；双击改名（级联改写全部引用）、右键点两次删除（3 秒内二次右键确认、无弹窗）、底部新增；每行显示引用计数；取色器内有同组件的 picker 作用域版 | `js/components/color-vars-manager.js:1-16`、`index.html:110` |
+| 导入/导出 | 无独立导入导出 UI：数据本体即皮肤目录内 `config.osp`；双击 .osp（文件关联）→定位所属皮肤并切过去（使用模式）；分享＝拷贝皮肤目录 | `js/app.js:331`、`js/api.js:87` |
+| 撤销 | 无应用级撤销（全仓 grep undo 无结果）；仅输入框原生行为＋脏守卫的「不保存」回滚 | — |
+| 脏标记 | `presetDirty`：任一字段首次 input 即置位（容器委托监听），保存/删除/切换成功后清零；保存按钮与 Ctrl+S 受其门控 | `preset-editor.js:13-22`、`js/app.js:2613-2624` |
+
+#### 6. 数据落点核对（osc-core `preset_manager`）
+
+- 存储：皮肤目录 `config.osp`（SQLite；旧 JSON 懒迁移）。`Config{ nextPresetId, nextGroupId, rootChildren, groups: Vec<Group>, presets: Vec<Value{id, meta, actions}>, tableExpandedChildren, tableRowSelection, tableActivations, accentHue, customText1/2, skinLink }`＋颜色变量表。`Group` 类型含 `type`（"" / "table"）、description、preview 四件套、actions（表格组自有动作）——与 JS 数据模型逐字段对应。
+- 写接口**已全部存在**（抽取核心库时即从 Tauri 后端整表搬入）：`save_preset / delete_preset / delete_presets / add_group / remove_group / rename_group / move_preset / move_group / reorder_children / set_group_collapsed(_batch) / delete_group_recursive / set_group_description / set_group_preview / set_group_actions / flatten_group_subgroups / set_table_state / set_skin_meta / list·upsert·rename·delete_color_var`，并已有 39 个 preset_manager 测试（往返、直写、id 紧凑化、表格状态克隆等）。**本期不新增核心接口**，只补编辑器视角的往返测试（见验证）。
+
+### 二、分期
+
+| 期 | 范围 | 不包含 |
+|---|---|---|
+| 一期（本轮） | 模式切换（含脏守卫三选）；编辑侧栏骨架（当前皮肤头＋预设树＋底部动作区）；五标签骨架；结构编辑：新建预设/分组/复选组、改名（经基本信息保存）、删除（预设带确认、分组递归直删）、同父上/下移排序；基础字段编辑：名称/描述/预览图路径；保存全链路（预设 `save_preset` 合并写回、分组改名＋描述＋预览三段）；脏标记与未保存处理 | 动作内容编辑（四标签只读列出已有动作）；拖拽；多选；复制；激活绑定编辑；皮肤元数据对话框；颜色变量管理器；表格拍平规则；新建分组不做「移入选中项」 |
+| 二期 | 动作编辑其一：INI 动作表＋文件拷贝/删除表（含行选择、删除区等价交互、文件选择器、字段定义表移植） | 染色/图层的内容编辑 |
+| 三期 | 染色编辑器＋图层编辑器：CPU 管线预览（复用 `preview.rs` 预留的 `TintOp` 接口）、三段控件、每层染色、合成预览 | 变量模式编辑（随四期） |
+| 四期 | 余项：颜色变量管理器、皮肤元数据对话框、激活绑定编辑槽、拖拽排序/移动、多选与复制子树、表格拍平、动作复制粘贴 | — |
+
+一期细则（与原版的口径对齐方式）：
+
+- **新建分组的父级规则**（一期简化）：当前编辑目标是分组→新组建在其内（由此可给表格组加行）；是预设→建在该预设的同层；无选择→根层。不做原版「把选中项移入新组」。
+- **排序**：上移/下移按钮作用于当前编辑目标在其父级 children 中的位置，走 `reorder_children` 全序写回（与原版拖拽同一后端 API）。
+- **字段提交时机**：GPUI 的 Input 状态即真值，保存直接读状态——原版「change 才提交、保存前先 blur」的在途值问题在此不存在（差异记入实现映射）。
+
+### 三、一期实现映射（`apps/osc-gpui/src/main.rs`，核心库仅改一处＋补测试）
+
+- **状态**：`UseModeView` 新增 `mode: AppMode`、`edit_target: EditTarget{None,New,Preset,Group}`、`edit_tab`、`edit_loaded: Option<Value>`（预设＝`load_preset` 全量 blob；分组＝合成的 `{meta, actions}`）、`edit_is_table`、`edit_new_parent`、三个 `InputState`（名称/描述（multi_line）/预览路径）、`edit_snapshot`、`edit_dirty`、`edit_rows`、`edit_collapsed`、`edit_thumb(+gen)`、`modal: Option<Modal>`。
+- **脏判定**：不用「Change 即脏」的标志位，而以快照比对——`edit_snapshot` 在加载时先于 `set_value` 写入，三个输入的 Change 订阅统一调 `refresh_edit_dirty`（值≠快照才脏）。程序化加载天然干净，且把值改回原样自动消脏（比原版更准，原版只置位不清）。
+- **模式切换**：工具栏按钮与 Ctrl+E 走 `request_toggle_mode`（按钮图标/文案随目标模式换，与原版一致；图标用现有的 edit/play 顶替原版 use 图标）。进编辑时：使用模式恰单选一个预设→载入它，否则空状态。退回使用模式走脏守卫，通过后 `load_skin` 全量刷新。
+- **脏守卫**：`nav_with_guard(PendingNav)` 统一拦截选择切换/新建预设/退回使用模式；未保存新预设静默丢弃，其余弹 `Modal::ConfirmDirty`（保存并切换→`do_save_edit` 成功才执行待办；不保存→清脏执行；取消→关弹窗）。弹窗为根视图绝对定位遮罩卡片（`render_modal`），Esc 关闭；名称弹窗另支持回车确认。
+- **结构编辑**：编辑树 `build_edit_rows` 按 rootChildren 递归拍平（本地 `edit_collapsed` 控制折叠，点箭头切换、stop_propagation 防误触行选）；行点击经守卫载入。新建预设按一期父级规则打开空表单，保存后 `move_preset` 移入目标父级并选中；新建分组/复选组经 `Modal::NamePrompt` 命名后 `add_group` 并直接载入。删除：预设先确认（`Modal::ConfirmDeletePreset`）后 `delete_presets`；分组 `delete_group_recursive` 直删并以状态行回报计数。排序：底部 ↑/↓ 按钮对当前目标在其父级内交换位置，走 `reorder_children` 全序写回。
+- **基础字段与保存**：基本信息页＝名称（带 `[#id]`）/描述（多行）/预览图路径（文本框）＋异步解码的预览缩略图（`preview::decode_preview_image`，代数守卫）。保存 `do_save_edit` 直接读 Input 状态（无原版的 blur 提交问题）：预设把三字段合并进 `edit_loaded` 全量 blob 后 `save_preset`（路径清空时同步删 previewKind/Frames/Fps，复刻 doSave 的显式删除）；分组走改名（仅变更时）＋`set_group_description`＋`set_group_preview` 三段。成功后 `refresh_skin_data` 重扫并重载目标为落盘态、清脏、状态行报「已保存」。
+- **四标签只读**：`action_lines` 从 `edit_loaded.actions` 生成摘要行（INI＝`[Section] Key = Value`（Mania/删除标记另注）、文件＝拷贝 `src → dst`＋删除行、图像＝源/目标＋染色模式名、图层＝目标＋层数），空时显示原版空文案。普通分组时除基本信息外标签禁用（opacity＋不可点），空状态显示五标签＋`editor.emptyHint` 全文。
+- **核心库改动（仅一处行为修正）**：`build_preset_entry` 原先用白名单重建 meta，未知 meta 键在保存时被静默丢弃（actions 是整表克隆故无此问题）。改为「克隆入参 meta 后规范化已知字段」，未知字段自此往返保留——这是原版编辑器在新旧版本数据互通时的真实隐患，非臆测：新增测试先复现丢失、修后通过。
+
+### 四、与原版的已知差异（一期）
+
+1. 无模式切换动画（侧栏双层滑动/淡入淡出）；GPUI 里直接切换。
+2. 新建分组不做「把选中项移入新组」（`createGroupWithSelected`），父级规则见一期细则；表格拍平规则未实现（深层嵌套表格的约束校验只剩核心库自身的报错）。
+3. 排序用 ↑/↓ 按钮代替拖拽；删除用按钮代替拖到删除区（预设多了确认框——来自 `doDelete` 的原版确认，分组无确认与原版一致）。
+4. 无多选：编辑树只有单选，多选锁定态未实现；复制（Ctrl+Shift+C）未实现；表格组内「+ 新增行」按钮未做（以「选中表格组→新建分组」等价完成建行）。
+5. 预览图槽只有路径文本框＋缩略图：无文件选择器（GPUI 侧无已验证的系统对话框路径）、无 sequence 的 fps 编辑、无移除按钮（清空路径即移除，保存时同步清 sequence 字段）。
+6. 激活绑定槽未实现（基本信息页无此区）；消费端（行激活）不受影响，绑定数据经 `set_table_state` 等路径原样保留。
+7. 皮肤元数据对话框未实现：编辑侧栏的皮肤名不可点。
+8. 编辑模式内 Space 应用未接（原版有「未保存先确认」的应用流）；Ctrl+R 在编辑模式按原版保持惰性。`set_edit_mode` 后端通知无对应物（GPUI 壳无此后端概念），未模拟。
+9. 保存时名称两端空白会被 trim（原版预设保存存原样、分组 trim；此处统一 trim，无实际影响）。
+10. 像素级版式（标签高度、表单间距、树行高 32px 等）按结构近似取的常数，未逐项对照原版 CSS，等用户并排截图后在对照轮收。
+
+### 五、验证
+
+- `cargo test -p osc-core`：**77 passed / 0 failed / 1 ignored**（原 75 无回归＋新增 2）：`editor_preset_save_preserves_unknown_fields`（含未知 meta/actions/op 内字段的预设经「加载→只改名→保存」后全量保留）、`editor_group_structure_round_trip`（表格组＋行组＋预设的建/改名/描述/预览/自有动作/激活边落盘、根层 reorder、递归删除计数与子树清理；删除会紧凑化 id，断言按名核对）。
+- Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast`：**零错误、零警告**（`cargo fmt --all` 已跑）。首轮 13 个错误均为接线问题（模块别名、元组 id 形态、AnyElement 转换），按编译器与 gpui 源码修正，无编造 API。
+- 边界照旧：check 不链接不运行——真机验收（Run-GPUI.bat）口径：① Ctrl+E/按钮进出编辑模式，未保存时退回是否弹三选、保存失败（如空名）是否中止；② 新建预设填名保存后，使用模式里是否出现且位置/父级正确；③ 表格组里新建行（选中表格组→新建分组）、改表格组描述后保存，使用模式预览是否更新；④ 删除预设（确认框）/删除分组（计数提示）后树与使用模式是否一致、id 紧凑化后激活/快捷键有无错位；⑤ ↑/↓ 排序后退出到使用模式顺序是否保持；⑥ 四个动作标签的只读列表与原版同预设逐行对照。

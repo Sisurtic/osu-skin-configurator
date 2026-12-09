@@ -1474,15 +1474,21 @@ pub fn save_preset(skin_path: &str, preset_id: Option<i64>, data: &Value) -> Res
     Ok(id)
 }
 
-// Build a normalized preset entry from raw save data: keep meta fields as-is
-// (including empty description/previewPath), keep all action arrays (even
-// empty). Shared by the direct-SQL and full-save paths so both produce the
-// identical on-disk blob.
+// Build a normalized preset entry from raw save data: start from the
+// caller's meta object so keys this build does not know about survive
+// the round trip (the editor loads a full blob, edits basics, and
+// writes it back — a whitelist rebuild would silently drop fields
+// written by a newer version), then normalize the known fields
+// (name fallback, description/previewPath defaults). Keep all action
+// arrays (even empty) — actions are cloned wholesale for the same
+// reason. Shared by the direct-SQL and full-save paths so both
+// produce the identical on-disk blob.
 fn build_preset_entry(id: i64, data: &Value) -> Value {
     let mut entry = serde_json::Map::new();
     entry.insert("id".into(), json!(id));
     let mut meta = serde_json::Map::new();
     if let Some(m) = data.get("meta").and_then(|m| m.as_object()) {
+        meta.clone_from(m);
         let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
         meta.insert(
             "name".into(),
@@ -1500,20 +1506,6 @@ fn build_preset_entry(id: i64, data: &Value) -> Value {
             "previewPath".into(),
             json!(m.get("previewPath").and_then(|v| v.as_str()).unwrap_or("")),
         );
-        // Carry over preview kind/frames/fps (image sequence support).
-        if let Some(k) = m.get("previewKind") {
-            meta.insert("previewKind".into(), k.clone());
-        }
-        if let Some(f) = m.get("previewFrames") {
-            meta.insert("previewFrames".into(), f.clone());
-        }
-        if let Some(fp) = m.get("previewFps") {
-            meta.insert("previewFps".into(), fp.clone());
-        }
-        // Carry over shortcut (global hotkey binding).
-        if let Some(s) = m.get("shortcut") {
-            meta.insert("shortcut".into(), s.clone());
-        }
     } else {
         meta.insert(
             "name".into(),
@@ -3920,5 +3912,193 @@ mod color_vars_tests {
         assert_eq!(parse_var_ref("255,0,0"), None);
         assert_eq!(parse_var_ref("var:bad:x"), None, "unknown kind rejected");
         assert_eq!(parse_var_ref("var:rgb:"), None, "empty name rejected");
+    }
+}
+
+#[cfg(test)]
+mod editor_tests {
+    //! Editor-milestone (phase 1) round trips, written from the
+    //! editor's point of view: it loads a full preset blob, edits
+    //! only meta basics, and writes the blob back — unknown fields
+    //! anywhere in the blob and the table-group structure around it
+    //! must survive untouched.
+    use super::*;
+
+    #[test]
+    fn editor_preset_save_preserves_unknown_fields() {
+        let (_dir, sp) = fresh_test_skin();
+        let sp = sp.as_str();
+        // A preset carrying fields this build does not know about
+        // (a future version's meta key, an extra actions array, an
+        // extra key inside a tint op) plus one known action.
+        let data = json!({
+            "meta": {
+                "name": "Alpha",
+                "description": "first",
+                "previewPath": "previews/a.png",
+                "futureMetaKey": {"nested": [1, 2, 3]}
+            },
+            "actions": {
+                "skinIni": [{"section": "General", "key": "Name", "value": "x"}],
+                "fileCopies": [],
+                "fileDeletes": [],
+                "fileTints": [{"source": "a.png", "destination": "", "futureTintKey": true}],
+                "fileLayers": [],
+                "futureActionKind": [{"whatever": 1}]
+            }
+        });
+        let id = save_preset(sp, None, &data).unwrap();
+
+        // The editor flow: load the full blob, change only the name,
+        // save the whole blob back.
+        let mut loaded = load_preset(sp, id).expect("preset loads");
+        loaded["meta"]["name"] = json!("Beta");
+        let id2 = save_preset(sp, Some(id), &loaded).unwrap();
+        assert_eq!(id2, id, "update keeps the id");
+
+        let after = load_preset(sp, id).expect("preset reloads");
+        assert_eq!(after["meta"]["name"], json!("Beta"));
+        assert_eq!(after["meta"]["description"], json!("first"));
+        assert_eq!(
+            after["meta"]["futureMetaKey"],
+            json!({"nested": [1, 2, 3]}),
+            "unknown meta field survives the editor round trip"
+        );
+        assert_eq!(
+            after["actions"]["futureActionKind"],
+            json!([{"whatever": 1}]),
+            "unknown actions field survives"
+        );
+        assert_eq!(
+            after["actions"]["fileTints"][0]["futureTintKey"],
+            json!(true),
+            "unknown field inside an action op survives"
+        );
+        assert_eq!(
+            after["actions"]["skinIni"][0]["key"],
+            json!("Name"),
+            "known actions untouched by a meta-only edit"
+        );
+    }
+
+    #[test]
+    fn editor_group_structure_round_trip() {
+        let (_dir, sp) = fresh_test_skin();
+        let sp = sp.as_str();
+
+        // Table group with a plain row group and a preset in the row,
+        // built exactly the way the phase-1 editor builds it.
+        let table = add_group(sp, "Modes", None, "table").unwrap();
+        let row = add_group(sp, "4k", Some(table), "").unwrap();
+        let pid = save_preset(
+            sp,
+            None,
+            &json!({
+                "meta": {"name": "P1", "description": ""},
+                "actions": {"skinIni": [], "fileCopies": [], "fileDeletes": [], "fileTints": [], "fileLayers": []}
+            }),
+        )
+        .unwrap();
+        move_preset(sp, pid, Some(row), None).unwrap();
+
+        // The group save path: description + preview + own actions.
+        set_group_description(sp, table, "desc here").unwrap();
+        set_group_preview(sp, table, Some("pv.png"), Some("image"), None, None).unwrap();
+        let gactions = json!({
+            "skinIni": [{"section": "General", "key": "Name", "value": "t"}],
+            "fileCopies": [], "fileDeletes": [], "fileTints": [], "fileLayers": []
+        });
+        set_group_actions(sp, table, &gactions).unwrap();
+        rename_group(sp, row, "4K row").unwrap();
+
+        // Persisted table state with an activation edge keyed by the
+        // table group — a preset save elsewhere must not disturb it.
+        let activations = json!({
+            table.to_string(): {
+                pid.to_string(): [{"dstRowKey": format!("{table}:__direct__"), "dstOption": pid, "effect": "select"}]
+            }
+        });
+        set_table_state(sp, &json!({}), &json!({}), &activations).unwrap();
+
+        let scan = scan_skin(sp);
+        let g = scan["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["id"] == json!(table))
+            .expect("table group in scan")
+            .clone();
+        assert_eq!(g["type"], json!("table"), "table type preserved");
+        assert_eq!(g["description"], json!("desc here"));
+        assert_eq!(g["previewPath"], json!("pv.png"));
+        assert_eq!(
+            g["actions"]["skinIni"][0]["value"],
+            json!("t"),
+            "table group's own actions preserved"
+        );
+        assert_eq!(
+            g["children"],
+            json!([{"type": "group", "id": row}]),
+            "row group still nested in the table"
+        );
+        let row_g = scan["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["id"] == json!(row))
+            .unwrap()
+            .clone();
+        assert_eq!(row_g["name"], json!("4K row"), "rename landed");
+        assert_eq!(
+            row_g["children"],
+            json!([{"type": "preset", "id": pid}]),
+            "preset still inside its row"
+        );
+        assert_eq!(
+            scan["tableActivations"], activations,
+            "activation edges survive group edits"
+        );
+
+        // Reorder at root: swap the table group with a new root group.
+        let other = add_group(sp, "Other", None, "").unwrap();
+        let root: Vec<ChildRef> = scan_skin(sp)["rootChildren"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| ChildRef {
+                kind: c["type"].as_str().unwrap().to_string(),
+                id: c["id"].as_i64().unwrap(),
+            })
+            .collect();
+        let mut swapped = root.clone();
+        swapped.reverse();
+        reorder_children(sp, None, swapped).unwrap();
+        let root_after: Vec<i64> = scan_skin(sp)["rootChildren"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_i64().unwrap())
+            .collect();
+        let root_before: Vec<i64> = root.iter().map(|c| c.id).collect();
+        assert_ne!(root_after, root_before, "reorder changed root order");
+        assert!(root_after.contains(&other) && root_after.contains(&table));
+
+        // Recursive delete reports the subtree counts.
+        let res = delete_group_recursive(sp, table).unwrap();
+        assert_eq!(res["deletedPresets"], json!(1));
+        assert_eq!(res["deletedGroups"], json!(2));
+        // (Ids are compacted by the delete, so check by name.)
+        let scan = scan_skin(sp);
+        let names: Vec<&str> = scan["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|g| g["name"].as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["Other"],
+            "table subtree gone after recursive delete, unrelated group kept"
+        );
     }
 }
