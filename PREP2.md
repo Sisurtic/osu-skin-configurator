@@ -1047,3 +1047,22 @@ GPUI 截图 `image-7c704578.png`（编辑分组 Head）vs 原版 `image-fd681864
 仍未对齐（如实列）：虚线边框仍以实线代替（同前轮）；组头 `position: sticky` 的横滚钉住与右侧渐隐罩（`.preset-list-fade--right`，原版选中行底色在右缘被渐隐罩洗淡）未实现，GPUI 内层盒右缘与侧栏齐平；字距（组名 0.3px、头部标签 0.5px）GPUI 0.2.2 无 API（同前轮）。
 
 验证：`cargo test -p osc-core` **77 passed / 0 failed / 1 ignored** 无回归；`cargo fmt --all` 已跑；Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast`：**零错误、零警告**。真机复核口径：选中行的底色/边框应从该行缩进处起、不再贴侧栏左缘；组名与徽标粗细应明显变细、与原版并排接近（若 MEDIUM 回落字面与预期不符——过细或仍粗——回报后一行可调）；长皮肤名应在 164px 处出省略号；各段纵向位置与原版并排时漂移应消失（重点看激活绑定段的整体上移）。
+
+### 十、小修：编辑侧栏左下角动作区对齐（2026-12-09）
+
+用户截图（GPUI `image-4df482b6.png`）指出编辑侧栏左下角没对齐。对照原版 `image-fd681864.png` 量测＋CSS/JS 出处坐实（两图同为 1924 设备 px 宽、DPR 1.5，侧栏右缘同在 x≈420 设备 px＝280 逻辑 px）。
+
+原版规格：容器 `#preset-bottom-actions`（layout.css:379）padding 8px 16px 12px＋border-top 1px、`--bg-secondary` 底；`buildBottomActions`（preset-list.js:1060 起）把每个按钮包在内联 `padding:4px 16px` 的 slot 里、按钮 `width:100%`——故各行水平内缩＝16＋16＝**32 逻辑 px/侧**；按钮为 `.btn--sm`（components.css:2 `.btn`、:91 `.btn--sm`：padding 4px 10px、12px/500、border 1px、radius `--radius-sm` 4px），量测总高 36 设备 px＝**24 逻辑 px**、行距 pitch 48 设备 px＝32（24＋上下 slot 各 4）；删除区为内联样式 margin 4px 16px 12px、padding 12px、2px dashed `--danger`、radius `var(--radius)`＝8px、opacity 0.5，总高 46、其下留白＝margin-bottom 12＋容器 padding-bottom 12＝24。原版截图量测：按钮/删除区左右缘 x 50→372 设备 px（内缩 33.3≈32 ✓），保存行下缘→删除区上缘 12 设备 px＝8 ✓。
+
+GPUI 旧实现量测：按钮 x 27→395 设备 px（内缩仅 ≈17)、按钮高 ≈43 设备 px≈28.7、pitch ≈37.3、保存行→删除区间隔 ≈13.3、删除区下留白仅 12。根因两条：① 只有容器一层 16px padding，缺 slot 的第二层 16px；② 按钮靠 py(4)＋默认行高（YaHei UI ≈1.69 倍）撑高，比原版高 ≈4.7。删除区本身高度 46 本已对（对照轮三补过行高 18)，错的是它的边距构成。
+
+改法（只动 `apps/osc-gpui/src/main.rs` 的 `render_edit_sidebar` 底部块）：
+
+1. 容器保持 px(16)/pt(8)/pb(12)/border-top，去掉 `gap(8)`；每行套 slot wrapper（px 16、py 4）复刻原版 slot——各行左右缘回到 32 内缩线、行间 8、首行距 border-top 为 8＋4＝12（量测原版 13.3≈1 边框＋12 ✓）。
+2. 三个新建按钮、保存按钮、↑↓ 按钮一律改定高 24px 边框盒（h(24)＋flex 居中，去 py）——沿用对照轮二坐实的定高写法；按钮圆角 4（`--radius-sm`）不变。
+3. 保存行与 ↑↓ 同处一个 slot：保存 flex_1 占剩余宽、↑↓ 各 34 宽、gap 8，行总宽与上下全宽行同为 216 逻辑 px。
+4. 删除区改由 wrapper（px 16、pt 4、pb 12）实现其 margin：上距＝保存 slot 的 pb 4＋pt 4＝8、下留白＝pb 12＋容器 pb 12＝24、左右同在 32 线；圆角由误写的 6 改回 `--radius` 的 8（虚线仍以 2px 实线代替，同前轮）。
+
+自查：改后几何账——按钮左右缘 32→248、保存行总宽 216、高 24、pitch 32、删除区 32→248／高 46／下留白 24，与原版逐项一致；未动树区、头部与其他区域。
+
+验证：`cargo test -p osc-core` **77 passed / 0 failed / 1 ignored** 无回归；`cargo fmt --all` 已跑；Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast`：**零错误、零警告**。真机复核口径：底部五个元素左右缘应成一条线（内缩明显比旧版深）、与原版并排时按钮更扁（24 逻辑 px）、删除区下方留白变宽。

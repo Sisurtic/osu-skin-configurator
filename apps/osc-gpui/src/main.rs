@@ -3585,12 +3585,18 @@ impl UseModeView {
         let save_enabled = self.edit_dirty || self.edit_target == EditTarget::New;
         let has_target = !matches!(self.edit_target, EditTarget::None | EditTarget::New);
         // #preset-bottom-actions (preset-list.js buildBottomActions):
-        // container padding 8px 16px 12px + border-top; every button
-        // sits in a 4px-vertical-padding slot. Buttons are .btn--sm
-        // (padding 4px 10px, 12px/500): secondary = --bg-tertiary +
-        // border; the save button is .btn--primary = --accent fill,
-        // --on-accent text, 600 — .btn:disabled only dims it to 0.4,
-        // it does NOT fall back to a grey style.
+        // container padding 8px 16px 12px + border-top. Every button
+        // sits in its own slot div with inline `padding:4px 16px`, so
+        // the rows' horizontal inset is 16 (container) + 16 (slot) =
+        // 32px per side and adjacent buttons are 4+4 = 8px apart.
+        // Buttons are .btn--sm (padding 4px 10px, 12px/500, radius
+        // --radius-sm 4px): measured total height 24px (36 device px
+        // @DPR 1.5), so they are built as fixed-height 24px border
+        // boxes — GPUI's default line height (~1.69 for YaHei UI)
+        // would inflate a padding-sized button to ~29px. Secondary =
+        // --bg-tertiary + border; the save button is .btn--primary =
+        // --accent fill, --on-accent text, 600 — .btn:disabled only
+        // dims it to 0.4, it does NOT fall back to a grey style.
         let side_btn = |id: &'static str, label: String| {
             div()
                 .id(id)
@@ -3598,8 +3604,8 @@ impl UseModeView {
                 .items_center()
                 .justify_center()
                 .w_full()
+                .h(px(24.))
                 .px(px(10.))
-                .py(px(4.))
                 .rounded(px(4.))
                 .bg(bg_tertiary())
                 .border_1()
@@ -3617,8 +3623,8 @@ impl UseModeView {
             .items_center()
             .justify_center()
             .flex_1()
+            .h(px(24.))
             .px(px(10.))
-            .py(px(4.))
             .rounded(px(4.))
             .bg(accent(hue))
             .border_1()
@@ -3643,7 +3649,7 @@ impl UseModeView {
                 .items_center()
                 .justify_center()
                 .w(px(34.))
-                .py(px(4.))
+                .h(px(24.))
                 .rounded(px(4.))
                 .bg(bg_tertiary())
                 .border_1()
@@ -3655,21 +3661,25 @@ impl UseModeView {
                 .hover(|el| el.bg(bg_hover()))
                 .child(glyph)
         };
-        // .preset-delete-zone: margin 4px 16px 12px (inside the
-        // container's own padding here), padding 12px, 2px dashed
-        // --danger, radius 6px (--radius), 12px, opacity 0.5. Always
-        // rendered. Drag sources land in phase 4; until then the zone
-        // doubles as a click target for deleting the selection (the
-        // original's zone is inert to clicks — noted in PREP2.md).
+        // .preset-delete-zone (inline styles in buildBottomActions):
+        // margin 4px 16px 12px, padding 12px, 2px dashed --danger,
+        // radius var(--radius) = 8px, 12px text, opacity 0.5. The
+        // margins are realised by the wrapper slot below (px 16,
+        // pt 4, pb 12) on top of the container's own padding, so the
+        // zone's edges land on the same 32px inset line as the
+        // buttons and 8px below the save slot (its 4px bottom
+        // padding + this 4px). Always rendered. Drag sources land
+        // in phase 4; until then the zone doubles as a click target
+        // for deleting the selection (the original's zone is inert
+        // to clicks — noted in PREP2.md).
         let mut delete_zone = div()
             .id("preset-delete-zone")
             .flex()
             .items_center()
             .justify_center()
             .w_full()
-            .mt(px(4.))
             .p(px(12.))
-            .rounded(px(6.))
+            .rounded(px(8.))
             .border_2()
             .border_color(danger())
             .text_size(px(12.))
@@ -3683,48 +3693,76 @@ impl UseModeView {
                 .hover(|el| el.bg(danger_bg()))
                 .on_click(cx.listener(|this, _ev, window, cx| this.request_delete(window, cx)));
         }
-        let bottom = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(px(8.))
-            .px(px(16.))
-            .pt(px(8.))
-            .pb(px(12.))
-            .border_t_1()
-            .border_color(border_color())
-            .child(
-                side_btn("btn-new-preset-edit", ui_text::text("group.newPreset")).on_click(
-                    cx.listener(|this, _ev, window, cx| this.request_new_preset(window, cx)),
-                ),
-            )
-            .child(
-                side_btn("btn-new-group-edit", ui_text::text("group.newGroup")).on_click(
-                    cx.listener(|this, _ev, window, cx| this.open_name_prompt(false, window, cx)),
-                ),
-            )
-            .child(
-                side_btn("btn-new-table-edit", ui_text::text("group.newTableGroup")).on_click(
-                    cx.listener(|this, _ev, window, cx| this.open_name_prompt(true, window, cx)),
-                ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(save_btn)
-                    .child(
-                        move_btn("btn-move-up", "↑").on_click(
+        // Slot wrapper: the original wraps every button row in a
+        // div with inline `padding:4px 16px` — no container gap.
+        let slot = |child: gpui::AnyElement| {
+            div()
+                .flex()
+                .w_full()
+                .px(px(16.))
+                .py(px(4.))
+                .child(child)
+                .into_any_element()
+        };
+        let bottom =
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .px(px(16.))
+                .pt(px(8.))
+                .pb(px(12.))
+                .border_t_1()
+                .border_color(border_color())
+                .child(slot(
+                    side_btn("btn-new-preset-edit", ui_text::text("group.newPreset"))
+                        .on_click(
+                            cx.listener(|this, _ev, window, cx| {
+                                this.request_new_preset(window, cx)
+                            }),
+                        )
+                        .into_any_element(),
+                ))
+                .child(slot(
+                    side_btn("btn-new-group-edit", ui_text::text("group.newGroup"))
+                        .on_click(cx.listener(|this, _ev, window, cx| {
+                            this.open_name_prompt(false, window, cx)
+                        }))
+                        .into_any_element(),
+                ))
+                .child(slot(
+                    side_btn("btn-new-table-edit", ui_text::text("group.newTableGroup"))
+                        .on_click(cx.listener(|this, _ev, window, cx| {
+                            this.open_name_prompt(true, window, cx)
+                        }))
+                        .into_any_element(),
+                ))
+                // The save row shares one slot: save takes the remaining
+                // width, the two 34px move buttons (phase-1 reorder
+                // stand-ins, no original counterpart) keep the row's
+                // total width identical to the full-width rows above.
+                .child(slot(
+                    div()
+                        .flex()
+                        .w_full()
+                        .gap(px(8.))
+                        .child(save_btn)
+                        .child(move_btn("btn-move-up", "↑").on_click(
                             cx.listener(|this, _ev, _window, cx| this.move_target(-1, cx)),
-                        ),
-                    )
-                    .child(
-                        move_btn("btn-move-down", "↓").on_click(
+                        ))
+                        .child(move_btn("btn-move-down", "↓").on_click(
                             cx.listener(|this, _ev, _window, cx| this.move_target(1, cx)),
-                        ),
-                    ),
-            )
-            .child(delete_zone);
+                        ))
+                        .into_any_element(),
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(16.))
+                        .pt(px(4.))
+                        .pb(px(12.))
+                        .child(delete_zone),
+                );
         div()
             .flex()
             .flex_col()
