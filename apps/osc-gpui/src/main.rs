@@ -3423,18 +3423,31 @@ impl UseModeView {
             _ => None,
         };
         // .preset-tree__group-header / .preset-tree__item: padding
-        // 5px 8px, gap 6px, radius 4px, indent = depth * 20px (the
-        // row's own left padding; the list adds none). Selected state:
-        // --accent-bg-strong + a 1px --accent-dim inset outline (a
-        // transparent border stands in when unselected so the row
-        // height never shifts).
+        // 5px 8px, gap 6px, radius 4px. In the renderer the row box
+        // itself starts at the accumulated nesting offset — each
+        // ancestor's children container pads in by 20px — so the
+        // selected background/outline box is inset by depth * 20px,
+        // NOT stretched to the sidebar's left edge (pixel-measured
+        // on the original: a depth-4 row's box starts at ≈80px).
+        // The GPUI row is therefore an unstyled full-width outer
+        // div carrying an inner box offset by that margin; hover,
+        // selection and clicks live on the inner box, as in the
+        // renderer (clicks on the indent margin hit the ancestors,
+        // not the row). Selected state: --accent-bg-strong + the
+        // CSS `outline: 1px solid --accent-dim; outline-offset:
+        // -1px` (a transparent border stands in when unselected so
+        // the row height never shifts). Text line heights are the
+        // body's 1.5 factor made explicit — GPUI otherwise uses
+        // YaHei UI's taller font metrics (≈1.69×), which inflated
+        // every row and form section.
         let mut el = div()
-            .id(usize::MAX - ix) // unique per row, disjoint from skin-row ids
+            .id(("edit-row-box", ix))
             .flex()
             .items_center()
-            .w_full()
-            .pl(px(8. + row.depth as f32 * 20.))
-            .pr(px(8.))
+            .flex_1()
+            .min_w_0()
+            .ml(px(row.depth as f32 * 20.))
+            .px(px(8.))
             .py(px(5.))
             .gap(px(6.))
             .rounded(px(4.))
@@ -3477,7 +3490,10 @@ impl UseModeView {
             if row.is_table {
                 // .preset-tree__table-badge: 10px/600, padding 1px 5px,
                 // radius 3px, --group-tag on --group-tag-bg, before the
-                // group name.
+                // group name. Weight is MEDIUM: enlarged crops of both
+                // builds show the original's badge glyphs at an
+                // effective regular weight while GPUI's SEMIBOLD
+                // renders them full bold (see the group name below).
                 el = el.child(
                     div()
                         .flex_none()
@@ -3486,20 +3502,31 @@ impl UseModeView {
                         .rounded(px(3.))
                         .bg(group_tag_bg(hue))
                         .text_size(px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(px(15.))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(group_tag(hue))
                         .child(ui_text::text("group.tableGroup")),
                 );
             }
             // .preset-tree__group-name: 11px/600, --text-secondary
             // (letter-spacing 0.3px has no GPUI 0.2.2 equivalent).
+            // The colour already matches exactly (pixel-measured
+            // 176 = 69% in both builds); the heavier look is the
+            // weight: the renderer draws Segoe UI's true 600 face,
+            // while Microsoft YaHei UI ships only 400/700, so
+            // SEMIBOLD lands on the 700 face (measured stroke
+            // coverage ≈3× the original's). MEDIUM has no YaHei
+            // face either and falls back to the 400 face — the
+            // closest available to Segoe UI Semibold. Revert to
+            // SEMIBOLD if the font choice ever changes.
             el = el.child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(px(16.5))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(text_secondary())
                     .child(row.name.clone()),
             );
@@ -3514,6 +3541,7 @@ impl UseModeView {
                         .rounded(px(8.))
                         .bg(bg_tertiary())
                         .text_size(px(10.))
+                        .line_height(px(15.))
                         .text_color(text_muted())
                         .child(row.count.to_string()),
                 );
@@ -3529,15 +3557,21 @@ impl UseModeView {
                     .min_w_0()
                     .truncate()
                     .text_size(px(12.))
+                    .line_height(px(18.))
                     .text_color(text_primary())
                     .child(row.name.clone()),
             );
         }
         let target = row.target.clone();
-        el.on_click(cx.listener(move |this, _ev, window, cx| {
+        let inner = el.on_click(cx.listener(move |this, _ev, window, cx| {
             this.nav_with_guard(PendingNav::Select(target.clone()), window, cx);
-        }))
-        .into_any_element()
+        }));
+        div()
+            .id(usize::MAX - ix) // unique per row, disjoint from skin-row ids
+            .flex()
+            .w_full()
+            .child(inner)
+            .into_any_element()
     }
 
     fn render_edit_sidebar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -3639,6 +3673,7 @@ impl UseModeView {
             .border_2()
             .border_color(danger())
             .text_size(px(12.))
+            .line_height(px(18.))
             .text_color(danger())
             .opacity(0.5)
             .child(ui_text::text("group.deleteZone"));
@@ -3705,7 +3740,11 @@ impl UseModeView {
             // muted label (letter-spacing 0.5px has no GPUI 0.2.2
             // equivalent). The skin name sits right-aligned via
             // space-between: .sidebar__skin-name is 13px/500 in
-            // --accent, padding 2px 8px, max-width 65%.
+            // --accent, padding 2px 8px, max-width 65% — of the
+            // header's 252px content box (280 − 2×14 padding) =
+            // 164px, with ellipsis truncation (overflow hidden +
+            // nowrap in the CSS; GPUI's truncate() is the same trio,
+            // verified in gpui 0.2.2's styled.rs).
             .child(
                 div()
                     .flex()
@@ -3732,12 +3771,13 @@ impl UseModeView {
                     )
                     .child(
                         div()
-                            .max_w(px(182.))
+                            .max_w(px(164.))
                             .truncate()
                             .px(px(8.))
                             .py(px(2.))
                             .rounded(px(4.))
                             .text_size(px(13.))
+                            .line_height(px(19.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(accent(hue))
                             .child(skin_name),
@@ -3958,17 +3998,36 @@ impl UseModeView {
                 // name, desc and activation labels carry an inline
                 // font-weight:600 in preset-editor.js. The [#id] tag
                 // is a separate span: 11px / 400 / --text-muted.
+                // Labels in this tab: .form-label's baseline is
+                // 13px/500/--text-secondary, but preset-editor.js
+                // renders the name, description and activation
+                // labels with an inline font-weight:600 (:430, :434,
+                // :735), so SEMIBOLD stands — and pixel measurement
+                // confirms these (mostly CJK) labels already render
+                // at the original's coverage under it, unlike the
+                // Latin tree text. Line heights are the inherited
+                // 1.5 made explicit (see the tree-row comment:
+                // YaHei UI's font metrics otherwise give ≈22px
+                // for this text, which is where the form's
+                // vertical drift came from). The [#id] tag is a
+                // plain 11px/400 muted tail span.
                 let field_label = |text: String, tag: String| {
                     let mut row = div().flex().items_baseline().gap(px(4.)).child(
                         div()
                             .text_size(px(13.))
+                            .line_height(px(19.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(text_secondary())
                             .child(text),
                     );
                     if !tag.is_empty() {
-                        row =
-                            row.child(div().text_size(px(11.)).text_color(text_muted()).child(tag));
+                        row = row.child(
+                            div()
+                                .text_size(px(11.))
+                                .line_height(px(16.5))
+                                .text_color(text_muted())
+                                .child(tag),
+                        );
                     }
                     row
                 };
@@ -4070,6 +4129,7 @@ impl UseModeView {
                     div()
                         .mb(px(2.))
                         .text_size(px(13.))
+                        .line_height(px(19.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_secondary())
                         .child(ui_text::text("preview.heading")),
@@ -4101,6 +4161,7 @@ impl UseModeView {
                             .child(
                                 div()
                                     .text_size(px(12.))
+                                    .line_height(px(18.))
                                     .text_color(text_secondary())
                                     .child(ui_text::text("preview.pick")),
                             )
@@ -4126,6 +4187,7 @@ impl UseModeView {
                         block = block.child(
                             div()
                                 .text_size(px(12.))
+                                .line_height(px(18.))
                                 .text_color(danger())
                                 .child(ui_text::text("preview.previewMissing")),
                         );
@@ -4134,6 +4196,7 @@ impl UseModeView {
                         div()
                             .my(px(4.))
                             .text_size(px(11.))
+                            .line_height(px(16.5))
                             .text_color(text_muted())
                             .child(if is_seq {
                                 format!("{} frames", pv_frames.len())
@@ -4142,10 +4205,13 @@ impl UseModeView {
                             }),
                     );
                     if is_seq {
-                        block =
-                            block.child(div().text_size(px(11.)).text_color(text_muted()).child(
-                                format!("{} {}", ui_text::text("preview.fpsLabel"), pv_fps),
-                            ));
+                        block = block.child(
+                            div()
+                                .text_size(px(11.))
+                                .line_height(px(16.5))
+                                .text_color(text_muted())
+                                .child(format!("{} {}", ui_text::text("preview.fpsLabel"), pv_fps)),
+                        );
                     }
                     // .btn--sm: padding 4px 10px, 12px. Secondary =
                     // --bg-tertiary fill + --border; danger =
@@ -4161,6 +4227,7 @@ impl UseModeView {
                             .rounded(px(4.))
                             .border_1()
                             .text_size(px(12.))
+                            .line_height(px(18.))
                             .font_weight(FontWeight::MEDIUM)
                             .cursor_pointer();
                         if danger_btn {
@@ -4248,6 +4315,7 @@ impl UseModeView {
                         .child(
                             div()
                                 .text_size(px(13.))
+                                .line_height(px(19.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(text_secondary())
                                 .child(ui_text::text("preset.activation.title")),
@@ -4256,9 +4324,12 @@ impl UseModeView {
                             div()
                                 .mb(px(6.))
                                 .text_size(px(11.))
+                                .line_height(px(16.5))
                                 .text_color(text_muted())
                                 .child(ui_text::text("preset.activation.hint")),
                         )
+                        // .act-drop: padding 10px, 12px text at the
+                        // 1.5 line height, 2px border → 42px tall.
                         .child(
                             div()
                                 .w_full()
@@ -4267,10 +4338,13 @@ impl UseModeView {
                                 .border_color(border_color())
                                 .rounded(px(4.))
                                 .text_size(px(12.))
+                                .line_height(px(18.))
                                 .text_color(text_muted())
                                 .text_align(gpui::TextAlign::Center)
                                 .child(ui_text::text("preset.activation.dropHere")),
                         )
+                        // .act-delete-zone reuses .act-drop's box,
+                        // danger-toned at opacity 0.5.
                         .child(
                             div()
                                 .w_full()
@@ -4279,6 +4353,7 @@ impl UseModeView {
                                 .border_color(danger())
                                 .rounded(px(4.))
                                 .text_size(px(12.))
+                                .line_height(px(18.))
                                 .text_color(danger())
                                 .text_align(gpui::TextAlign::Center)
                                 .opacity(0.5)
@@ -4289,6 +4364,7 @@ impl UseModeView {
                         list = list.child(
                             div()
                                 .text_size(px(11.))
+                                .line_height(px(16.5))
                                 .text_color(text_muted())
                                 .child(ui_text::text("preset.activation.empty")),
                         );
@@ -4305,7 +4381,8 @@ impl UseModeView {
                                 .px(px(5.))
                                 .py(px(1.))
                                 .rounded(px(2.))
-                                .text_size(px(10.));
+                                .text_size(px(10.))
+                                .line_height(px(15.));
                             if is_disable {
                                 tag = tag
                                     .bg(hsla(0., 80., 65., 0.18))
@@ -4330,6 +4407,7 @@ impl UseModeView {
                                     .border_1()
                                     .border_color(border_color())
                                     .text_size(px(12.))
+                                    .line_height(px(18.))
                                     .text_color(text_primary())
                                     .child(div().flex_1().min_w_0().truncate().child(
                                         activation_path_label(
@@ -4546,7 +4624,8 @@ impl UseModeView {
                 // edit form's name box — a padded wrapper relying on
                 // the input's `.h()` would render 46px, because the
                 // component's own 32px Size height wins (see the
-                // search-box comment).
+                // search-box comment). Font size is the form-input's
+                // inherited 14px, same as the edit form's name box.
                 let body = div()
                     .w_full()
                     .h(px(28.))
@@ -4560,7 +4639,7 @@ impl UseModeView {
                     .child(
                         Input::new(&input)
                             .appearance(false)
-                            .text_size(px(12.))
+                            .text_size(px(14.))
                             .h(px(18.))
                             .px(px(0.)),
                     )

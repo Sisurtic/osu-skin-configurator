@@ -1032,3 +1032,18 @@ GPUI 截图 `image-7c704578.png`（编辑分组 Head）vs 原版 `image-fd681864
 全量排查：应用内 `Input::new` 共 5 处，余下两处（编辑表单名称框、描述框）已是对照轮二落地的边框盒写法，无此隐患；其他源文件无 Input 用法。
 
 验证：`cargo test -p osc-core` **77 passed / 0 failed / 1 ignored** 无回归；`cargo fmt --all` 已跑；Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast`：**零错误、零警告**。真机复核口径：重跑 Run-GPUI.bat 后量测搜索框总高（框外缘上下）应 ≈48 设备 px（32 逻辑 px @1.5 缩放）、占位符左起点维持原版齐平、文字垂直居中；新建分组弹窗与帧率弹窗的输入框高度应与编辑表单名称框一致（28 逻辑 px）。
+
+### 九、对照轮三：收尾级小差异（2026-12-09）
+
+用户并排截图（GPUI `image-419af486.png`／原版 `image-c5f30f12.png`）后的收尾轮，只收截图里剩下的可见差异，均以像素量测＋CSS 出处定案（只动 `apps/osc-gpui/src/main.rs`）：
+
+1. **选中行样式**。原版（components.css `.preset-tree__group-header--selected`/`.preset-tree__item--editing`）：底 `--accent-bg-strong`＋`outline: 1px solid --accent-dim; outline-offset: -1px`——轮廓本就存在，问题不在边框而在**盒的位置**：量测选中行底色包围盒，GPUI 为 x 3→419（整宽），原版为 x 123→415；被选行在原版是深度 4，其盒左缘 ≈81 逻辑 px＝depth×20。原版的行盒由各层祖先 children 容器的 20px 累进 padding 顶到该偏移（行自身 padding 仍是 5px 8px），GPUI 旧实现把缩进做成整宽行盒的内 padding，底色与边框便铺满整行。改法：`render_edit_row` 拆两层——外层无样式整宽 div（仅作 uniform_list 行根＋id），内层盒 `margin-left = depth×20px`、`flex_1`，hover/选中底色/边框/点击全挂内层盒（与原版「点缩进空白命中祖先而非行」一致）；内层盒另给独立 id（`on_click` 需要）。选中行高量测：原版 42 设备 px＝28 逻辑 px，改后由下项行高对齐后一致。
+2. **分组行文字偏粗**。量测：组名峰值色两边同为 176（`--text-secondary` 69% ✓）、预设名同为 232（91% ✓），颜色无误；但组名笔画覆盖率 GPUI 0.265 vs 原版 0.089（约 3 倍），放大裁图证实 GPUI 的组名是全粗体字面、原版是真 Semibold。根因：原版拉丁字走字体栈首选 **Segoe UI**（有真 600 字面），GPUI 全局字体为 **Microsoft YaHei UI**（仅 400/700 两档），SEMIBOLD 落到 700。改法：组名与表格徽标改 `FontWeight::MEDIUM`——YaHei UI 同样无 500 字面、回落 400 字面，为现有字库下最接近 Segoe UI Semibold 的呈现（徽标放大裁图亦显示原版为有效常规字重、同理处理）；**这是视觉等效替换而非 CSS 字面值**，字体选型若变更须改回 SEMIBOLD。预设行 12px/400/`--text-primary` 与 CSS 一致、无字面问题，仅补行高（下项）。
+3. **侧栏头皮肤名**。原版 `.sidebar__skin-name`（layout.css）：13px/500/`--accent`、padding 2px 8px、`max-width: 65%`、overflow hidden＋nowrap＋ellipsis。旧值 182px 是按侧栏全宽 280 算的；CSS 百分比以头部**内容盒** 252px（280−左右 padding 14×2）为基数，65%＝164px，已改。GPUI `truncate()` 经查 gpui 0.2.2 `styled.rs` 即 overflow-hidden＋nowrap＋text-ellipsis 三件套，与 CSS 等价，放不下时出省略号而非硬裁。
+4. **表单纵向间距**。根因是行高：原版正文 `line-height: 1.5`（base.css body），而 GPUI 未设行高时用 YaHei UI 字体度量（≈1.69 倍）——由「描述」段量测反推（段高＝margin 16＋标签行＋gap 6，原版 42 逻辑 px → 标签行 19.5；GPUI 实测 44 → 标签行 ≈22），全表单累计漂移约 +12 逻辑 px（激活绑定标签量测差 +28 设备 px ≈ +19 逻辑 px，其中预览块内部占大头）。改法：表单全部文本显式设 1.5 倍行高——标签/预览标题/绑定标题 13px→19.5、缺失提示/按钮/两区/绑定行 12px→18、路径/帧率/说明/暂无绑定 11px→16.5、徽标/计数 10px→15、组名 11px→16.5、预设名 12px→18、皮肤名 13px→19.5、侧栏删除区 12px→18。附带纠正一处自查发现：名称/描述标签字重——`.form-label` 基准虽为 500，但 preset-editor.js:430,434 对本页两标签内联 `font-weight:600`（绑定标题 :735 亦然），且量测显示这批（以中文为主的）标签在 GPUI SEMIBOLD 下覆盖率与原版基本一致（0.472 vs 0.456），故**维持 SEMIBOLD 不动**，与第 2 项的拉丁文本区别处理。
+5. **投放区/删除区高度**。原版 `.act-drop`：padding 10px＋12px 文本行高 18＋2px 边框＝42 逻辑 px（对照轮二已量测 63 设备 px ✓）；GPUI 旧值因文本行高 ≈20.3 而约 44.3，补 `line_height(18)` 后归位 42。侧栏删除区（内联 padding 12px）同理：原版 12×2＋18＋4＝46，补行高后一致。两区间距（form-group gap 6px）、列表上距（margin-top 8px）原本即对，未动。
+6. **NamePrompt 字号**。原版该字段为 `.form-input`（preset-list.js `#new-group-name-input`），字号 inherit＝14px；GPUI 输入由 12px 改 14px（上一轮小修留的待裁项，本轮对齐）。同查 FpsPrompt 输入已为 14px，无需动。
+
+仍未对齐（如实列）：虚线边框仍以实线代替（同前轮）；组头 `position: sticky` 的横滚钉住与右侧渐隐罩（`.preset-list-fade--right`，原版选中行底色在右缘被渐隐罩洗淡）未实现，GPUI 内层盒右缘与侧栏齐平；字距（组名 0.3px、头部标签 0.5px）GPUI 0.2.2 无 API（同前轮）。
+
+验证：`cargo test -p osc-core` **77 passed / 0 failed / 1 ignored** 无回归；`cargo fmt --all` 已跑；Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast`：**零错误、零警告**。真机复核口径：选中行的底色/边框应从该行缩进处起、不再贴侧栏左缘；组名与徽标粗细应明显变细、与原版并排接近（若 MEDIUM 回落字面与预期不符——过细或仍粗——回报后一行可调）；长皮肤名应在 164px 处出省略号；各段纵向位置与原版并排时漂移应消失（重点看激活绑定段的整体上移）。
