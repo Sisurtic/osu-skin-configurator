@@ -38,6 +38,8 @@
 
 mod assets;
 mod file_dialog;
+mod ini_defs;
+mod op_edit;
 mod preview;
 mod ui_text;
 mod window_native;
@@ -193,6 +195,14 @@ enum Modal {
         input: Entity<InputState>,
         frames: Vec<String>,
     },
+    /// ColumnStart centering prompt (ini-editor.js
+    /// `promptCenterValues`): ratio / ColumnWidth / ColumnSpacing,
+    /// all pre-filled and all required. `ix` is the skinIni index
+    /// of the ColumnStart entry being centered.
+    CenterPrompt {
+        inputs: Vec<Entity<InputState>>,
+        ix: usize,
+    },
 }
 
 /// The five empty action arrays (preset-editor.js `emptyActions()`).
@@ -201,6 +211,297 @@ fn empty_actions() -> Value {
         "skinIni": [], "fileCopies": [], "fileDeletes": [],
         "fileTints": [], "fileLayers": []
     })
+}
+
+/// Display label of a sequence group header (file-copy-editor.js
+/// `seqGroupLabel`): base name + the LAST frame's number in the
+/// group's own style + the first name's remaining suffix.
+fn seq_group_label(first_name: &str, last_name: &str) -> String {
+    let base_name = op_edit::path_basename(first_name);
+    let Some(f0) = op_edit::parse_frame(&base_name) else {
+        return base_name;
+    };
+    let last_idx = op_edit::parse_frame(&op_edit::path_basename(last_name))
+        .map(|f| f.index)
+        .unwrap_or(f0.index);
+    let skip = f0.base.len()
+        + if f0.style == "-" {
+            f0.index.to_string().len() + 1
+        } else {
+            f0.index.to_string().len()
+        };
+    let ext = base_name.get(skip..).unwrap_or("");
+    if f0.style == "-" {
+        format!("{}-{}{}", f0.base, last_idx, ext)
+    } else {
+        format!("{}{}{}", f0.base, last_idx, ext)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum OpTagKind {
+    Default,
+    Accent,
+    Danger,
+    Group,
+}
+
+/// `.tag` (components.css): 11px/500 pill. Variants map to the
+/// accent / danger / group-tag colour pairs.
+fn op_tag(label: String, kind: OpTagKind, hue: f32) -> gpui::Div {
+    let (bg, fg) = match kind {
+        OpTagKind::Default => (bg_secondary(), text_secondary()),
+        OpTagKind::Accent => (accent_bg(hue), accent(hue)),
+        OpTagKind::Danger => (danger_bg(), danger()),
+        OpTagKind::Group => (hsla(hue + 60., 60., 60., 0.10), hsl(hue + 60., 60., 75.)),
+    };
+    div()
+        .flex_none()
+        .px(px(8.))
+        .py(px(2.))
+        .rounded(px(10.))
+        .text_size(px(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .bg(bg)
+        .text_color(fg)
+        .child(label)
+}
+
+/// `.toggle` visual (components.css): 40×22 track; the knob is
+/// 16px/accent-track when on, 12px/border-coloured when off.
+fn op_toggle_visual(on: bool, hue: f32, _disabled: bool) -> gpui::Div {
+    let (kw, kh, kx, ky, kbg) = if on {
+        (16., 16., 20., 2., bg_primary())
+    } else {
+        (12., 12., 4., 4., border_color())
+    };
+    div()
+        .relative()
+        .flex_none()
+        .w(px(40.))
+        .h(px(22.))
+        .rounded(px(11.))
+        .border_1()
+        .border_color(border_color())
+        .bg(if on { accent(hue) } else { bg_primary() })
+        .child(
+            div()
+                .absolute()
+                .left(px(kx))
+                .top(px(ky))
+                .w(px(kw))
+                .h(px(kh))
+                .rounded_full()
+                .bg(kbg),
+        )
+}
+
+/// The 28px border-box text field used across the operation
+/// tables (the edit form's name-box pattern: fixed-height wrapper,
+/// vertically centred borderless input).
+fn op_input_box(input: &Entity<InputState>, disabled: bool) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(px(28.))
+        .flex()
+        .items_center()
+        .px(px(10.))
+        .bg(bg_primary())
+        .border_1()
+        .border_color(border_color())
+        .rounded(px(4.))
+        .when(disabled, |d| d.opacity(0.5))
+        .child(
+            Input::new(input)
+                .appearance(false)
+                .text_size(px(14.))
+                .h(px(18.))
+                .px(px(0.))
+                .disabled(disabled),
+        )
+}
+
+/// `.btn--sm` for the operation tables (12px/500, py 4px).
+fn op_sm_btn(
+    id: &'static str,
+    label: String,
+    hue: f32,
+    primary: bool,
+    danger_style: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let d = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(4.))
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(6.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer();
+    let d = if primary {
+        d.bg(accent(hue)).text_color(on_accent())
+    } else if danger_style {
+        d.bg(danger_bg()).text_color(danger())
+    } else {
+        d.bg(bg_tertiary())
+            .border_1()
+            .border_color(border_color())
+            .text_color(text_primary())
+    };
+    if label.is_empty() {
+        d
+    } else {
+        d.child(label)
+    }
+}
+
+/// Sticky-header heading block of an operation tab (`h3` 14/600 +
+/// muted 12px description).
+fn op_heading(heading: String, desc: String) -> gpui::Div {
+    div()
+        .mb(px(8.))
+        .child(
+            div()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .mb(px(4.))
+                .child(heading),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(text_muted())
+                .child(desc),
+        )
+}
+
+/// The shared drag-to-delete zone, as a click target: with a
+/// selection it deletes the selected rows (the original deletes by
+/// dragging rows onto it, with no confirmation either way).
+fn op_delete_zone<F>(
+    id: &'static str,
+    active: bool,
+    label: String,
+    cx: &mut Context<UseModeView>,
+    handler: F,
+) -> gpui::Stateful<gpui::Div>
+where
+    F: Fn(&mut UseModeView, &mut Window, &mut Context<UseModeView>) + 'static,
+{
+    div()
+        .id(id)
+        .w_full()
+        .py(px(8.))
+        .border_2()
+        .border_color(danger())
+        .rounded(px(8.))
+        .text_size(px(12.))
+        .text_color(danger())
+        .text_center()
+        .opacity(if active { 1. } else { 0.5 })
+        .when(active, |d| {
+            d.cursor_pointer().hover(|el| el.bg(danger_bg()))
+        })
+        .on_click(cx.listener(move |this, _ev, window, cx| handler(this, window, cx)))
+        .child(label)
+}
+
+/// The operation grid's sticky header row (bg-tertiary, 12/500).
+/// Columns are `(label, fixed width, _)`; `None` width = flexible
+/// with the tables' 120px minimum.
+fn op_head_row(cols: Vec<(String, Option<f32>, bool)>) -> gpui::Div {
+    let mut row = div()
+        .flex()
+        .w_full()
+        .bg(bg_tertiary())
+        .border_b_1()
+        .border_color(border_light())
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(text_secondary());
+    for (label, w, _grow) in cols {
+        let cell = div().px(px(12.)).py(px(8.)).child(label);
+        let cell = match w {
+            Some(w) => cell.w(px(w)).flex_none(),
+            None => cell.flex_1().min_w(px(120.)),
+        };
+        row = row.child(cell);
+    }
+    row
+}
+
+/// The file a unified file-table op acts on (copies: `source`,
+/// deletes: `path`).
+fn unified_file_of(op: &Value) -> &str {
+    if op["_type"].as_str() == Some("delete") {
+        op["path"].as_str().unwrap_or("")
+    } else {
+        op["source"].as_str().unwrap_or("")
+    }
+}
+
+/// Row selection shared by both operation tables — a port of
+/// op-table.js `selectRow` over display rows (`rows` = member index
+/// lists in display order). Plain click selects exactly the row
+/// (clicking the solely-selected row clears), Ctrl toggles the
+/// row, Shift selects the span from the anchor (endpoint rows go
+/// in whole, matching the original's rowAnchor handling).
+fn op_select_click(
+    sel: &mut HashSet<usize>,
+    anchor: &mut Option<usize>,
+    rows: &[Vec<usize>],
+    clicked: &[usize],
+    ctrl: bool,
+    shift: bool,
+) {
+    if clicked.is_empty() {
+        return;
+    }
+    if shift {
+        if let Some(a) = *anchor {
+            if !ctrl {
+                sel.clear();
+            }
+            for m in clicked {
+                sel.insert(*m);
+            }
+            if let Some(arow) = rows.iter().find(|r| r.contains(&a)) {
+                for m in arow {
+                    sel.insert(*m);
+                }
+            }
+            let (lo, hi) = (a.min(clicked[0]), a.max(clicked[0]));
+            for i in lo..=hi {
+                sel.insert(i);
+            }
+            return;
+        }
+    }
+    if ctrl {
+        if clicked.iter().all(|m| sel.contains(m)) {
+            for m in clicked {
+                sel.remove(m);
+            }
+        } else {
+            for m in clicked {
+                sel.insert(*m);
+            }
+        }
+        *anchor = Some(clicked[0]);
+    } else if clicked.iter().all(|m| sel.contains(m)) && sel.len() == clicked.len() {
+        sel.clear();
+        *anchor = None;
+    } else {
+        sel.clear();
+        for m in clicked {
+            sel.insert(*m);
+        }
+        *anchor = Some(clicked[0]);
+    }
 }
 
 /// Flatten the scan data into edit-tree rows, honouring the local
@@ -1064,6 +1365,10 @@ fn text_muted() -> gpui::Hsla {
 fn border_color() -> gpui::Hsla {
     hsl(240., 4., 24.)
 }
+/// `--border-light` (op-table cell separators).
+fn border_light() -> gpui::Hsla {
+    hsl(240., 5., 28.)
+}
 fn accent(hue: f32) -> gpui::Hsla {
     hsl(hue, 60., 65.)
 }
@@ -1243,6 +1548,51 @@ struct UseModeView {
     edit_thumb_missing: bool,
     edit_thumb_gen: u64,
     modal: Option<Modal>,
+    // ── Operation tables (edit mode phase 2: ini-editor.js +
+    // file-copy-editor.js) ─────────────────────────────────────
+    /// Set when any action array changed; the basic-field snapshot
+    /// cannot see action edits, so `refresh_edit_dirty` ORs this in.
+    edit_actions_dirty: bool,
+    /// INI add bar: chosen section ("" = none), dropdown open flags
+    /// (the lists expand in-flow — see the phase-2 notes), the key
+    /// combo input and the Mania key-count input.
+    ini_section: String,
+    ini_section_open: bool,
+    ini_key_open: bool,
+    ini_key_input: Entity<InputState>,
+    ini_keys_input: Entity<InputState>,
+    /// Per-row value inputs, parallel to `actions.skinIni`. Text-ish
+    /// controls commit through these states (flushed on save and
+    /// before structural ops); they are rebuilt on target load and
+    /// after every structural change so indices stay parallel.
+    ini_inputs: Vec<Entity<InputState>>,
+    ini_sel: HashSet<usize>,
+    ini_anchor: Option<usize>,
+    /// Expanded per-column groups, keyed `base@maniaKeys` (the
+    /// original keys by a minted per-instance gid; two groups with
+    /// the same base + key count share expansion state here).
+    ini_expanded: HashSet<String>,
+    /// File table: per-row destination inputs, parallel to the
+    /// unified ops view (copies first, then deletes; delete rows
+    /// hold an unused input so indices stay parallel).
+    file_inputs: Vec<Entity<InputState>>,
+    file_sel: HashSet<usize>,
+    file_anchor: Option<usize>,
+    /// Expanded sequence groups, keyed like `ini_expanded` by
+    /// seqKey (same-base groups share expansion state here).
+    file_expanded: HashSet<String>,
+    /// Decoded source thumbnails for the file table, by raw path;
+    /// `None` = probed, nothing decodable (icon placeholder).
+    file_thumbs: HashMap<String, Option<Arc<RenderImage>>>,
+    file_thumbs_busy: HashSet<String>,
+    /// Resolved colour-variable values (`"rgb:name"` → value) for
+    /// displaying var-mode INI rows; editing variables is phase 4.
+    edit_var_values: HashMap<String, String>,
+    /// Set by async file-dialog completions that changed the action
+    /// arrays; the next render rebuilds the row inputs (those
+    /// completions have no window handle to do it themselves).
+    pending_ini_resync: bool,
+    pending_file_resync: bool,
     /// Persistent scroll handle for the preset list. This MUST live
     /// in the view and be bound via `track_scroll`: gpui-component's
     /// `v_virtual_list` constructor creates a throwaway handle per
@@ -1323,6 +1673,12 @@ impl UseModeView {
                 .placeholder(ui_text::text("preset.descPlaceholder"))
         });
         let edit_preview_path = cx.new(|cx| InputState::new(window, cx));
+        let ini_key_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui_text::text("ini.keySearchPlaceholder"))
+        });
+        let ini_keys_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui_text::text("ini.keysPlaceholder"))
+        });
         let subscriptions = vec![
             cx.subscribe(&skin_search, |this, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -1351,6 +1707,12 @@ impl UseModeView {
                     }
                 },
             ),
+            // Typing in the INI key combo re-filters its dropdown.
+            cx.subscribe(&ini_key_input, |this, _state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) && this.ini_key_open {
+                    cx.notify();
+                }
+            }),
         ];
         let mut this = Self {
             config_dir: startup.config_dir,
@@ -1399,6 +1761,25 @@ impl UseModeView {
             edit_thumb_missing: false,
             edit_thumb_gen: 0,
             modal: None,
+            edit_actions_dirty: false,
+            ini_section: String::new(),
+            ini_section_open: false,
+            ini_key_open: false,
+            ini_key_input,
+            ini_keys_input,
+            ini_inputs: Vec::new(),
+            ini_sel: HashSet::new(),
+            ini_anchor: None,
+            ini_expanded: HashSet::new(),
+            file_inputs: Vec::new(),
+            file_sel: HashSet::new(),
+            file_anchor: None,
+            file_expanded: HashSet::new(),
+            file_thumbs: HashMap::new(),
+            file_thumbs_busy: HashSet::new(),
+            edit_var_values: HashMap::new(),
+            pending_ini_resync: false,
+            pending_file_resync: false,
             preset_scroll: VirtualListScrollHandle::new(),
             pv_target: None,
             pv_media: PvMedia::Placeholder,
@@ -2319,7 +2700,7 @@ impl UseModeView {
 
     fn refresh_edit_dirty(&mut self, cx: &mut Context<Self>) {
         if self.edit_target != EditTarget::None {
-            self.edit_dirty = self.edit_values(cx) != self.edit_snapshot;
+            self.edit_dirty = self.edit_values(cx) != self.edit_snapshot || self.edit_actions_dirty;
         }
         cx.notify();
     }
@@ -2439,6 +2820,25 @@ impl UseModeView {
             .update(cx, |s, cx| s.set_value(desc, window, cx));
         self.edit_preview_path
             .update(cx, |s, cx| s.set_value(pv.clone(), window, cx));
+        // Phase 2: reset the operation-table state for the new
+        // target and rebuild the row inputs from its actions.
+        self.edit_actions_dirty = false;
+        self.ini_sel.clear();
+        self.ini_anchor = None;
+        self.ini_expanded.clear();
+        self.file_sel.clear();
+        self.file_anchor = None;
+        self.file_expanded.clear();
+        self.ini_section = String::new();
+        self.ini_section_open = false;
+        self.ini_key_open = false;
+        self.ini_key_input
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.ini_keys_input
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.sync_ini_inputs(window, cx);
+        self.sync_file_inputs(window, cx);
+        self.refresh_edit_var_values();
         // Basic-tab thumbnail of the preview image, decoded in the
         // background under a generation guard (preview.rs pipeline).
         self.refresh_edit_thumb(cx);
@@ -2646,10 +3046,1027 @@ impl UseModeView {
     /// `doSave` / `doSaveGroup`). The Input states are the source of
     /// truth, so the original's blur-to-commit step has no analogue
     /// here. Returns success so the dirty guard can proceed.
+    // ── Operation tables (edit mode phase 2) ───────────────────
+    // Ports of ini-editor.js / file-copy-editor.js. Row text inputs
+    // live in `ini_inputs` / `file_inputs` and are flushed into the
+    // loaded entry before every structural change and before save,
+    // with the original's commit-time normalisation applied at
+    // flush — the persisted result matches the original's
+    // change-event commits.
+
+    fn ini_entries(&self) -> Vec<Value> {
+        self.edit_loaded
+            .as_ref()
+            .and_then(|e| e["actions"]["skinIni"].as_array().cloned())
+            .unwrap_or_default()
+    }
+
+    fn set_ini_entries(&mut self, entries: Vec<Value>) {
+        if let Some(e) = self.edit_loaded.as_mut() {
+            e["actions"]["skinIni"] = Value::Array(entries);
+        }
+        self.edit_actions_dirty = true;
+    }
+
+    /// The file table's unified view (file-copy-editor.js
+    /// `getUnifiedOps`): copies first, then deletes, each tagged
+    /// with a runtime-only `_type`.
+    fn unified_ops(&self) -> Vec<Value> {
+        let mut ops = Vec::new();
+        if let Some(e) = &self.edit_loaded {
+            for c in e["actions"]["fileCopies"].as_array().into_iter().flatten() {
+                ops.push(serde_json::json!({
+                    "_type": "copy",
+                    "source": c["source"].as_str().unwrap_or(""),
+                    "destination": c["destination"].as_str().unwrap_or(""),
+                    "exact": c["exact"].as_bool().unwrap_or(false),
+                }));
+            }
+            for d in e["actions"]["fileDeletes"].as_array().into_iter().flatten() {
+                ops.push(serde_json::json!({
+                    "_type": "delete",
+                    "path": d["path"].as_str().unwrap_or(""),
+                    "exact": d["exact"].as_bool().unwrap_or(false),
+                }));
+            }
+        }
+        ops
+    }
+
+    /// Split the unified view back into the two stored arrays,
+    /// order preserved within each bucket (file-copy-editor.js
+    /// `applyFileOps`).
+    fn set_unified_ops(&mut self, ops: &[Value]) {
+        let mut copies = Vec::new();
+        let mut deletes = Vec::new();
+        for op in ops {
+            if op["_type"].as_str() == Some("delete") {
+                deletes.push(serde_json::json!({
+                    "path": op["path"].as_str().unwrap_or(""),
+                    "exact": op["exact"].as_bool().unwrap_or(false),
+                }));
+            } else {
+                copies.push(serde_json::json!({
+                    "source": op["source"].as_str().unwrap_or(""),
+                    "destination": op["destination"].as_str().unwrap_or(""),
+                    "exact": op["exact"].as_bool().unwrap_or(false),
+                }));
+            }
+        }
+        if let Some(e) = self.edit_loaded.as_mut() {
+            e["actions"]["fileCopies"] = Value::Array(copies);
+            e["actions"]["fileDeletes"] = Value::Array(deletes);
+        }
+        self.edit_actions_dirty = true;
+    }
+
+    fn refresh_edit_var_values(&mut self) {
+        self.edit_var_values.clear();
+        let Some(sp) = self.skin_path.as_deref() else {
+            return;
+        };
+        if let Ok(vars) = osc_core::preset_manager::list_color_vars(sp) {
+            for v in vars {
+                if v.kind == "rgb" || v.kind == "rgba" {
+                    self.edit_var_values
+                        .insert(format!("{}:{}", v.kind, v.name), v.value.clone());
+                }
+            }
+        }
+    }
+
+    /// Rebuild the per-row inputs from the loaded entry. Called on
+    /// target load and after every structural change so the input
+    /// vectors stay parallel to their data arrays.
+    fn sync_ini_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let vars = self.edit_var_values.clone();
+        self.ini_inputs = self
+            .ini_entries()
+            .iter()
+            .map(|e| {
+                let raw = e["value"].as_str().unwrap_or("");
+                // A var-mode colour row displays the variable's
+                // resolved value (ini-editor.js `displayColorVal`).
+                let display = if e["varMode"].as_bool() == Some(true) {
+                    op_edit::parse_var_ref(raw)
+                        .and_then(|(kind, name)| vars.get(&format!("{kind}:{name}")).cloned())
+                        .unwrap_or_else(|| raw.to_string())
+                } else {
+                    raw.to_string()
+                };
+                cx.new(|cx| {
+                    let mut st = InputState::new(window, cx);
+                    st.set_value(display, window, cx);
+                    st
+                })
+            })
+            .collect();
+    }
+
+    fn sync_file_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_inputs = self
+            .unified_ops()
+            .iter()
+            .map(|op| {
+                let v = if op["_type"].as_str() == Some("copy") {
+                    op["destination"].as_str().unwrap_or("").to_string()
+                } else {
+                    String::new()
+                };
+                cx.new(|cx| {
+                    let mut st = InputState::new(window, cx)
+                        .placeholder(ui_text::text("file.destPlaceholder"));
+                    st.set_value(v, window, cx);
+                    st
+                })
+            })
+            .collect();
+    }
+
+    /// Write the row inputs back into the loaded entry, applying
+    /// the original's commit-time normalisation (colours canonical,
+    /// destinations extension-stripped). Unparseable colour text
+    /// cancels back to the stored value instead of committing. The
+    /// actions-dirty flag is raised only when a stored value
+    /// actually changes.
+    fn flush_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dirty0 = self.edit_actions_dirty;
+        let mut changed = false;
+        // INI values.
+        let mut entries = self.ini_entries();
+        for (i, e) in entries.iter_mut().enumerate() {
+            let Some(input) = self.ini_inputs.get(i) else {
+                continue;
+            };
+            if e["_delete"].as_bool() == Some(true) || e["varMode"].as_bool() == Some(true) {
+                continue;
+            }
+            let raw = input.read(cx).value().to_string();
+            let section = e["section"].as_str().unwrap_or("").to_string();
+            let key = e["key"].as_str().unwrap_or("").to_string();
+            let field = ini_defs::find_field(&section, &key);
+            match field.map(|f| f.ty) {
+                Some(ini_defs::IniType::Rgb) | Some(ini_defs::IniType::Rgba) => {
+                    let rgba = matches!(field.map(|f| f.ty), Some(ini_defs::IniType::Rgba));
+                    match op_edit::normalize_color(&raw, rgba) {
+                        Some(n) => {
+                            if e["value"].as_str() != Some(n.as_str()) {
+                                changed = true;
+                            }
+                            e["value"] = serde_json::json!(n);
+                            if n != raw {
+                                input.update(cx, |s, cx| s.set_value(n, window, cx));
+                            }
+                        }
+                        None => {
+                            let stored = e["value"].as_str().unwrap_or("").to_string();
+                            if stored != raw {
+                                input.update(cx, |s, cx| s.set_value(stored, window, cx));
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    if e["value"].as_str() != Some(raw.as_str()) {
+                        changed = true;
+                    }
+                    e["value"] = serde_json::json!(raw);
+                }
+            }
+        }
+        if self.edit_loaded.is_some() {
+            if let Some(e0) = self.edit_loaded.as_mut() {
+                e0["actions"]["skinIni"] = Value::Array(entries);
+            }
+        }
+        // File destinations.
+        let mut ops = self.unified_ops();
+        for (i, op) in ops.iter_mut().enumerate() {
+            if op["_type"].as_str() != Some("copy") {
+                continue;
+            }
+            let Some(input) = self.file_inputs.get(i).cloned() else {
+                continue;
+            };
+            let raw = input.read(cx).value().to_string();
+            let norm = self.normalize_dest(&raw);
+            if op["destination"].as_str() != Some(norm.as_str()) {
+                changed = true;
+            }
+            op["destination"] = serde_json::json!(norm);
+            if norm != raw {
+                input.update(cx, |s, cx| s.set_value(norm, window, cx));
+            }
+        }
+        if self.edit_loaded.is_some() {
+            self.set_unified_ops(&ops);
+        }
+        self.edit_actions_dirty = dirty0 || changed;
+    }
+
+    /// Flush variant usable from async completions (no window at
+    /// hand): stored values normalise the same way; only the input
+    /// text rewrite is skipped.
+    fn flush_inputs_detached(&mut self, cx: &mut Context<Self>) {
+        let dirty0 = self.edit_actions_dirty;
+        let mut changed = false;
+        let mut entries = self.ini_entries();
+        for (i, e) in entries.iter_mut().enumerate() {
+            let Some(input) = self.ini_inputs.get(i) else {
+                continue;
+            };
+            if e["_delete"].as_bool() == Some(true) || e["varMode"].as_bool() == Some(true) {
+                continue;
+            }
+            let raw = input.read(cx).value().to_string();
+            let section = e["section"].as_str().unwrap_or("").to_string();
+            let key = e["key"].as_str().unwrap_or("").to_string();
+            let field = ini_defs::find_field(&section, &key);
+            let newv = match field.map(|f| f.ty) {
+                Some(ini_defs::IniType::Rgb) => {
+                    op_edit::normalize_color(&raw, false).unwrap_or(raw)
+                }
+                Some(ini_defs::IniType::Rgba) => {
+                    op_edit::normalize_color(&raw, true).unwrap_or(raw)
+                }
+                _ => raw,
+            };
+            if e["value"].as_str() != Some(newv.as_str()) {
+                changed = true;
+            }
+            e["value"] = serde_json::json!(newv);
+        }
+        if self.edit_loaded.is_some() {
+            if let Some(e0) = self.edit_loaded.as_mut() {
+                e0["actions"]["skinIni"] = Value::Array(entries);
+            }
+            let mut ops = self.unified_ops();
+            for (i, op) in ops.iter_mut().enumerate() {
+                if op["_type"].as_str() != Some("copy") {
+                    continue;
+                }
+                if let Some(input) = self.file_inputs.get(i) {
+                    let raw = input.read(cx).value().to_string();
+                    let norm =
+                        op_edit::append_src_ext(&raw.trim().trim_matches('"').replace('\\', "/"));
+                    if op["destination"].as_str() != Some(norm.as_str()) {
+                        changed = true;
+                    }
+                    op["destination"] = serde_json::json!(norm);
+                }
+            }
+            self.set_unified_ops(&ops);
+        }
+        self.edit_actions_dirty = dirty0 || changed;
+    }
+
+    /// Destination commit normalisation (file-copy-editor.js
+    /// `commitDest`): strip quotes, fold an absolute in-skin path
+    /// to relative (outside → warn + clear), unify slashes, then
+    /// strip the extension via `appendSrcExt`.
+    fn normalize_dest(&mut self, raw: &str) -> String {
+        let mut v = raw.trim().trim_matches('"').to_string();
+        let lower = v.to_lowercase();
+        if lower.len() >= 2 && lower.as_bytes()[1] == b':' {
+            let skin = self.skin_path.as_deref().unwrap_or("").replace('\\', "/");
+            let cand = v.replace('\\', "/");
+            if !skin.is_empty()
+                && cand.len() > skin.len()
+                && cand[..skin.len()].eq_ignore_ascii_case(&skin)
+                && cand.as_bytes()[skin.len()] == b'/'
+            {
+                v = cand[skin.len() + 1..].to_string();
+            } else {
+                self.set_status(ui_text::text("file.destOutsideSkin"), true);
+                v = String::new();
+            }
+        }
+        op_edit::append_src_ext(&v.replace('\\', "/"))
+    }
+
+    /// Add INI actions from the add bar (ini-editor.js `addIniOp`).
+    fn add_ini(&mut self, delete_op: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let section = self.ini_section.clone();
+        let key = self.ini_key_input.read(cx).value().trim().to_string();
+        if section.is_empty() || key.is_empty() {
+            let msg = if delete_op {
+                "ini.selectDeleteTarget"
+            } else {
+                "ini.selectSectionKey"
+            };
+            self.set_status(ui_text::text(msg), true);
+            return;
+        }
+        let Some(field) = ini_defs::find_field(&section, &key) else {
+            self.set_status(ui_text::text("ini.invalidKey"), true);
+            return;
+        };
+        let mania_keys: Option<i64> = if section == "Mania" {
+            match self.ini_keys_input.read(cx).value().trim().parse::<i64>() {
+                Ok(n) if (1..=18).contains(&n) => Some(n),
+                _ => {
+                    self.set_status(ui_text::text("ini.enterManiaKeys"), true);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        self.flush_inputs(window, cx);
+        let mut entries = self.ini_entries();
+        let label = ui_text::ini_field_label(&key);
+        let default = field.default.map(|d| d.to_string()).unwrap_or_default();
+        // Expand a per-column field into one entry per column;
+        // every added entry carries `_cn`, the field's label at add
+        // time (ini-editor.js addIniOp).
+        let mut expanded: Vec<Value> = Vec::new();
+        if field.per_column {
+            if let Some(n) = mania_keys {
+                for col in 0..n {
+                    let mut e = serde_json::json!({
+                        "section": section,
+                        "maniaKeys": n,
+                        "key": key.replace('#', &col.to_string()),
+                        "value": default,
+                    });
+                    e["_cn"] = serde_json::json!(format!(
+                        "{label} {}",
+                        ui_text::text_with("ini.columnSuffix", &[("n", &col.to_string())])
+                    ));
+                    if delete_op {
+                        e["_delete"] = serde_json::json!(true);
+                    }
+                    expanded.push(e);
+                }
+            }
+        }
+        if expanded.is_empty() {
+            let mut e = serde_json::json!({
+                "section": section,
+                "key": key,
+                "value": default,
+                "_cn": label,
+            });
+            if let Some(n) = mania_keys {
+                e["maniaKeys"] = serde_json::json!(n);
+            }
+            if delete_op {
+                e["_delete"] = serde_json::json!(true);
+            }
+            expanded.push(e);
+        }
+        // Duplicate guard: same section + key + key count + delete
+        // flag (ini-editor.js dedupeKey).
+        let dup = |e: &Value| {
+            (
+                e["section"].as_str().unwrap_or("").to_string(),
+                e["key"].as_str().unwrap_or("").to_string(),
+                e["maniaKeys"].as_i64(),
+                e["_delete"].as_bool().unwrap_or(false),
+            )
+        };
+        let existing: HashSet<(String, String, Option<i64>, bool)> =
+            entries.iter().map(&dup).collect();
+        let mut skipped = 0usize;
+        let mut added: Vec<usize> = Vec::new();
+        for e in expanded {
+            if existing.contains(&dup(&e)) {
+                skipped += 1;
+            } else {
+                added.push(entries.len());
+                entries.push(e);
+            }
+        }
+        if added.is_empty() {
+            let msg = if delete_op {
+                "ini.delOpExists"
+            } else {
+                "ini.opExists"
+            };
+            self.set_status(ui_text::text(msg), true);
+            return;
+        }
+        if skipped > 0 {
+            self.set_status(
+                ui_text::text_with("ini.skippedDup", &[("n", &skipped.to_string())]),
+                false,
+            );
+        }
+        self.set_ini_entries(entries);
+        self.ini_sel = added.iter().copied().collect();
+        self.ini_anchor = added.first().copied();
+        self.sync_ini_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        cx.notify();
+    }
+
+    fn delete_ini_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ini_sel.is_empty() {
+            return;
+        }
+        self.flush_inputs(window, cx);
+        let mut entries = self.ini_entries();
+        let n = self.ini_sel.len();
+        let mut idx: Vec<usize> = self.ini_sel.iter().copied().collect();
+        idx.sort_unstable_by(|a, b| b.cmp(a));
+        for i in idx {
+            if i < entries.len() {
+                entries.remove(i);
+            }
+        }
+        self.set_ini_entries(entries);
+        self.ini_sel.clear();
+        self.ini_anchor = None;
+        self.sync_ini_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        self.set_status(
+            ui_text::text_with("ini.deleted", &[("n", &n.to_string())]),
+            false,
+        );
+        cx.notify();
+    }
+
+    /// In-table reorder: the selected block moves one step
+    /// (`dir` -1 = up, +1 = down) through `op_edit::reorder_array`
+    /// — the original's drag-reorder reduced to buttons.
+    fn move_ini_selected(&mut self, dir: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ini_sel.is_empty() {
+            return;
+        }
+        self.flush_inputs(window, cx);
+        let entries = self.ini_entries();
+        let mut from: Vec<usize> = self.ini_sel.iter().copied().collect();
+        from.sort_unstable();
+        let to_index = if dir < 0 {
+            if from[0] == 0 {
+                return;
+            }
+            from[0] - 1
+        } else {
+            let last = *from.last().unwrap();
+            if last + 1 >= entries.len() {
+                return;
+            }
+            last + 2
+        };
+        let (next, start) = op_edit::reorder_array(&entries, &from, to_index);
+        let count = from.len();
+        self.set_ini_entries(next);
+        self.ini_sel = (start..start + count).collect();
+        self.ini_anchor = Some(start);
+        self.sync_ini_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        cx.notify();
+    }
+
+    /// Bool toggle / section-select cycle write (the control edits
+    /// the row's own value; the original's multi-row syncField is
+    /// not reproduced — see the phase-2 notes).
+    fn write_ini_value(&mut self, ix: usize, value: String, cx: &mut Context<Self>) {
+        let mut entries = self.ini_entries();
+        if ix < entries.len() {
+            entries[ix]["value"] = serde_json::json!(value);
+            self.set_ini_entries(entries);
+            self.refresh_edit_dirty(cx);
+        }
+        cx.notify();
+    }
+
+    fn fill_ini_group(&mut self, indices: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if indices.len() < 2 {
+            return;
+        }
+        self.flush_inputs(window, cx);
+        let mut entries = self.ini_entries();
+        let v = entries
+            .get(indices[0])
+            .and_then(|e| e["value"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        for &i in &indices[1..] {
+            if i < entries.len() {
+                entries[i]["value"] = serde_json::json!(v);
+            }
+        }
+        let n = indices.len();
+        self.set_ini_entries(entries);
+        self.sync_ini_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        self.set_status(
+            ui_text::text_with("ini.filled", &[("n", &n.to_string())]),
+            false,
+        );
+        cx.notify();
+    }
+
+    /// "Fill all columns" on a list-typed Mania field
+    /// (ini-editor.js `fillListAll`).
+    fn fill_ini_list(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_inputs(window, cx);
+        let mut entries = self.ini_entries();
+        let Some(e) = entries.get(ix).cloned() else {
+            return;
+        };
+        let section = e["section"].as_str().unwrap_or("");
+        let key = e["key"].as_str().unwrap_or("");
+        let Some(field) = ini_defs::find_field(section, key) else {
+            return;
+        };
+        let mk = e["maniaKeys"].as_i64().unwrap_or(0);
+        let count = match field.fill_count {
+            ini_defs::FillCount::Keys => mk,
+            ini_defs::FillCount::KeysMinus1 => (mk - 1).max(0),
+            ini_defs::FillCount::KeysPlus1 => mk + 1,
+        };
+        if count <= 0 {
+            return;
+        }
+        let raw = e["value"].as_str().unwrap_or("");
+        let first = raw
+            .split(',')
+            .map(|p| p.trim())
+            .find(|p| !p.is_empty())
+            .unwrap_or("0")
+            .to_string();
+        let filled = vec![first; count as usize].join(",");
+        entries[ix]["value"] = serde_json::json!(filled);
+        self.set_ini_entries(entries);
+        self.sync_ini_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        self.set_status(
+            ui_text::text_with("ini.filledColumns", &[("n", &count.to_string())]),
+            false,
+        );
+        cx.notify();
+    }
+
+    /// ColumnStart centering prompt (ini-editor.js
+    /// `promptCenterValues` + `onCenterConfirm`).
+    fn open_center_prompt(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_inputs(window, cx);
+        let entries = self.ini_entries();
+        let Some(e) = entries.get(ix) else {
+            return;
+        };
+        let mk = e["maniaKeys"].as_i64().unwrap_or(0);
+        // Value source: the preset's own same-count entries first,
+        // then the skin's real skin.ini (ini-editor.js fallback).
+        let from_entries = |k: &str| -> Option<String> {
+            entries.iter().find_map(|x| {
+                if x["section"].as_str() == Some("Mania")
+                    && x["maniaKeys"].as_i64() == Some(mk)
+                    && x["key"].as_str() == Some(k)
+                {
+                    x["value"].as_str().map(str::to_string)
+                } else {
+                    None
+                }
+            })
+        };
+        let mut width = from_entries("ColumnWidth");
+        let mut spacing = from_entries("ColumnSpacing");
+        if width.is_none() || spacing.is_none() {
+            let sections =
+                osc_core::ini_reader::read_skin_ini(self.skin_path.as_deref().unwrap_or(""));
+            let mk_s = mk.to_string();
+            if let Some(sec) = sections.iter().find(|s| {
+                s.section == "Mania" && s.keys.get("Keys").map(|v| v.trim()) == Some(mk_s.as_str())
+            }) {
+                if width.is_none() {
+                    width = sec.keys.get("ColumnWidth").cloned();
+                }
+                if spacing.is_none() {
+                    spacing = sec.keys.get("ColumnSpacing").cloned();
+                }
+            }
+        }
+        let inputs: Vec<Entity<InputState>> = [
+            "16/9",
+            width.as_deref().unwrap_or(""),
+            spacing.as_deref().unwrap_or(""),
+        ]
+        .iter()
+        .map(|val| {
+            cx.new(|cx| {
+                let mut st = InputState::new(window, cx);
+                st.set_value(val.to_string(), window, cx);
+                st
+            })
+        })
+        .collect();
+        if let Some(first) = inputs.first() {
+            first.update(cx, |s, cx| s.focus(window, cx));
+        }
+        self.modal = Some(Modal::CenterPrompt { inputs, ix });
+        cx.notify();
+    }
+
+    fn confirm_center_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Modal::CenterPrompt { inputs, ix }) = &self.modal else {
+            return;
+        };
+        let ix = *ix;
+        let vals: Vec<String> = inputs
+            .iter()
+            .map(|i| i.read(cx).value().trim().to_string())
+            .collect();
+        if vals.iter().any(|v| v.is_empty()) {
+            self.set_status(ui_text::text("ini.centerEmpty"), true);
+            return;
+        }
+        // Ratio: "16/9" fraction or a plain number; junk → 16/9.
+        let ratio = if let Some((a, b)) = vals[0].split_once('/') {
+            match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+                (Ok(a), Ok(b)) if b != 0. => a / b,
+                _ => 16. / 9.,
+            }
+        } else {
+            vals[0].parse::<f64>().unwrap_or(16. / 9.)
+        };
+        let entries = self.ini_entries();
+        let mk = entries
+            .get(ix)
+            .and_then(|e| e["maniaKeys"].as_i64())
+            .unwrap_or(0);
+        let sum_field = |raw: &str| -> f64 {
+            let parts: Vec<f64> = raw
+                .split(',')
+                .map(|p| p.trim().parse::<f64>().unwrap_or(0.))
+                .collect();
+            if parts.len() == 1 && mk > 1 {
+                parts[0] * mk as f64
+            } else {
+                parts.iter().sum()
+            }
+        };
+        let start = (480. * ratio - (sum_field(&vals[1]) + sum_field(&vals[2]))) / 2.;
+        let start = (start * 100.).round() / 100.;
+        let text = if start.fract() == 0. {
+            format!("{}", start as i64)
+        } else {
+            format!("{start}")
+        };
+        let mut entries = entries;
+        if ix < entries.len() {
+            entries[ix]["value"] = serde_json::json!(text);
+            self.set_ini_entries(entries);
+        }
+        self.modal = None;
+        self.sync_ini_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        cx.notify();
+    }
+
+    /// Path field folder button (ini-editor.js path picker): pick a
+    /// PNG inside the skin and store it as a skin.ini path value.
+    fn pick_ini_path(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let skin = self.skin_path.clone();
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let picked = bg
+                .spawn(async move {
+                    file_dialog::pick_files_native(skin.as_deref(), file_dialog::PickFilter::Png)
+                })
+                .await;
+            let Some(p) = picked.into_iter().next() else {
+                return;
+            };
+            let full = p.to_string_lossy().replace('\\', "/");
+            this.update(cx, |this, cx| {
+                let converted = op_edit::convert_to_skin_ini_path(
+                    &full,
+                    &this
+                        .skin_path
+                        .as_deref()
+                        .unwrap_or("")
+                        .replace(char::from(92), "/"),
+                );
+                this.flush_inputs_detached(cx);
+                let mut entries = this.ini_entries();
+                if ix < entries.len() {
+                    entries[ix]["value"] = serde_json::json!(converted);
+                    this.set_ini_entries(entries);
+                }
+                this.pending_ini_resync = true;
+                this.refresh_edit_dirty(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Pick source files for the file table (file-copy-editor.js
+    /// add flows): "copy" appends copies, "delete" appends deletes;
+    /// only files inside the skin are accepted.
+    fn add_file_ops(&mut self, kind: &'static str, cx: &mut Context<Self>) {
+        let skin = self.skin_path.clone();
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let picked = bg
+                .spawn(async move {
+                    file_dialog::pick_files_native(
+                        skin.as_deref(),
+                        file_dialog::PickFilter::AllFiles,
+                    )
+                })
+                .await;
+            if picked.is_empty() {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.flush_inputs_detached(cx);
+                let skin_norm = this
+                    .skin_path
+                    .as_deref()
+                    .unwrap_or("")
+                    .replace(char::from(92), "/");
+                let mut ops = this.unified_ops();
+                let copies_before = ops
+                    .iter()
+                    .filter(|o| o["_type"].as_str() == Some("copy"))
+                    .count();
+                let mut added: Vec<usize> = Vec::new();
+                let mut added_copies = 0usize;
+                let mut outside = false;
+                for p in &picked {
+                    let full = p.to_string_lossy().replace('\\', "/");
+                    let Some(rel) = full
+                        .strip_prefix(&skin_norm)
+                        .map(|r| r.trim_start_matches('/').to_string())
+                        .filter(|r| !r.is_empty())
+                    else {
+                        outside = true;
+                        continue;
+                    };
+                    if kind == "copy" {
+                        added.push(copies_before + added_copies);
+                        added_copies += 1;
+                        ops.push(serde_json::json!({
+                            "_type": "copy", "source": rel,
+                            "destination": "", "exact": false,
+                        }));
+                    } else {
+                        added.push(ops.len());
+                        ops.push(serde_json::json!({
+                            "_type": "delete", "path": rel, "exact": false,
+                        }));
+                    }
+                }
+                if outside {
+                    this.set_status(ui_text::text("file.outsideSkin"), true);
+                }
+                if !added.is_empty() {
+                    this.set_unified_ops(&ops);
+                    this.file_sel = added.iter().copied().collect();
+                    this.file_anchor = added.first().copied();
+                    this.pending_file_resync = true;
+                    this.refresh_edit_dirty(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn delete_file_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_sel.is_empty() {
+            return;
+        }
+        self.flush_inputs(window, cx);
+        let mut ops = self.unified_ops();
+        let n = self.file_sel.len();
+        let mut idx: Vec<usize> = self.file_sel.iter().copied().collect();
+        idx.sort_unstable_by(|a, b| b.cmp(a));
+        for i in idx {
+            if i < ops.len() {
+                ops.remove(i);
+            }
+        }
+        self.set_unified_ops(&ops);
+        self.file_sel.clear();
+        self.file_anchor = None;
+        self.sync_file_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        self.set_status(
+            ui_text::text_with("file.deleted", &[("n", &n.to_string())]),
+            false,
+        );
+        cx.notify();
+    }
+
+    fn move_file_selected(&mut self, dir: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_sel.is_empty() {
+            return;
+        }
+        self.flush_inputs(window, cx);
+        let ops = self.unified_ops();
+        let mut from: Vec<usize> = self.file_sel.iter().copied().collect();
+        from.sort_unstable();
+        let to_index = if dir < 0 {
+            if from[0] == 0 {
+                return;
+            }
+            from[0] - 1
+        } else {
+            let last = *from.last().unwrap();
+            if last + 1 >= ops.len() {
+                return;
+            }
+            last + 2
+        };
+        let (next, start) = op_edit::reorder_array(&ops, &from, to_index);
+        let count = from.len();
+        self.set_unified_ops(&next);
+        self.file_sel = (start..start + count).collect();
+        self.file_anchor = Some(start);
+        self.sync_file_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        cx.notify();
+    }
+
+    fn toggle_file_exact(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let mut ops = self.unified_ops();
+        if ix < ops.len() {
+            let cur = ops[ix]["exact"].as_bool().unwrap_or(false);
+            ops[ix]["exact"] = serde_json::json!(!cur);
+            self.set_unified_ops(&ops);
+            self.refresh_edit_dirty(cx);
+        }
+        cx.notify();
+    }
+
+    fn fill_file_group(
+        &mut self,
+        indices: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if indices.len() < 2 {
+            return;
+        }
+        self.flush_inputs(window, cx);
+        let mut ops = self.unified_ops();
+        let head = ops.get(indices[0]).cloned().unwrap_or(Value::Null);
+        for &i in &indices[1..] {
+            if i < ops.len() {
+                if ops[i]["_type"].as_str() == Some("copy") {
+                    ops[i]["destination"] = head["destination"].clone();
+                }
+                ops[i]["exact"] = head["exact"].clone();
+            }
+        }
+        let n = indices.len();
+        self.set_unified_ops(&ops);
+        self.sync_file_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        self.set_status(
+            ui_text::text_with("file.filled", &[("n", &n.to_string())]),
+            false,
+        );
+        cx.notify();
+    }
+
+    /// Re-source (file-copy-editor.js `resourceOp`): clicking a
+    /// row's thumbnail re-picks its source; a group header re-picks
+    /// the whole sequence at once. The original regenerates group
+    /// member names from the first picked frame's index — picking
+    /// the actual frame files directly reaches the same stored
+    /// result. The row's destination / exact state is inherited.
+    fn resource_file_op(&mut self, first_ix: usize, group: bool, cx: &mut Context<Self>) {
+        let ops = self.unified_ops();
+        let Some(head) = ops.get(first_ix).cloned() else {
+            return;
+        };
+        let targets: Vec<usize> = if group {
+            let plan = op_edit::file_row_plan(&ops, unified_file_of);
+            plan.iter()
+                .find_map(|r| match r {
+                    op_edit::FileRow::Group { indices, .. } if indices.contains(&first_ix) => {
+                        Some(indices.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| vec![first_ix])
+        } else {
+            vec![first_ix]
+        };
+        let cur_file = unified_file_of(&head).to_string();
+        let initial = PathBuf::from(self.skin_path.as_deref().unwrap_or(""))
+            .join(&cur_file)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string());
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let picked = bg
+                .spawn(async move {
+                    file_dialog::pick_files_native(
+                        initial.as_deref(),
+                        file_dialog::PickFilter::AllFiles,
+                    )
+                })
+                .await;
+            if picked.is_empty() {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.flush_inputs_detached(cx);
+                let skin_norm = this
+                    .skin_path
+                    .as_deref()
+                    .unwrap_or("")
+                    .replace(char::from(92), "/");
+                let mut fresh: Vec<Value> = Vec::new();
+                let mut outside = false;
+                for p in &picked {
+                    let full = p.to_string_lossy().replace('\\', "/");
+                    let Some(rel) = full
+                        .strip_prefix(&skin_norm)
+                        .map(|r| r.trim_start_matches('/').to_string())
+                        .filter(|r| !r.is_empty())
+                    else {
+                        outside = true;
+                        continue;
+                    };
+                    if head["_type"].as_str() == Some("delete") {
+                        fresh.push(serde_json::json!({
+                            "_type": "delete", "path": rel,
+                            "exact": head["exact"].clone(),
+                        }));
+                    } else {
+                        fresh.push(serde_json::json!({
+                            "_type": "copy", "source": rel,
+                            "destination": head["destination"].clone(),
+                            "exact": head["exact"].clone(),
+                        }));
+                    }
+                }
+                if outside {
+                    this.set_status(ui_text::text("file.outsideSkin"), true);
+                }
+                if fresh.is_empty() {
+                    return;
+                }
+                let ops_now = this.unified_ops();
+                let insert_at = targets[0].min(ops_now.len().saturating_sub(1));
+                let tset: HashSet<usize> = targets.iter().copied().collect();
+                let mut next: Vec<Value> = Vec::new();
+                for (i, op) in ops_now.into_iter().enumerate() {
+                    if i == insert_at {
+                        next.extend(fresh.iter().cloned());
+                    }
+                    if !tset.contains(&i) {
+                        next.push(op);
+                    }
+                }
+                this.file_sel = (insert_at..insert_at + fresh.len()).collect();
+                this.file_anchor = Some(insert_at);
+                this.set_unified_ops(&next);
+                this.pending_file_resync = true;
+                this.refresh_edit_dirty(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Decode a file-table source thumbnail in the background
+    /// (image extensions only; other files show the file icon).
+    fn ensure_file_thumb(&mut self, rel: &str, cx: &mut Context<Self>) {
+        if self.file_thumbs.contains_key(rel) || self.file_thumbs_busy.contains(rel) {
+            return;
+        }
+        let lower = rel.to_ascii_lowercase();
+        if ![".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"]
+            .iter()
+            .any(|x| lower.ends_with(x))
+        {
+            self.file_thumbs.insert(rel.to_string(), None);
+            return;
+        }
+        self.file_thumbs_busy.insert(rel.to_string());
+        let abs = PathBuf::from(self.skin_path.as_deref().unwrap_or("")).join(rel);
+        let key = rel.to_string();
+        cx.spawn(async move |this, cx| {
+            let img = preview::decode_preview_image(&abs, None);
+            this.update(cx, |this, cx| {
+                this.file_thumbs_busy.remove(&key);
+                this.file_thumbs.insert(key, img);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn do_save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(sp) = self.skin_path.clone() else {
             return false;
         };
+        // Commit the operation-table row inputs first (phase 2) so
+        // the branches below persist what the tables show.
+        self.flush_inputs(window, cx);
         let (name_raw, desc, pv) = self.edit_values(cx);
         let name = name_raw.trim().to_string();
         let is_group = matches!(self.edit_target, EditTarget::Group(_));
@@ -2706,7 +4123,14 @@ impl UseModeView {
                     }
                     let data = serde_json::json!({
                         "meta": meta,
-                        "actions": empty_actions()
+                        // Actions added before the first save (the
+                        // INI/file tables are live for new presets)
+                        // ride in edit_loaded — persist them, not an
+                        // empty set.
+                        "actions": loaded
+                            .as_ref()
+                            .and_then(|l| l.get("actions").cloned())
+                            .unwrap_or_else(empty_actions)
                     });
                     let id = osc_core::preset_manager::save_preset(&sp, None, &data)?;
                     if let Some(parent) = new_parent {
@@ -2746,6 +4170,15 @@ impl UseModeView {
                         frames,
                         fps,
                     )?;
+                    // Table groups own actions too (doSaveGroup's
+                    // fourth step); plain groups have none to save.
+                    let is_table =
+                        loaded.as_ref().and_then(|v| v["meta"]["type"].as_str()) == Some("table");
+                    if is_table {
+                        if let Some(actions) = loaded.as_ref().and_then(|v| v.get("actions")) {
+                            osc_core::preset_manager::set_group_actions(&sp, id, actions)?;
+                        }
+                    }
                     Ok(EditTarget::Group(id))
                 }
                 EditTarget::None => Ok(EditTarget::None),
@@ -2787,6 +4220,13 @@ impl UseModeView {
     /// NEW preset has nothing on disk and is discarded silently;
     /// anything else dirty asks first.
     fn nav_with_guard(&mut self, nav: PendingNav, window: &mut Window, cx: &mut Context<Self>) {
+        // Operation-table typing is only visible in the loaded
+        // entry after a flush; flush first so the guard (and the
+        // silent-discard rule for new presets) sees table edits.
+        if self.edit_target != EditTarget::None {
+            self.flush_inputs(window, cx);
+            self.refresh_edit_dirty(cx);
+        }
         if self.edit_dirty {
             if matches!(self.edit_target, EditTarget::New) {
                 self.edit_dirty = false;
@@ -3138,6 +4578,10 @@ impl UseModeView {
                 && matches!(self.modal, Some(Modal::FpsPrompt { .. }))
             {
                 self.confirm_fps_prompt(window, cx);
+            } else if ev.keystroke.key == "enter"
+                && matches!(self.modal, Some(Modal::CenterPrompt { .. }))
+            {
+                self.confirm_center_prompt(window, cx);
             }
             return;
         }
@@ -4419,15 +5863,17 @@ impl UseModeView {
                 }
                 col.into_any_element()
             }
+            EditTab::Ini => self.render_ini_tab(cx),
+            EditTab::Files => self.render_files_tab(cx),
             tab => {
+                // Tint / layer tabs stay read-only this phase
+                // (phase 3 owns them).
                 let lines = self.action_lines(tab);
                 if lines.is_empty() {
                     let key = match tab {
-                        EditTab::Ini => "ini.empty",
-                        EditTab::Files => "preset.none",
                         EditTab::Tint => "tint.empty",
                         EditTab::Layer => "layer.empty",
-                        EditTab::Basic => "editor.emptyHint",
+                        _ => "preset.none",
                     };
                     div()
                         .text_size(px(12.))
@@ -4473,6 +5919,19 @@ impl UseModeView {
                 .overflow_y_scroll()
                 .p(px(20.))
                 .child(div().w_full().px(px(36.)).py(px(24.)).child(content))
+        } else if matches!(self.edit_tab, EditTab::Ini | EditTab::Files) {
+            // The INI / file tabs run their own sticky header +
+            // scrolling grid (the original's .tab-content.active is
+            // a flex column whose grid scrolls internally), so the
+            // outer area hands them the full height unscrolled.
+            div()
+                .id("edit-content")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .p(px(20.))
+                .child(content)
         } else {
             div()
                 .id("edit-content")
@@ -4491,6 +5950,1102 @@ impl UseModeView {
             .child(tabs_el)
             .child(content_wrap)
             .into_any_element()
+    }
+
+    /// INI tab (ini-editor.js): sticky header (heading + add bar +
+    /// delete zone) over the scrolling operation grid.
+    fn render_ini_tab(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let hue = self.accent_hue;
+        let entries = self.ini_entries();
+        let plan = op_edit::ini_row_plan(&entries);
+        let rows_members: Vec<Vec<usize>> = plan
+            .iter()
+            .map(|r| match r {
+                op_edit::IniRow::Single(i) => vec![*i],
+                op_edit::IniRow::Group { indices, .. } => indices.clone(),
+            })
+            .collect();
+
+        // ── Header ─────────────────────────────────────────────
+        let mut header = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .pb(px(10.))
+            .border_b_1()
+            .border_color(border_color())
+            .child(op_heading(
+                ui_text::text("ini.heading"),
+                ui_text::text("ini.desc"),
+            ));
+        // Add bar: section select, [Mania keys], key combo, add,
+        // delete, and the in-table reorder buttons (the original
+        // reorders by dragging rows; buttons are this phase's
+        // reduced equivalent).
+        let section_label = if self.ini_section.is_empty() {
+            ui_text::text("ini.selectSection")
+        } else {
+            self.ini_section.clone()
+        };
+        let mut add_row = div().flex().items_center().gap(px(8.)).mb(px(8.));
+        add_row = add_row.child(
+            div()
+                .id("ini-section-box")
+                .flex_none()
+                .min_w(px(100.))
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .px(px(10.))
+                .bg(bg_primary())
+                .border_1()
+                .border_color(border_color())
+                .rounded(px(4.))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    this.ini_section_open = !this.ini_section_open;
+                    if this.ini_section_open {
+                        this.ini_key_open = false;
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .text_color(if self.ini_section.is_empty() {
+                            text_muted()
+                        } else {
+                            text_primary()
+                        })
+                        .child(section_label),
+                )
+                .child(icon("caret-down", 12., text_muted())),
+        );
+        if self.ini_section == "Mania" {
+            add_row = add_row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .flex_none()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(text_muted())
+                            .child("Keys:"),
+                    )
+                    .child(
+                        div()
+                            .w(px(70.))
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .px(px(6.))
+                            .bg(bg_primary())
+                            .border_1()
+                            .border_color(border_color())
+                            .rounded(px(4.))
+                            .child(
+                                Input::new(&self.ini_keys_input)
+                                    .appearance(false)
+                                    .text_size(px(12.))
+                                    .h(px(18.))
+                                    .px(px(0.)),
+                            ),
+                    ),
+            );
+        }
+        add_row = add_row.child(
+            div()
+                .id("ini-key-box")
+                .flex_1()
+                .min_w_0()
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .px(px(10.))
+                .bg(bg_primary())
+                .border_1()
+                .border_color(border_color())
+                .rounded(px(4.))
+                .when(self.ini_section.is_empty(), |d| d.opacity(0.5))
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    if !this.ini_section.is_empty() {
+                        this.ini_key_open = !this.ini_key_open;
+                        if this.ini_key_open {
+                            this.ini_section_open = false;
+                        }
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    Input::new(&self.ini_key_input)
+                        .appearance(false)
+                        .text_size(px(14.))
+                        .h(px(18.))
+                        .px(px(0.))
+                        .disabled(self.ini_section.is_empty()),
+                ),
+        );
+        add_row = add_row
+            .child(
+                op_sm_btn("ini-add", ui_text::text("ini.add"), hue, true, false)
+                    .on_click(cx.listener(|this, _ev, window, cx| this.add_ini(false, window, cx))),
+            )
+            .child(
+                op_sm_btn(
+                    "ini-add-del",
+                    ui_text::text("ini.deleteBtn"),
+                    hue,
+                    false,
+                    true,
+                )
+                .on_click(cx.listener(|this, _ev, window, cx| this.add_ini(true, window, cx))),
+            )
+            .child(
+                op_sm_btn("ini-move-up", "↑".to_string(), hue, false, false).on_click(
+                    cx.listener(|this, _ev, window, cx| this.move_ini_selected(-1, window, cx)),
+                ),
+            )
+            .child(
+                op_sm_btn("ini-move-down", "↓".to_string(), hue, false, false).on_click(
+                    cx.listener(|this, _ev, window, cx| this.move_ini_selected(1, window, cx)),
+                ),
+            );
+        header = header.child(add_row);
+        // Dropdown lists expand in-flow under the add bar (the
+        // original floats them over the grid; see phase-2 notes).
+        if self.ini_section_open {
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .mb(px(8.))
+                .bg(bg_secondary())
+                .border_1()
+                .border_color(border_color())
+                .rounded(px(4.));
+            for (si, s) in ini_defs::INI_SECTIONS.into_iter().enumerate() {
+                list = list.child(
+                    div()
+                        .id(("ini-section-opt", si))
+                        .px(px(10.))
+                        .py(px(7.))
+                        .text_size(px(13.))
+                        .text_color(text_primary())
+                        .cursor_pointer()
+                        .hover(|el| el.bg(bg_hover()))
+                        .on_click(cx.listener(move |this, _ev, window, cx| {
+                            if this.ini_section != s {
+                                this.ini_section = s.to_string();
+                                this.ini_key_input
+                                    .update(cx, |st, cx| st.set_value(String::new(), window, cx));
+                            }
+                            this.ini_section_open = false;
+                            cx.notify();
+                        }))
+                        .child(s),
+                );
+            }
+            header = header.child(list);
+        } else if self.ini_key_open && !self.ini_section.is_empty() {
+            let query = self.ini_key_input.read(cx).value().trim().to_lowercase();
+            let mut list = div()
+                .id("ini-key-list")
+                .flex()
+                .flex_col()
+                .mb(px(8.))
+                .max_h(px(240.))
+                .overflow_y_scroll()
+                .bg(bg_secondary())
+                .border_1()
+                .border_color(border_color())
+                .rounded(px(4.));
+            let mut any = false;
+            let mut opt_ix = 0usize;
+            for f in ini_defs::fields_of_section(&self.ini_section) {
+                if f.key == "Keys" {
+                    continue;
+                }
+                let label = ui_text::ini_field_label(f.key);
+                if !query.is_empty()
+                    && !f.key.to_lowercase().contains(&query)
+                    && !label.to_lowercase().contains(&query)
+                {
+                    continue;
+                }
+                any = true;
+                let this_opt = opt_ix;
+                opt_ix += 1;
+                let key_owned = f.key.to_string();
+                list = list.child(
+                    div()
+                        .id(("ini-key-opt", this_opt))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(7.))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(bg_hover()))
+                        .on_click(cx.listener(move |this, _ev, window, cx| {
+                            let v = key_owned.clone();
+                            this.ini_key_input
+                                .update(cx, |st, cx| st.set_value(v, window, cx));
+                            this.ini_key_open = false;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(text_primary())
+                                .child(f.key),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(text_muted())
+                                .child(label),
+                        ),
+                );
+            }
+            if !any {
+                list = list.child(
+                    div()
+                        .px(px(10.))
+                        .py(px(7.))
+                        .text_size(px(13.))
+                        .text_color(text_muted())
+                        .child(ui_text::text("ini.noMatch")),
+                );
+            }
+            header = header.child(list);
+        }
+        header = header.child(op_delete_zone(
+            "ini-delete-zone",
+            !self.ini_sel.is_empty(),
+            ui_text::text("ini.deleteZone"),
+            cx,
+            |this, window, cx| this.delete_ini_selected(window, cx),
+        ));
+
+        // ── Grid ───────────────────────────────────────────────
+        let mut grid = div().flex().flex_col().w_full().text_size(px(13.));
+        grid = grid.child(op_head_row(vec![
+            (ui_text::text("ini.colAction"), Some(72.), false),
+            (ui_text::text("ini.colSection"), Some(120.), false),
+            (ui_text::text("ini.colKey"), None, true),
+            (ui_text::text("ini.colValue"), None, true),
+        ]));
+        if entries.is_empty() {
+            grid = grid.child(
+                div()
+                    .py(px(20.))
+                    .text_size(px(13.))
+                    .text_color(text_muted())
+                    .text_center()
+                    .child(ui_text::text("ini.empty")),
+            );
+        }
+        for row in &plan {
+            match row {
+                op_edit::IniRow::Single(ix) => {
+                    let ix = *ix;
+                    grid = grid.child(self.render_ini_row(
+                        ix,
+                        vec![ix],
+                        &rows_members,
+                        false,
+                        None,
+                        cx,
+                    ));
+                }
+                op_edit::IniRow::Group {
+                    indices,
+                    base,
+                    mania_keys,
+                } => {
+                    let gkey = format!("{base}@{mania_keys}");
+                    let expanded = self.ini_expanded.contains(&gkey);
+                    grid = grid.child(self.render_ini_row(
+                        indices[0],
+                        indices.clone(),
+                        &rows_members,
+                        true,
+                        Some((base.clone(), gkey.clone())),
+                        cx,
+                    ));
+                    if expanded {
+                        for &ix in indices {
+                            grid = grid.child(self.render_ini_row(
+                                ix,
+                                vec![ix],
+                                &rows_members,
+                                false,
+                                None,
+                                cx,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let body = div()
+            .id("ini-grid-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .mt(px(6.))
+            .child(grid);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
+    /// One INI grid row. Group headers pass `group = Some((base,
+    /// expand_key))` and `members` = all member indices; the header's
+    /// value control is the first member's (its Fill button writes
+    /// it to every member — the original's header holds a temporary
+    /// value instead, same end result).
+    fn render_ini_row(
+        &mut self,
+        ix: usize,
+        members: Vec<usize>,
+        rows_members: &[Vec<usize>],
+        is_group_header: bool,
+        group: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let hue = self.accent_hue;
+        let entries = self.ini_entries();
+        let e = entries.get(ix).cloned().unwrap_or(Value::Null);
+        let is_delete = e["_delete"].as_bool() == Some(true);
+        let selected = members.iter().all(|m| self.ini_sel.contains(m)) && !members.is_empty();
+        let section = e["section"].as_str().unwrap_or("");
+        let key = e["key"].as_str().unwrap_or("");
+        let field = ini_defs::find_field(section, key);
+
+        // Action cell: modify/delete tag, or the group tag (click
+        // toggles expansion; the row click underneath still runs).
+        let tag = if let Some((_, gkey)) = &group {
+            let gkey = gkey.clone();
+            div()
+                .id(("ini-group-tag", ix))
+                .flex_none()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _ev, _window, cx| {
+                    if !this.ini_expanded.remove(&gkey) {
+                        this.ini_expanded.insert(gkey.clone());
+                    }
+                    cx.notify();
+                }))
+                .child(op_tag(ui_text::text("ini.tagGroup"), OpTagKind::Group, hue))
+                .into_any_element()
+        } else if is_delete {
+            op_tag(ui_text::text("ini.tagDelete"), OpTagKind::Danger, hue).into_any_element()
+        } else {
+            op_tag(ui_text::text("ini.tagModify"), OpTagKind::Accent, hue).into_any_element()
+        };
+        let action_cell = div()
+            .w(px(72.))
+            .flex_none()
+            .px(px(12.))
+            .py(px(8.))
+            .child(tag);
+
+        // Section cell.
+        let section_label = if section == "Mania" {
+            match e["maniaKeys"].as_i64() {
+                Some(n) => format!("Mania ({n}K)"),
+                None => section.to_string(),
+            }
+        } else {
+            section.to_string()
+        };
+        let section_cell = div()
+            .w(px(120.))
+            .flex_none()
+            .px(px(12.))
+            .py(px(8.))
+            .child(op_tag(section_label, OpTagKind::Default, hue));
+
+        // Key cell: name + dimmed localised description. Group
+        // headers show the base key; per-column members show their
+        // `_cn` label when present.
+        let (key_name, key_desc) = if let Some((base, _)) = &group {
+            (base.clone(), ui_text::ini_field_label(base))
+        } else if let Some(cn) = e["_cn"].as_str() {
+            (key.to_string(), cn.to_string())
+        } else {
+            (key.to_string(), ui_text::ini_field_label(key))
+        };
+        let key_cell = div()
+            .flex_1()
+            .min_w(px(120.))
+            .px(px(12.))
+            .py(px(8.))
+            .flex()
+            .items_baseline()
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(if selected {
+                        accent(hue)
+                    } else {
+                        text_primary()
+                    })
+                    .child(key_name),
+            )
+            .child(
+                div()
+                    .ml(px(6.))
+                    .text_size(px(10.))
+                    .text_color(text_muted())
+                    .child(key_desc),
+            );
+
+        // Value cell.
+        let value_cell = if is_delete {
+            div()
+                .flex_1()
+                .min_w(px(120.))
+                .px(px(12.))
+                .py(px(8.))
+                .text_color(danger())
+                .child(ui_text::text("ini.removeLabel"))
+        } else {
+            div()
+                .flex_1()
+                .min_w(px(120.))
+                .px(px(12.))
+                .py(px(8.))
+                .child(self.render_ini_value(ix, field, is_group_header, cx))
+        };
+
+        let members_click = members.clone();
+        let rows_owned: Vec<Vec<usize>> = rows_members.to_vec();
+        div()
+            .id(("ini-row", ix))
+            .flex()
+            .w_full()
+            .border_b_1()
+            .border_color(border_light())
+            .cursor_pointer()
+            .hover(|el| el.bg(bg_hover()))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _window, cx| {
+                let m = ev.modifiers();
+                op_select_click(
+                    &mut this.ini_sel,
+                    &mut this.ini_anchor,
+                    &rows_owned,
+                    &members_click,
+                    m.control,
+                    m.shift,
+                );
+                cx.notify();
+            }))
+            .child(action_cell)
+            .child(section_cell)
+            .child(key_cell)
+            .child(value_cell)
+    }
+
+    /// The value control of one INI row, by field-definition type.
+    fn render_ini_value(
+        &mut self,
+        ix: usize,
+        field: Option<&ini_defs::IniField>,
+        is_group_header: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let hue = self.accent_hue;
+        let entries = self.ini_entries();
+        let e = entries.get(ix).cloned().unwrap_or(Value::Null);
+        let value = e["value"].as_str().unwrap_or("").to_string();
+        let var_mode = e["varMode"].as_bool() == Some(true);
+        let ty = field.map(|f| f.ty).unwrap_or(ini_defs::IniType::Str);
+        let input = self.ini_inputs.get(ix).cloned();
+        let plain_input = |this: &Self| {
+            let mut wrap = div().flex().items_center().gap(px(8.)).w_full();
+            if let Some(input) = &input {
+                wrap = wrap.child(op_input_box(input, var_mode));
+            }
+            let _ = this;
+            wrap
+        };
+        match ty {
+            ini_defs::IniType::Bool => {
+                let on = value == "1";
+                div()
+                    .id(("ini-bool", ix))
+                    .flex_none()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _ev, _window, cx| {
+                        let cur = this
+                            .ini_entries()
+                            .get(ix)
+                            .and_then(|e| e["value"].as_str().map(str::to_string))
+                            .unwrap_or_default();
+                        this.write_ini_value(
+                            ix,
+                            if cur == "1" { "0".into() } else { "1".into() },
+                            cx,
+                        );
+                    }))
+                    .child(op_toggle_visual(on, hue, false))
+                    .into_any_element()
+            }
+            ini_defs::IniType::Section => {
+                let label = field
+                    .map(|f| ui_text::ini_option_label(f.key, &value))
+                    .unwrap_or(value.clone());
+                div()
+                    .id(("ini-section-val", ix))
+                    .w_full()
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .px(px(10.))
+                    .bg(bg_primary())
+                    .border_1()
+                    .border_color(border_color())
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _window, cx| {
+                        let Some(f) = ini_defs::find_field(
+                            this.ini_entries()
+                                .get(ix)
+                                .and_then(|e| e["section"].as_str())
+                                .unwrap_or(""),
+                            this.ini_entries()
+                                .get(ix)
+                                .and_then(|e| e["key"].as_str())
+                                .unwrap_or(""),
+                        ) else {
+                            return;
+                        };
+                        let opts = f.options;
+                        if opts.is_empty() {
+                            return;
+                        }
+                        let cur = this
+                            .ini_entries()
+                            .get(ix)
+                            .and_then(|e| e["value"].as_str().map(str::to_string))
+                            .unwrap_or_default();
+                        let pos = opts.iter().position(|o| *o == cur).unwrap_or(0);
+                        let next = if ev.modifiers().shift {
+                            opts[(pos + opts.len() - 1) % opts.len()]
+                        } else {
+                            opts[(pos + 1) % opts.len()]
+                        };
+                        this.write_ini_value(ix, next.to_string(), cx);
+                    }))
+                    .child(div().text_size(px(14.)).child(label))
+                    .into_any_element()
+            }
+            ini_defs::IniType::Rgb | ini_defs::IniType::Rgba => {
+                // Display colour: the resolved variable value for
+                // var-mode rows, else the stored value.
+                let display = if var_mode {
+                    op_edit::parse_var_ref(&value)
+                        .and_then(|(kind, name)| {
+                            self.edit_var_values.get(&format!("{kind}:{name}")).cloned()
+                        })
+                        .unwrap_or_else(|| value.clone())
+                } else {
+                    value.clone()
+                };
+                let sw_bg = op_edit::parse_color(&display)
+                    .map(|(r, g, b, a)| gpui::rgba(u32::from_be_bytes([r, g, b, a])))
+                    .unwrap_or(gpui::rgba(0));
+                let mut wrap = div().flex().items_center().gap(px(6.)).w_full();
+                wrap = wrap.child(
+                    div()
+                        .flex_none()
+                        .w(px(28.))
+                        .h(px(28.))
+                        .rounded(px(4.))
+                        .border_2()
+                        .border_color(if var_mode {
+                            accent(hue)
+                        } else {
+                            border_color()
+                        })
+                        .bg(sw_bg),
+                );
+                if let Some(input) = &input {
+                    wrap = wrap.child(op_input_box(input, var_mode));
+                }
+                wrap.into_any_element()
+            }
+            ini_defs::IniType::Path => {
+                let mut wrap = div().flex().items_center().gap(px(8.)).w_full();
+                if let Some(input) = &input {
+                    wrap = wrap.child(op_input_box(input, false));
+                }
+                wrap.child(
+                    op_sm_btn("ini-path-pick", String::new(), hue, false, false)
+                        .child(icon("folder", 14., text_primary()))
+                        .on_click(
+                            cx.listener(move |this, _ev, _window, cx| this.pick_ini_path(ix, cx)),
+                        ),
+                )
+                .into_any_element()
+            }
+            _ => {
+                let mut wrap = plain_input(self);
+                // Trailing tools: list-fill on list-typed Mania
+                // fields, centering on ColumnStart, group fill on
+                // group headers.
+                if is_group_header {
+                    // members = the whole group: recompute from plan
+                    let entries_now = self.ini_entries();
+                    let plan = op_edit::ini_row_plan(&entries_now);
+                    let members: Vec<usize> = plan
+                        .iter()
+                        .find_map(|r| match r {
+                            op_edit::IniRow::Group { indices, .. } if indices.contains(&ix) => {
+                                Some(indices.clone())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| vec![ix]);
+                    wrap = wrap.child(
+                        op_sm_btn(
+                            "ini-group-fill",
+                            ui_text::text("ini.fillAll"),
+                            hue,
+                            false,
+                            false,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _ev, window, cx| {
+                                this.fill_ini_group(members.clone(), window, cx)
+                            },
+                        )),
+                    );
+                } else if matches!(ty, ini_defs::IniType::List)
+                    && e["maniaKeys"].as_i64().map_or(false, |n| n > 1)
+                {
+                    wrap = wrap.child(
+                        op_sm_btn(
+                            "ini-list-fill",
+                            ui_text::text("ini.fillAll"),
+                            hue,
+                            false,
+                            false,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _ev, window, cx| this.fill_ini_list(ix, window, cx),
+                        )),
+                    );
+                } else if field.map(|f| f.key) == Some("ColumnStart") {
+                    wrap = wrap.child(
+                        op_sm_btn("ini-center", ui_text::text("ini.center"), hue, false, false)
+                            .on_click(cx.listener(move |this, _ev, window, cx| {
+                                this.open_center_prompt(ix, window, cx)
+                            })),
+                    );
+                }
+                wrap.into_any_element()
+            }
+        }
+    }
+
+    /// Files tab (file-copy-editor.js): same frame as the INI tab;
+    /// the grid is the unified copies-then-deletes view.
+    fn render_files_tab(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let hue = self.accent_hue;
+        let ops = self.unified_ops();
+        let plan = op_edit::file_row_plan(&ops, unified_file_of);
+        let rows_members: Vec<Vec<usize>> = plan
+            .iter()
+            .map(|r| match r {
+                op_edit::FileRow::Single(i) => vec![*i],
+                op_edit::FileRow::Group { indices, .. } => indices.clone(),
+            })
+            .collect();
+
+        let mut header = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .pb(px(10.))
+            .border_b_1()
+            .border_color(border_color())
+            .child(op_heading(
+                ui_text::text("file.heading"),
+                ui_text::text("file.desc"),
+            ));
+        let add_row = div()
+            .flex()
+            .items_center()
+            .mb(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .pr(px(8.))
+                    .w(px(118.))
+                    .flex_none()
+                    .child(
+                        op_sm_btn(
+                            "file-add-copy",
+                            ui_text::text("file.copy"),
+                            hue,
+                            false,
+                            false,
+                        )
+                        .flex_1()
+                        .on_click(
+                            cx.listener(|this, _ev, _window, cx| this.add_file_ops("copy", cx)),
+                        ),
+                    )
+                    .child(
+                        op_sm_btn(
+                            "file-add-del",
+                            ui_text::text("file.delete"),
+                            hue,
+                            false,
+                            false,
+                        )
+                        .flex_1()
+                        .on_click(
+                            cx.listener(|this, _ev, _window, cx| this.add_file_ops("delete", cx)),
+                        ),
+                    ),
+            )
+            .child(div().flex_1())
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .flex_none()
+                    .child(
+                        op_sm_btn("file-move-up", "↑".to_string(), hue, false, false).on_click(
+                            cx.listener(|this, _ev, window, cx| {
+                                this.move_file_selected(-1, window, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        op_sm_btn("file-move-down", "↓".to_string(), hue, false, false).on_click(
+                            cx.listener(|this, _ev, window, cx| {
+                                this.move_file_selected(1, window, cx)
+                            }),
+                        ),
+                    ),
+            );
+        header = header.child(add_row);
+        header = header.child(op_delete_zone(
+            "file-delete-zone",
+            !self.file_sel.is_empty(),
+            ui_text::text("file.deleteZone"),
+            cx,
+            |this, window, cx| this.delete_file_selected(window, cx),
+        ));
+
+        let mut grid = div().flex().flex_col().w_full().text_size(px(13.));
+        grid = grid.child(op_head_row(vec![
+            (ui_text::text("file.colAction"), Some(72.), false),
+            (ui_text::text("file.colFile"), None, true),
+            (ui_text::text("file.colDest"), None, true),
+            (ui_text::text("file.colExact"), Some(120.), false),
+        ]));
+        if ops.is_empty() {
+            grid = grid.child(
+                div()
+                    .py(px(20.))
+                    .text_size(px(13.))
+                    .text_color(text_muted())
+                    .text_center()
+                    .child(ui_text::text("file.empty")),
+            );
+        }
+        for row in &plan {
+            match row {
+                op_edit::FileRow::Single(ix) => {
+                    let ix = *ix;
+                    grid = grid.child(self.render_file_row(ix, vec![ix], &rows_members, None, cx));
+                }
+                op_edit::FileRow::Group { indices, key } => {
+                    let expanded = self.file_expanded.contains(key);
+                    grid = grid.child(self.render_file_row(
+                        indices[0],
+                        indices.clone(),
+                        &rows_members,
+                        Some(key.clone()),
+                        cx,
+                    ));
+                    if expanded {
+                        for &ix in indices {
+                            grid = grid.child(self.render_file_row(
+                                ix,
+                                vec![ix],
+                                &rows_members,
+                                None,
+                                cx,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let body = div()
+            .id("file-grid-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .mt(px(6.))
+            .child(grid);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
+    /// One unified-file-table row. Group headers pass
+    /// `group_key = Some(..)` and all member indices; their
+    /// destination / exact controls are the first member's, with a
+    /// Fill button writing them to every member.
+    fn render_file_row(
+        &mut self,
+        ix: usize,
+        members: Vec<usize>,
+        rows_members: &[Vec<usize>],
+        group_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let hue = self.accent_hue;
+        let ops = self.unified_ops();
+        let op = ops.get(ix).cloned().unwrap_or(Value::Null);
+        let is_delete = op["_type"].as_str() == Some("delete");
+        let is_group = group_key.is_some();
+        let selected = members.iter().all(|m| self.file_sel.contains(m)) && !members.is_empty();
+        let file = unified_file_of(&op).to_string();
+        if !is_group {
+            self.ensure_file_thumb(&file, cx);
+        } else if let Some(first) = members.first() {
+            if let Some(f0) = ops.get(*first) {
+                let f0 = unified_file_of(f0).to_string();
+                self.ensure_file_thumb(&f0, cx);
+            }
+        }
+
+        // Action cell.
+        let tag = if let Some(gkey) = &group_key {
+            let gkey = gkey.clone();
+            div()
+                .id(("file-group-tag", ix))
+                .flex_none()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _ev, _window, cx| {
+                    if !this.file_expanded.remove(&gkey) {
+                        this.file_expanded.insert(gkey.clone());
+                    }
+                    cx.notify();
+                }))
+                .child(op_tag(
+                    ui_text::text(if is_delete {
+                        "file.tagDelete"
+                    } else {
+                        "file.tagCopy"
+                    }),
+                    if is_delete {
+                        OpTagKind::Danger
+                    } else {
+                        OpTagKind::Accent
+                    },
+                    hue,
+                ))
+                .into_any_element()
+        } else if is_delete {
+            op_tag(ui_text::text("file.tagDelete"), OpTagKind::Danger, hue).into_any_element()
+        } else {
+            op_tag(ui_text::text("file.tagCopy"), OpTagKind::Accent, hue).into_any_element()
+        };
+        let action_cell = div()
+            .w(px(72.))
+            .flex_none()
+            .px(px(12.))
+            .py(px(8.))
+            .child(tag);
+
+        // File cell: thumbnail (click = re-source) + name.
+        let thumb_img = self.file_thumbs.get(&file).cloned().flatten();
+        // Clicking the thumbnail re-sources the row (the click also
+        // bubbles to the row's selection, as in the original DOM).
+        let mut thumb = div()
+            .id(("file-thumb", ix))
+            .flex_none()
+            .w(px(28.))
+            .h(px(28.))
+            .rounded(px(3.))
+            .border_1()
+            .border_color(border_color())
+            .bg(bg_secondary())
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _ev, _window, cx| {
+                this.resource_file_op(ix, is_group, cx);
+            }));
+        thumb = if let Some(arc_img) = thumb_img {
+            thumb.child(
+                img(arc_img)
+                    .w(px(28.))
+                    .h(px(28.))
+                    .object_fit(gpui::ObjectFit::Cover),
+            )
+        } else {
+            thumb.child(icon("file", 14., text_muted()))
+        };
+        let (name_label, count_suffix) = if is_group {
+            let first = ops.get(members[0]).cloned().unwrap_or(Value::Null);
+            let last = ops
+                .get(*members.last().unwrap_or(&ix))
+                .cloned()
+                .unwrap_or(Value::Null);
+            (
+                seq_group_label(unified_file_of(&first), unified_file_of(&last)),
+                format!(" ({})", members.len()),
+            )
+        } else {
+            (op_edit::path_basename(&file), String::new())
+        };
+        let file_cell = div()
+            .flex_1()
+            .min_w(px(120.))
+            .px(px(12.))
+            .py(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(thumb)
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(if selected {
+                                accent(hue)
+                            } else {
+                                text_primary()
+                            })
+                            .child(name_label),
+                    )
+                    .when(!count_suffix.is_empty(), |d| {
+                        d.child(div().text_color(text_muted()).child(count_suffix))
+                    }),
+            );
+
+        // Destination cell.
+        let dest_cell = if is_delete && !is_group {
+            div()
+                .flex_1()
+                .min_w(px(120.))
+                .px(px(12.))
+                .py(px(8.))
+                .text_color(danger())
+                .child(ui_text::text("file.removeLabel"))
+        } else {
+            let mut cell = div().flex_1().min_w(px(120.)).px(px(12.)).py(px(8.));
+            if let Some(input) = self.file_inputs.get(ix).cloned() {
+                cell = cell.child(op_input_box(&input, false));
+            }
+            cell
+        };
+
+        // Exact cell: toggle (live only for @2x sources) + the
+        // group Fill button on headers.
+        let exact_on = op["exact"].as_bool().unwrap_or(false);
+        let exact_live = op_edit::has_2x(&file);
+        let mut exact_cell = div()
+            .w(px(120.))
+            .flex_none()
+            .px(px(6.))
+            .py(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .id(("file-exact", ix))
+                    .flex_none()
+                    .when(exact_live, |d| d.cursor_pointer())
+                    .when(!exact_live, |d| d.opacity(0.4))
+                    .on_click(cx.listener(move |this, _ev, _window, cx| {
+                        let ops_now = this.unified_ops();
+                        if let Some(o) = ops_now.get(ix) {
+                            if op_edit::has_2x(unified_file_of(o)) {
+                                this.toggle_file_exact(ix, cx);
+                            }
+                        }
+                    }))
+                    .child(op_toggle_visual(exact_on && exact_live, hue, !exact_live)),
+            );
+        if is_group {
+            let members_fill = members.clone();
+            exact_cell = exact_cell.child(
+                op_sm_btn(
+                    "file-group-fill",
+                    ui_text::text("file.fillAll"),
+                    hue,
+                    false,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _ev, window, cx| {
+                    this.fill_file_group(members_fill.clone(), window, cx);
+                })),
+            );
+        }
+
+        let members_click = members.clone();
+        let rows_owned: Vec<Vec<usize>> = rows_members.to_vec();
+        div()
+            .id(("file-row", ix))
+            .flex()
+            .w_full()
+            .border_b_1()
+            .border_color(border_light())
+            .cursor_pointer()
+            .hover(|el| el.bg(bg_hover()))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _window, cx| {
+                let m = ev.modifiers();
+                op_select_click(
+                    &mut this.file_sel,
+                    &mut this.file_anchor,
+                    &rows_owned,
+                    &members_click,
+                    m.control,
+                    m.shift,
+                );
+                cx.notify();
+            }))
+            .child(action_cell)
+            .child(file_cell)
+            .child(dest_cell)
+            .child(exact_cell)
     }
 
     fn render_modal(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -4679,6 +7234,77 @@ impl UseModeView {
                                 })),
                         );
                 Some(card(ui_text::text("preview.fpsTitle"), body, actions))
+            }
+            Some(Modal::CenterPrompt { inputs, .. }) => {
+                // ini-editor.js `promptCenterValues`: explanatory
+                // text + three .form-input fields (28px border
+                // boxes, same pattern as the other prompts).
+                let field = |label: String, input: &Entity<InputState>| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .w(px(110.))
+                                .flex_none()
+                                .text_size(px(12.))
+                                .text_color(text_secondary())
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .h(px(28.))
+                                .flex()
+                                .items_center()
+                                .px(px(10.))
+                                .bg(bg_primary())
+                                .border_1()
+                                .border_color(border_color())
+                                .rounded(px(4.))
+                                .child(
+                                    Input::new(input)
+                                        .appearance(false)
+                                        .text_size(px(14.))
+                                        .h(px(18.))
+                                        .px(px(0.)),
+                                ),
+                        )
+                };
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(19.))
+                            .text_color(text_secondary())
+                            .child(ui_text::text("ini.centerPrompt")),
+                    )
+                    .child(field(ui_text::text("ini.centerRatio"), &inputs[0]))
+                    .child(field("ColumnWidth".to_string(), &inputs[1]))
+                    .child(field("ColumnSpacing".to_string(), &inputs[2]))
+                    .into_any_element();
+                let actions = div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        primary_btn("modal-center-confirm", ui_text::text("dialog.confirm"))
+                            .on_click(cx.listener(|this, _ev, window, cx| {
+                                this.confirm_center_prompt(window, cx)
+                            })),
+                    )
+                    .child(
+                        secondary_btn("modal-center-cancel", ui_text::text("dialog.cancel"))
+                            .on_click(cx.listener(|this, _ev, _window, cx| {
+                                this.modal = None;
+                                cx.notify();
+                            })),
+                    );
+                Some(card(ui_text::text("ini.centerTitle"), body, actions))
             }
             Some(Modal::ConfirmDirty { .. }) => {
                 let is_group = matches!(self.edit_target, EditTarget::Group(_));
@@ -5443,6 +8069,16 @@ fn count_label(count: usize) -> gpui::Div {
 
 impl gpui::Render for UseModeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Async dialog completions flag row-input rebuilds; do them
+        // here where a window handle exists.
+        if self.pending_ini_resync {
+            self.pending_ini_resync = false;
+            self.sync_ini_inputs(window, cx);
+        }
+        if self.pending_file_resync {
+            self.pending_file_resync = false;
+            self.sync_file_inputs(window, cx);
+        }
         // Track the preset-list width so table-row slot heights can
         // be re-estimated when the window (or the split) changes.
         let vw = f32::from(window.viewport_size().width);

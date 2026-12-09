@@ -4101,4 +4101,156 @@ mod editor_tests {
             "table subtree gone after recursive delete, unrelated group kept"
         );
     }
+
+    /// The phase-2 editor's full INI action field set, exactly as
+    /// ini-editor.js serialises it (preset-editor.js doSave →
+    /// `collectIniEntries`): section/key/value plus the optional
+    /// `maniaKeys` (Mania only), `_cn` display label, `_delete`
+    /// flag and `varMode` flag. Every entry must survive a
+    /// save → load → save round trip byte-for-byte, order included
+    /// (application order is list order).
+    #[test]
+    fn editor_ini_actions_full_field_set_round_trip() {
+        let (_dir, sp) = fresh_test_skin();
+        let sp = sp.as_str();
+        let skin_ini = json!([
+            {"section": "General", "key": "Name", "value": "My Skin", "_cn": "Name"},
+            {"section": "General", "key": "CursorExpand", "value": "0", "_cn": "Cursor Expand"},
+            {"section": "Colours", "key": "Combo1", "value": "255,192,0", "_cn": "Combo Colour 1"},
+            {"section": "Colours", "key": "SongSelectActiveText", "value": "var:rgb:accent", "_cn": "Active Text", "varMode": true},
+            {"section": "Mania", "maniaKeys": 4, "key": "ColumnWidth", "value": "30,30,30,30", "_cn": "Column Width"},
+            {"section": "Mania", "maniaKeys": 4, "key": "ColumnStart", "value": "136", "_cn": "Column Start"},
+            {"section": "Mania", "maniaKeys": 7, "key": "ColumnWidth0", "value": "28", "_cn": "Column Width (col 0)"},
+            {"section": "Mania", "maniaKeys": 7, "key": "ColumnWidth1", "value": "28", "_cn": "Column Width (col 1)"},
+            {"section": "General", "key": "AnimationFramerate", "value": "", "_cn": "Animation Framerate", "_delete": true},
+            {"section": "Fonts", "key": "ScoreOverlap", "value": "8", "_cn": "Score Overlap", "futureIniKey": {"x": 1}}
+        ]);
+        let data = json!({
+            "meta": {"name": "IniFull", "description": ""},
+            "actions": {
+                "skinIni": skin_ini,
+                "fileCopies": [],
+                "fileDeletes": [],
+                "fileTints": [],
+                "fileLayers": []
+            }
+        });
+        let id = save_preset(sp, None, &data).unwrap();
+        let loaded = load_preset(sp, id).expect("preset loads");
+        assert_eq!(
+            loaded["actions"]["skinIni"], skin_ini,
+            "full INI field set survives the first save/load"
+        );
+        // The editor's own flow: mutate one value, save the whole
+        // blob back, everything else must be untouched.
+        let mut edited = loaded.clone();
+        edited["actions"]["skinIni"][2]["value"] = json!("1,2,3");
+        save_preset(sp, Some(id), &edited).unwrap();
+        let after = load_preset(sp, id).expect("preset reloads");
+        let mut expect = skin_ini.clone();
+        expect[2]["value"] = json!("1,2,3");
+        assert_eq!(
+            after["actions"]["skinIni"], expect,
+            "INI entries survive an editor save with order and flags intact"
+        );
+        // Spot-check the flag-shaped fields explicitly.
+        let entries = after["actions"]["skinIni"].as_array().unwrap();
+        assert_eq!(entries[3]["varMode"], json!(true));
+        assert_eq!(entries[8]["_delete"], json!(true));
+        assert_eq!(entries[4]["maniaKeys"], json!(4));
+        assert!(
+            entries[0].get("maniaKeys").is_none(),
+            "non-Mania entries carry no maniaKeys key"
+        );
+        assert_eq!(
+            entries[9]["futureIniKey"],
+            json!({"x": 1}),
+            "unknown per-entry field survives"
+        );
+    }
+
+    /// The phase-2 editor's file action field set, exactly as
+    /// file-copy-editor.js keeps it in memory and doSave splits it
+    /// back: copies `{source, destination, exact}`, deletes
+    /// `{path, exact}` — with `@2x` sources, subdirectory targets
+    /// and an empty (replace-in-place) destination. Both buckets
+    /// must round-trip through save_preset AND through the table
+    /// group's set_group_actions, order preserved within each.
+    #[test]
+    fn editor_file_actions_full_field_set_round_trip() {
+        let (_dir, sp) = fresh_test_skin();
+        let sp = sp.as_str();
+        let copies = json!([
+            {"source": "cursor.png", "destination": "", "exact": false},
+            {"source": "menu-button-background@2x.png", "destination": "ui/button", "exact": true},
+            {"source": "hit-0.png", "destination": "hits/hit-0", "exact": false},
+            {"source": "hit-1.png", "destination": "hits/hit-1", "exact": false},
+            {"source": "drum-hitnormal.wav", "destination": "sounds/hit", "exact": false, "futureCopyKey": "kept"}
+        ]);
+        let deletes = json!([
+            {"path": "old-spinner.png", "exact": false},
+            {"path": "ranking-graph@2x.png", "exact": true}
+        ]);
+        let actions = json!({
+            "skinIni": [],
+            "fileCopies": copies,
+            "fileDeletes": deletes,
+            "fileTints": [],
+            "fileLayers": []
+        });
+        let data = json!({"meta": {"name": "FileFull", "description": ""}, "actions": actions});
+        let id = save_preset(sp, None, &data).unwrap();
+        let loaded = load_preset(sp, id).expect("preset loads");
+        assert_eq!(
+            loaded["actions"]["fileCopies"], copies,
+            "copies survive save/load"
+        );
+        assert_eq!(
+            loaded["actions"]["fileDeletes"], deletes,
+            "deletes survive save/load"
+        );
+
+        // Editor flow: retarget one copy and flip one delete's
+        // exact flag, save the blob, verify only those changed.
+        let mut edited = loaded.clone();
+        edited["actions"]["fileCopies"][1]["destination"] = json!("ui/btn2");
+        edited["actions"]["fileDeletes"][0]["exact"] = json!(true);
+        save_preset(sp, Some(id), &edited).unwrap();
+        let after = load_preset(sp, id).expect("preset reloads");
+        assert_eq!(
+            after["actions"]["fileCopies"][1]["destination"],
+            json!("ui/btn2")
+        );
+        assert_eq!(
+            after["actions"]["fileCopies"][1]["exact"],
+            json!(true),
+            "@2x copy keeps exact"
+        );
+        assert_eq!(after["actions"]["fileDeletes"][0]["exact"], json!(true));
+        assert_eq!(
+            after["actions"]["fileCopies"][4]["futureCopyKey"],
+            json!("kept"),
+            "unknown per-copy field survives"
+        );
+
+        // The same action set as a table group's own actions.
+        let table = add_group(sp, "T", None, "table").unwrap();
+        set_group_actions(sp, table, &after["actions"]).unwrap();
+        let scan = scan_skin(sp);
+        let g = scan["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["id"] == json!(table))
+            .expect("table group in scan")
+            .clone();
+        assert_eq!(
+            g["actions"]["fileCopies"], after["actions"]["fileCopies"],
+            "group copies round-trip"
+        );
+        assert_eq!(
+            g["actions"]["fileDeletes"], after["actions"]["fileDeletes"],
+            "group deletes round-trip"
+        );
+    }
 }

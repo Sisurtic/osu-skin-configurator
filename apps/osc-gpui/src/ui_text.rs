@@ -65,6 +65,54 @@ pub fn text(key: &str) -> String {
     key.to_string()
 }
 
+fn lookup_active(parts: &[&str]) -> Option<String> {
+    let tag = osc_core::i18n::current();
+    let dicts = dicts();
+    if let Some(d) = dicts.get(tag) {
+        let mut cur = d;
+        let mut ok = true;
+        for p in parts {
+            match cur.get(p) {
+                Some(v) => cur = v,
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            if let Value::String(s) = cur {
+                return Some(s.clone());
+            }
+        }
+    }
+    if let Some(d) = dicts.get("en") {
+        let mut cur = d;
+        for p in parts {
+            cur = cur.get(p)?;
+        }
+        if let Value::String(s) = cur {
+            return Some(s.clone());
+        }
+    }
+    None
+}
+
+/// Label of an INI field (ini-field-defs.js `fieldLabel`): the
+/// locale's `iniFields.<key>`, falling back to the raw key.
+pub fn ini_field_label(key: &str) -> String {
+    lookup_active(&["iniFields", key]).unwrap_or_else(|| key.to_string())
+}
+
+/// Label of an INI field option (ini-field-defs.js `optionLabel`):
+/// the locale's `iniOptions` dict stores these under ONE flat key
+/// (`"<fieldKey>.<optValue>"`), so this cannot go through the
+/// dot-splitting `text()` lookup. Falls back to the raw value.
+pub fn ini_option_label(field_key: &str, value: &str) -> String {
+    let flat = format!("{field_key}.{value}");
+    lookup_active(&["iniOptions", &flat]).unwrap_or_else(|| value.to_string())
+}
+
 /// Localised UI string with `{name}` placeholders replaced from `params`,
 /// mirroring the renderer's substitution rules.
 pub fn text_with(key: &str, params: &[(&str, &str)]) -> String {

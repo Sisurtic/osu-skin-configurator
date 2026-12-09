@@ -1075,3 +1075,70 @@ GPUI 旧实现量测：按钮 x 27→395 设备 px（内缩仅 ≈17)、按钮�
 2. **帮助文顶对齐**：第一期对照轮把 `.editor-empty` 的声明照单全收做成了双轴居中——但该规则在 components.css 中的位置（:295）**早于** `.tab-content--active { display:block }`（:323)，两者同为单类选择器、同权重，后者胜出，故原版实际是普通 block 布局、顶对齐，`align-items/justify-content` 是死声明。双证量测（原版 `image-7fca66df.png`,DPR 1.5）：内容区顶 y=188 设备 px，帮助文首行字形 y=261，偏移 73 设备 px＝48.7 逻辑 px，与 CSS 账「.tab-content padding-top 20＋hint padding-top 24＝44＋首行字形上沿余量 ≈4.7」吻合（若真居中应下移数百 px)；左缘字形 x 偏移 58 逻辑 px ≈ 20＋36＝56＋字形边距 ✓。改法：空状态容器与普通分支同构（p 20、`overflow_y_scroll`），hint 块保留自带 px 36 / py 24，代码注释写入级联结论防再踩。帮助文其余排版（12px／行高 19.2／悬挂缩进标记槽）不动。
 
 验证：`cargo test -p osc-core` **77 passed / 0 failed / 1 ignored** 无回归；`cargo fmt --all` 已跑；Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast`：**零错误、零警告**（删除后一度出现的 `parent_of_group` 未用警告已通过连带删除该助手清除——它唯一的调用方就是 `move_target`，四期拖拽需要时再加回）。真机复核口径：保存行应整宽、无任何箭头按钮；空状态帮助文应从内容区顶部（距顶 44 逻辑 px）开始、不再居中。
+
+### 十二、编辑模式二期：INI 动作与文件动作编辑（2026-12-09）
+
+一期把 INI／文件两个标签页做成只读摘要，二期按原版把两张操作表做成可编辑。新增文件：`apps/osc-gpui/src/ini_defs.rs`（字段定义表移植）、`apps/osc-gpui/src/op_edit.rs`（纯逻辑移植）；`main.rs` 新增操作表状态、逻辑与两个标签页渲染；`file_dialog.rs` 泛化出过滤器参数；`ui_text.rs` 新增 INI 标签访问器；核心库只加测试、不改接口。
+
+#### 原版规格（带出处）
+
+**INI 编辑器**（`js/components/ini-editor.js`、`js/utils/ini-field-defs.js`、`js/utils/op-table.js`）：
+
+- 添加栏：Section 下拉（General／Fonts／Colours／CatchTheBeat／Mania 五个）＋Mania 键数输入（仅 Mania 显示，1..18）＋Key 组合框（可搜索下拉，列当前 section 的定义字段、排除 `Keys` 字段，选项显示 key＋本地化标签）＋「+ 添加」「+ 删除」两按钮。后者加的是带 `_delete: true` 的删除动作。
+- 添加校验：未选 section／key 提示 `ini.selectSectionKey`（删除为 `ini.selectDeleteTarget`）；**key 必须命中字段定义表，否则 `ini.invalidKey`——原版界面不提供任意自定义键**（本期任务书「自定义键的加法」以代码为准：不存在此功能）；Mania 未填合法键数提示 `ini.enterManiaKeys`。新动作值取字段 `default` 或空串；每条新动作都带 `_cn`＝添加当时的字段标签。
+- perColumn 字段添加时展开为键数条（模板 key 的 `#` 换成列号 0..N-1），每条 `_cn` 追加 `ini.columnSuffix`。去重键＝section＋key＋maniaKeys＋_delete：全重复提示 `ini.opExists`／`ini.delOpExists`，部分重复提示 `ini.skippedDup` 跳过数；新行添加后被选中。
+- 表格四列（72px／120px／minmax(120px,1fr)×2）：操作标签（修改＝accent／删除＝danger）｜分区标签（Mania 显示 `Mania (NK)`）｜键名 13px＋本地化描述 10px muted｜值控件。值控件按定义表类型：bool＝开关；section 型＝下拉（仅 3 个字段有此类型）；rgb／rgba＝28×28 色块（2px 边框）＋文本框（存规范形 `r,g,b[,a]`，输入可解析 hex／rgb()／逗号式，提交时规范化）；path＝文本框＋文件夹按钮（PNG 单选，选中后 `convertToSkinIniPath`：转皮肤相对路径、去扩展名、去 `@2x`、去帧号 `-N`、去 `-x/-dot/-comma/-percent` 后缀）；integer／number／string／list＝文本框。
+- 特殊工具：list 型 Mania 字段有「填充全部列」（首值重复 count 次；count 按字段 `fillCount`：键数／键数−1（ColumnSpacing）／键数＋1（ColumnLineWidth））；`ColumnStart` 有「轨道居中」弹窗（公式 `ColumnStart = (480×ratio − (ΣColumnWidth + ΣColumnSpacing)) / 2`，ratio 默认 16/9，三输入全非空才可确认，取值优先预设自身条目、其次皮肤实际 skin.ini 同键数 section）。
+- perColumn 组：连续同 base key 条目（≥2）折叠为组头行（「分组」标签可点展开／折叠）；组头带临时值控件＋「填充全部列」把组头值写全部成员；组头选中＝选全组；成员行不可重排。
+- 行交互（op-table.js 两表共享）：单击／Ctrl／Shift 选择（点已全选的唯一行＝取消选择）；拖到删除区删行（**无确认**，提示 `ini.deleted`）；拖拽重排（`reorderArray` 语义）；改值在 change（回车／失焦）时提交、多选时按控件类型同步到其他已选行（`syncField`）。
+
+**文件编辑器**（`js/components/file-copy-editor.js`）：
+
+- 统一视图＝fileCopies 在前＋fileDeletes 在后；写回时按类型拆回两数组、各自保序（`applyFileOps`）——跨类型拖拽的相对顺序不跨桶保留，应用语义只取决于桶内顺序。
+- 行四列（72px／minmax(120px,1fr)×2／120px）：操作标签（复制＝accent／删除＝danger）｜文件（缩略图 28×28＋文件名；音频源为音乐图标＋波形）｜目标路径（仅拷贝行：文本框；删除行此格为 danger 色 `file.removeLabel`）｜精确查找开关。exact 开关**仅当源文件名带 `@2x` 后缀时可用**，其余行渲染为禁用、未勾选、opacity 0.4（数据值保留但不可改）。
+- 添加拷贝／删除：都先开系统文件选择（全部文件、多选、起始＝皮肤根）；**只收皮肤内文件**，转相对路径，皮肤外逐个以 `file.outsideSkin` 警告跳过；新拷贝行 `{source, destination: '', exact: false}`、新删除行 `{path, exact: false}`，追加到各自桶尾并选中。
+- 目标路径提交时规范化：去引号；绝对路径→皮肤内转相对（比较大小写不敏感）、皮肤外警告 `file.destOutsideSkin` 并清空；反斜杠转正斜杠；再经 `appendSrcExt` **去掉目标文件名的扩展名与 `@2x`、只存目录＋词干**（源的完整后缀由后端应用时回填）。
+- 序图列组：连续帧（同 base、同风格 `-N` 或无连字符 `N`（仅白名单名 sliderb／pippidon*，与 osc-core 的 seq-nohyphen.json 同一份）、序号严格 +1 递增）≥2 折叠为组头：标签＝base＋`-{末帧号}` 或 `{末帧号}`＋后缀、带成员数 `(N)`；组头有临时目标路径／exact 控件＋「填充」按钮（写全部成员）；组头缩略图点击＝整组换源；成员行不可换源、不可拖。
+- 换源：点普通行缩略图开多选文件对话框，所选文件替换该行（保留其 destination／exact）；点已选区内行则对全部已选目标批量换源。成员行禁用换源。
+- 音频波形／试听走 Web Audio（解码画波形、点击播放／暂停）。删除／重排／选择与 INI 表共用 op-table 机制（拖删无确认，提示 `file.deleted`）。
+
+**保存序列化字段集**（`preset-editor.js` doSave／doSaveGroup）：skinIni 条目 `{section, maniaKeys?, key, value}`＋可选 `_cn`、`_delete: true`、`varMode: true`（非 Mania 条目不带 maniaKeys 键）；fileCopies `{source, destination, exact}`；fileDeletes `{path, exact}`。分组保存四段：改名（仅变更时）＋描述＋预览＋（仅表格组）`setGroupActions`。
+
+**词条**：`iniFields`（104 条）／`iniOptions`（15 条）在两份 locale 里现成。注意 `iniOptions` 是**扁平键**（如 `"SpecialStyle.0"`、`"SplitStages. "`），原版 JS 是单键直查；`ui_text::text` 按点分段下钻查不到——`ui_text.rs` 新增 `ini_field_label(key)`／`ini_option_label(field_key, value)`（后者以 `"{key}.{value}"` 作 iniOptions 下的单键查），带 en 回退、查不到回退原 key／value，与原版 fieldLabel／optionLabel 一致。
+
+#### 实现映射
+
+- `ini_defs.rs`：`INI_FIELD_DEFS` 全表按原版顺序移植（General 17、Fonts 6、Colours 17、CatchTheBeat 3、Mania 其余，含 AnimationFramerate 的 min −1／forbidden [0]、ColumnSpacing 的 fill KeysMinus1、ColumnLineWidth 的 fill KeysPlus1、SplitStages 默认值 `" "`、各 section 型 options、perColumn 标记）；`fields_of_section()`、`find_field()`（直查＋`#` 模板匹配）、`base_key()`。
+- `op_edit.rs`：`parse_frame`／`seq_key`／`has_2x`／`path_basename`／`append_src_ext`／`convert_to_skin_ini_path`／`parse_color`＋`normalize_color`（接受逗号式、#hex、rgb()/rgba()）／`parse_var_ref`／`ini_row_plan`（perColumn 折叠）／`file_row_plan`（序图列折叠）／`reorder_array`，均为 op-table.js 与两编辑器内对应函数的逐项移植，SEQ_NOHYPHEN 白名单与核心库 seq-nohyphen.json 同源（硬编码同份并注明出处）。
+- `main.rs` 操作表：视图持 `ini_inputs`／`file_inputs` 两组与数据平行的行输入状态。**提交模型**：文本类控件不逐键写数据，而是在保存前、一切结构操作（增／删／移动／填充／开弹窗）前、以及脏守卫 `nav_with_guard` 判定前统一 flush，flush 时套原版提交规范化（颜色规范化、目标路径 appendSrcExt 等）——落盘结果与原版 change 事件逐个提交等价；flush 只在存量值真变化时置 `edit_actions_dirty`，`refresh_edit_dirty` 改为「基础字段快照差 ‖ actions 脏」。开关／下拉等离散控件点击即写。行输入在目标载入与每次结构变化后由 `sync_ini_inputs`／`sync_file_inputs` 按数据重建（保证下标平行）；异步对话框回调没有窗口句柄，改置 `pending_*_resync` 标记、由下一次 render 开头重建。
+- 保存修复两处（一期遗留，二期动作编辑接通后才暴露）：①新建预设分支原写死 `empty_actions()`——改为取 `edit_loaded` 的 actions（未保存先加的 INI／文件动作不再丢）；②分组分支补第四段：仅表格组时调 `set_group_actions` 写回 actions（原先完全不存）。
+- 渲染：两表共用骨架——sticky 头（标题块＋添加行＋删除区）在内容区内固定、表格在其下独立滚动（内容区包装对这两页改为全高不外滚，与原版 `.tab-content` 的 flex 列＋网格内滚一致）；列宽、标签、开关（40×22 自绘）、色块、删除区（2px 边框，GPUI 无 dashed 仍以实线代替）均按 CSS 数值；选中行无底色变化、键名／文件名变 accent 色（`.row--selected` 的实际规则）。添加栏 section 下拉与 key 组合框为流内展开列表；section 型字段（3 个）用点击循环切换（Shift+点击反向）代替下拉。
+- 文件选择：`file_dialog.rs` 泛化出 `PickFilter::{Images, Png, AllFiles}`（原 `pick_image_files_native` 保留为 Images 包装），原生对话框仍在后台线程调用；相对路径换算与预览图槽同口径（正斜杠归一后剥皮肤前缀）。文件行缩略图复用 `preview.rs` 解码管线（上限 1024）＋视图侧缓存，音频与不可解码文件显示文件图标。
+- 往返测试（`preset_manager.rs` 的 `editor_tests`）：`editor_ini_actions_full_field_set_round_trip`（10 条 INI 条目覆盖 maniaKeys／_cn／_delete／varMode／perColumn 列条目／未知条目字段，断言整表逐字相等且顺序不变）、`editor_file_actions_full_field_set_round_trip`（5 拷贝＋2 删除覆盖 @2x／exact／子目录目标／空目标／未知字段，经 save_preset 与 set_group_actions 双通道往返）。核心测试 **79 passed / 0 failed / 1 ignored**（一期 77＋新增 2）。
+
+#### 已知差异
+
+1. **行内重排以 ↑↓ 按钮代替拖拽**：两表添加行右侧各置一对小按钮，把选中块按 `reorderArray` 语义上下移一格（INI 的 perColumn 成员行在原版不可重排，此处未单独禁——移动成员行会打散组，属已知小差异）；原版的拖拽重排、拖到删除区删行均未实现，删除改为点删除区删选中行（同为无确认，与原版一致）。注：此按钮与第十一节删掉的编辑树 ↑↓ 不是一回事——那是原版没有的控件，这是原版拖拽的本期替代，拖拽本体仍留四期。
+2. **多选改值同步（syncField）未实现**：原版在多选时改一行的值会按类型同步到其他已选行；本期离散控件与 flush 都只写本行。行选择本身（删除／重排／组头全选）完整保留。
+3. **下拉以近似控件代替**：添加栏 section 下拉与 key 组合框是流内展开列表（原版为浮层，下拉盖住表格）；section 型字段值用点击循环切换（原版为 select 下拉）。功能等价、观感不同。
+4. **组头值控件绑定首成员**：原版组头是临时值（不落数据、点填充才写成员）；本期组头控件直接是首成员的控件，「填充」把首成员当前值写给全部成员——最终落盘结果一致。展开状态按 `base@键数`（文件为 seqKey）键控：两个同名组会一起展开／折叠（原版按实例 gid 独立）。
+5. **varMode 条目只读**：值框禁用、显示变量解析值、色块描 accent 边（原版色块的变量态样式）；右键切 varMode 与变量选择器留四期。变量解析表在目标载入时由 `list_color_vars` 建（仅 rgb／rgba，tint 变量不出现在 INI 颜色行）。
+6. **音频行无波形无试听**：GPUI 无对应音频栈，音频源显示文件图标＋文件名（原版为音乐图标＋波形＋点击试听），功能缺失如实标注。
+7. **换源为单行／整组两档**：普通行点缩略图多选替换该行、组头点缩略图整组替换；原版「点已选区内行批量换源全部已选目标」未实现。组头换源在原版是按首帧序号**再生**成员名（只点一张图），本期是直接多选实际帧文件替换——落盘结果等价，操作步数不同。
+8. **路径字段选图只取单选结果**：原版路径选择器为单选 PNG，本期对话框为多选版、只取第一张（与原版结果一致）。INI 路径行的皮肤外文件原版不拦截（`convertToSkinIniPath` 只做相对化尝试），本期同样不拦截。
+9. 目标路径绝对路径判定的大小写：原版提交时大小写不敏感比较，本期一致；但添加文件时的皮肤内判定原版为大小写敏感前缀、本期与预览槽统一为正斜杠归一后的前缀（大小写仍敏感）——实际路径来自系统对话框，影响可忽略。
+10. 帧率弹窗、虚线边框、letter-spacing 等一期已知差异不变；INI／文件表头为 sticky（在内滚容器顶部），原版表头 sticky 于其滚动区，同构。
+
+#### 验证
+
+- `cargo test -p osc-core`：**79 passed / 0 failed / 1 ignored**（新增 2 个二期往返测试，无回归）。
+- `cargo fmt --all` 已跑；Windows 目标（假 MSVC 垫片）`cargo check -p osc-gpui --all-targets --target x86_64-pc-windows-msvc`（dev）与 `--profile release-fast`：**零错误、零警告**。仍只是类型检查，链接与运行时以真机为准。
+- 过程事故记录：中途一次用正则批量改 `set_status` 调用签名的尝试跨行误伤了 9 处无关调用的尾参（`start_sequence_load`、`load_edit_target` 等的 `, cx` 被吞），已用暂存目录的推送版 `main.rs` 逐行 diff 定位并全部修复，终检以上述双 profile 全绿＋核心测试全过为准。教训同 AGENTS.md 的 verify 纪律：批量文本替换后必须 diff 对照基线再编译。
+
+#### 真机验收口径
+
+1. **主线**：新建一个预设，INI 页加一条改键（如 General 的 Name 或 Colours 的某颜色，含一条 Mania perColumn 字段验证展开成组）、文件页加一条拷贝（选皮肤内一张图、填目标路径），保存；回使用模式选中该预设点应用；再进游戏或直接查目标皮肤目录：skin.ini 对应键已改、目标文件已按「目录＋词干＋源后缀」落位。
+2. 删除动作：加一条 `_delete` 的 INI 动作应用后，目标 skin.ini 对应键应被删；文件删除动作应用后目标文件应消失。
+3. `@2x` 行的 exact 开关可点、非 `@2x` 行开关呈禁用灰态；序图列（如 hit-0/hit-1/hit-2）应折叠成组头、展开后成员齐全，组头填目标路径点「填充」后成员目标一致。
+4. 守卫：在 INI／文件页只打字不点别的，切模式应弹未保存三选框（证明 flush 判脏生效）；选不保存后改动应消失。
+5. 表格组：给一个表格组加 INI 动作保存，重进编辑应原样读回（验证 set_group_actions 第四段）。

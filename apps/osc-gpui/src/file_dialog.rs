@@ -13,9 +13,27 @@
 
 use std::path::PathBuf;
 
+/// Which filter the dialog shows (the original's `api.selectFile`
+/// filter lists, per call site).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum PickFilter {
+    /// Preview picker (preview-upload.js): image extensions.
+    Images,
+    /// INI path fields (ini-editor.js): PNG only.
+    Png,
+    /// File-operation picker (file-copy-editor.js): all files.
+    AllFiles,
+}
+
 /// Show the Windows open-file dialog filtered to image files and
 /// return the picked absolute paths (empty on cancel / non-Windows).
 pub(crate) fn pick_image_files_native(initial_dir: Option<&str>) -> Vec<PathBuf> {
+    pick_files_native(initial_dir, PickFilter::Images)
+}
+
+/// Show the Windows open-file dialog with the given filter and
+/// return the picked absolute paths (empty on cancel / non-Windows).
+pub(crate) fn pick_files_native(initial_dir: Option<&str>, filter: PickFilter) -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         use std::ffi::OsString;
@@ -53,12 +71,15 @@ pub(crate) fn pick_image_files_native(initial_dir: Option<&str>) -> Vec<PathBuf>
             fn GetOpenFileNameW(ofn: *mut OpenFileNameW) -> i32;
         }
 
-        // The original's filter (api.selectFile in doFileDialog):
-        // one "Image" entry with these extensions.
-        let filter_str = concat!(
-            "Image\0*.png;*.jpg;*.jpeg;*.gif;*.webp;*.apng;*.bmp\0",
-            "All files\0*.*\0\0"
-        );
+        // The original's filters (api.selectFile call sites).
+        let filter_str = match filter {
+            PickFilter::Images => concat!(
+                "Image\0*.png;*.jpg;*.jpeg;*.gif;*.webp;*.apng;*.bmp\0",
+                "All files\0*.*\0\0"
+            ),
+            PickFilter::Png => concat!("PNG\0*.png\0", "All files\0*.*\0\0"),
+            PickFilter::AllFiles => concat!("All files\0*.*\0\0"),
+        };
         let filter_wide: Vec<u16> = filter_str.encode_utf16().collect();
         let initial_wide: Vec<u16> = initial_dir
             .map(|d| {
@@ -127,6 +148,7 @@ pub(crate) fn pick_image_files_native(initial_dir: Option<&str>) -> Vec<PathBuf>
     #[cfg(not(windows))]
     {
         let _ = initial_dir;
+        let _ = filter;
         Vec::new()
     }
 }
