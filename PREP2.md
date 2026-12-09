@@ -1189,3 +1189,55 @@ GPUI 旧实现量测：按钮 x 27→395 设备 px（内缩仅 ≈17)、按钮�
 1. INI 页打开含 var 引用的预设：值框应显示 `var:rgb:1` 原串、色块为变量解析色；**不做任何编辑直接保存，重进编辑该行仍是 `var:rgb:1`**（核心验收）。
 2. 两页工具行无 ↑↓；文件页 +复制 为强调色填充、+删除 为红描边，INI 页 +删除 同为红描边。
 3. 文件页清空全部动作后表头消失、只剩居中空文案；加回一行后表头恢复。
+
+## 拖拽提前落地（2026-12-09，从四期提前）
+
+背景：编辑树与 INI/文件两表的排序在原版只有拖拽一条路；此前用 ↑↓ 按钮顶替被用户三次点名删除（「原版不是没有这东西吗」）。本轮把原版拖拽直接做掉，不再留按钮。
+
+### 调研结论：选 gpui 原生拖拽 API，不用 FlyingPan 的手动系统
+
+- gpui 0.2.2 源码（`~/.cargo/registry/.../gpui-0.2.2/src/elements/div.rs`）：`on_drag(value, constructor)`（499 行，构造器建 Entity 视图跟随光标，移动超 `DRAG_THRESHOLD` 才启动且启动时重置 clicked 状态——拖拽不会误触 on_click）；`on_drop::<T>`（462 行，mouse-up 时按冒泡序由最内层命中且有匹配监听的元素 `active_drag.take()` 并 stop_propagation——行与容器同挂时行优先、空白才落容器，正合「空白落根」）；`on_drag_move::<T>`（282 行，Capture 阶段触发并带元素自身 `bounds` 与事件坐标——祖先先于行触发，容器可先设「根部」暂定、行再覆盖）。gpui-component 0.5.1 的 dock `tab_panel.rs` 正是 on_drag + drag_over + on_drop + on_drag_move 的组合，是已发布验证的用法。
+- FlyingPan 的手动鼠标系统（main.rs 的 `handle_global_mouse_move`/`drag_pending`/`drag_ghost`/边缘滚动定时器）是为框选、滑块、启用列涂抹、网格命中等异质手势设计的；本壳是经典列表拖放，用它等于自创第三套。故选原生 API；只借 FlyingPan 的视觉语言做残影 chip（圆点+名字，与其拖拽残影同形态）。
+
+### 原版落点语义映射（逐项对 preset-list.js / op-table.js 源码）
+
+| 原版 | 本实现 |
+|---|---|
+| 树行三区：上 25% before / 下 25% after / 中 50% 仅分组行 nest（preset-list.js 实际代码；文件头注释写的 40/20/40 不作数） | `drag::zone_of(rel_y, height, is_group_row)` 纯函数，同阈值 |
+| 组拖到自身/后代：dragover 不给落点、drop 再查 `isDescendantOfGroup` 跳过 | plan 层 no-op（steps 为空） |
+| 跨父落行：先 move 再 reorder（注释明言 reorderChildren 只能排已有子项、防双份） | `DragStep::MovePreset/MoveGroup` 后接 `ReorderAt` |
+| 空白区 drop：move 到 root 后 reorder 为「其余 + 拖拽项置末」 | `TreeTarget::RootBlank` → Move + `RootAppend` |
+| 删除区 drop 直删无确认 | 本任务口径：与一期按钮一致——预设弹确认框、分组递归直删并报计数 |
+| 拍平确认：拖入表格作用域且（行是表格内普通行 / 组带嵌套子组）时弹 `flattenConfirm` | `DropOutcome.confirm_flatten` → `Modal::ConfirmFlatten`，确认后执行 `FlattenSubgroups`/`HoistGroup` 步骤链 |
+| 表格行 payload = 当前选区（拖未选行先选中该行）；组成员行不可拖、不可作落点；组头拖整组 | 行渲染时定 payload：行完全选中→选区排序索引，否则该行 members；成员行不挂 on_drag/on_drop |
+| 表落点：上半 before anchor、下半 after 末成员；anchor ∈ payload 则 no-op；`reorderArray` 语义 | `drag::plan_op_reorder` + 既有 `op_edit::reorder_array` |
+| 表删除区 drop 直删 payload | 区上 on_drop → 以 payload 索引调既有删除路径 |
+| 自动滚动：树 listEl dragover 内 50px 边区、速度 max(2,(50-relY)*0.05) 每事件步进；表 60px 边区 ±10px/事件 | 容器级 on_drag_move 同公式驱动 `edit_scroll`（UniformListScrollHandle）/ `ini_scroll`、`file_scroll`（ScrollHandle），offset 钳制 |
+| 视觉：源行 opacity .3；落点线 2px accent 跨行宽；nest = accent-bg 填充 + 1px dashed accent-dim 边框 | 源行 opacity 0.3（`tree_dragging` 状态）；落点线 = 根视图上的绝对定位覆盖层（窗口坐标取自行 bounds，与原版 fixed 覆盖层同理）；nest = accent-bg + accent-dim 实线边框（GPUI 无 dashed） |
+| 输入框内禁止 dragstart（保文本选区） | 表容器 on_drag_move 守卫：焦点行 ∈ payload 时 `stop_active_drag` 取消 |
+| Esc 取消 | gpui 无内建取消：根 key handler 在有活动拖拽时先 `stop_active_drag` 并清全部 hint，不改数据 |
+
+数据变更全部经 osc-core 既有接口（`move_preset`/`move_group`/`reorder_children`/`flatten_group_subgroups`/`remove_group`/`delete_presets`/`delete_group_recursive`）；落点计算在 `apps/osc-gpui/src/drag.rs` 的纯函数 `plan_tree_drop`/`plan_op_reorder`/`zone_of` 里，与执行器分离。
+
+### 验证
+
+- `drag.rs` 单元测试 11 个全过（zone 三区、nest/换序/跨父/落根、拍平确认两分支、组入自身子树 no-op、op 落点位置）。注：osc-gpui 在本机宿主目标编不过（传递依赖 xattr 与本机 libc 不合，属既有环境问题），测试经 /tmp 临时壳只挂 drag.rs + osc-core 路径依赖执行；osc-core 本体测试 85 passed / 0 failed / 1 ignored 不回归。
+- Windows check（假 MSVC 垫片，dev 与 release-fast 两 profile，--workspace --all-targets）：零错误零警告。`cargo fmt --all` 已跑。
+
+### 已知差异（如实列）
+
+1. 残影是 chip（圆点+名字）而非原版的行克隆快照。
+2. 编辑树无多选，树拖拽只有单行 payload（原版树本身也是单行拖拽，无差异；多选 payload 只存在于两表，已实现）。
+3. 原版组行 line 落点有一处守卫漏洞（拖组悬停在自身子行上半区时 dragover 给 before 线、drop 才发现非法跳过）；本实现 plan 层直接 no-op，视觉上仍显示落点线——行为等价、少一次无效 drop。
+4. 两表删除区 dragover 高亮未做（原版有 opacity/danger-bg 变化）；树的删除区已做同款高亮。
+5. 输入焦点守卫是「拖拽开始后的第一次 drag_move 才取消」，原版是 dragstart 即拦截；效果同为拖不动、文本选区不受影响，但残影会闪现一帧。
+6. 落点线覆盖层定位假设根视图原点为窗口 (0,0)（本壳根视图 size_full，成立）。
+
+### 真机验收口径
+
+1. 拖预设在同组内换序、拖到另一组行上嵌套、拖到组间线落点跨组、拖到列表空白落根置末——每次松手后顺序/归属与落点线指示一致，保存后重进编辑不回滚。
+2. 拖预设/分组到侧栏底部红色删除区：预设弹确认框、分组直接递归删除并在状态行报计数。
+3. 把带子组的分组拖进表格组：弹拍平确认；确认后子组内容被提升、取消则毫无变化。把普通行拖进表格行同理。
+4. INI/文件表：拖单行换序、Ctrl/Shift 多选后拖整块换序、拖组头整组移动、拖到工具行删除区删除；成员行拖不动。
+5. 拖拽中按 Esc：残影与落点线消失，数据无任何变化。
+6. 拖到列表上/下边缘停住：列表自动滚动，滚速随深入边区增大（树）/恒速（表）。

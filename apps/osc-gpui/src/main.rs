@@ -19,7 +19,9 @@
 //! fields (name / description / preview path) and the full save path
 //! through osc-core, with the original's unsaved-changes guard. The
 //! four action tabs list existing actions read-only; editing them is
-//! a later phase (see PREP2.md, edit-mode section).
+//! a later phase (see PREP2.md, edit-mode section). Drag reordering
+//! (edit tree + the INI/file op tables) landed ahead of phase 4 —
+//! see drag.rs and PREP2.md's drag section.
 //!
 //! Preview milestone: the right panel is a real preview — hovering a
 //! preset row, group header, table chip or table label shows that
@@ -37,6 +39,7 @@
 //! did (loose presets minus the ones the groups cover).
 
 mod assets;
+mod drag;
 mod file_dialog;
 mod ini_defs;
 mod op_edit;
@@ -51,13 +54,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use drag::{
+    plan_op_reorder, plan_tree_drop, reorder_order, root_append_order, DragStep, DropOutcome,
+    FileDrag, IniDrag, Ref as DragRef, TreeDrag, TreeTarget, Zone,
+};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     div, img, point, px, relative, size, svg, uniform_list, App, AppContext, Application, Bounds,
-    ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels,
-    Point, RenderImage, Size, StatefulInteractiveElement, Styled, StyledImage, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowOptions,
+    ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit,
+    ParentElement, Pixels, Point, RenderImage, ScrollHandle, Size, StatefulInteractiveElement,
+    Styled, StyledImage, Subscription, TitlebarOptions, UniformListScrollHandle, Window,
+    WindowBounds, WindowOptions,
 };
 use gpui_component::{
     input::{Input, InputEvent, InputState},
@@ -163,6 +171,67 @@ struct EditRow {
     collapsed: bool,
 }
 
+/// What a tree drag is hovering: a row (with its zone) or the
+/// list's blank space (drop to root).
+#[derive(Clone, Copy)]
+enum TreeDropHint {
+    Row { target: DragRef, zone: Zone },
+    Root,
+    DeleteZone,
+}
+
+/// The drag ghost view (gpui's `on_drag` renders this entity
+/// following the cursor). The original's HTML5 drag image is a
+/// snapshot of the dragged row(s); this is the close equivalent:
+/// a small chip carrying the row's name, slightly transparent.
+struct DragGhostView {
+    label: String,
+    hue: f32,
+}
+
+impl gpui::Render for DragGhostView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .max_w(px(240.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(4.))
+            .bg(bg_tertiary())
+            .border_1()
+            .border_color(accent_dim(self.hue))
+            .shadow_lg()
+            .opacity(0.9)
+            .child(
+                div()
+                    .size(px(6.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(accent(self.hue)),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(text_primary())
+                    .child(self.label.clone()),
+            )
+    }
+}
+
+/// `on_drag` ghost constructor shared by every drag source.
+fn drag_ghost<T: Clone>(
+    label: String,
+    hue: f32,
+) -> impl Fn(&T, Point<Pixels>, &mut Window, &mut App) -> Entity<DragGhostView> {
+    move |_value, _offset, _window, cx| {
+        let label = label.clone();
+        cx.new(|_| DragGhostView { label, hue })
+    }
+}
+
 /// A navigation the unsaved-changes guard may have to ask about
 /// first (preset-list.js `confirmSwitchIfDirty`; the app.js mode
 /// switch has the same three-way dialog).
@@ -187,6 +256,12 @@ enum Modal {
         id: i64,
         name: String,
     },
+    /// The tree drop's flatten-confirm (preset-list.js
+    /// `group.flattenConfirm`): the planned steps run only on
+    /// confirm; cancelling drops them unexecuted.
+    ConfirmFlatten {
+        steps: Vec<DragStep>,
+    },
     /// Sequence frame-rate prompt (preview-upload.js `promptFps`,
     /// minus its live frame-cycling preview). The frames apply
     /// only on confirm: cancelling a fresh sequence pick leaves
@@ -203,6 +278,98 @@ enum Modal {
         inputs: Vec<Entity<InputState>>,
         ix: usize,
     },
+}
+
+/// Run one planned drag step (drag.rs) through osc-core. The
+/// composite steps re-scan between their phases, mirroring the
+/// original's refresh-then-continue drop handler.
+fn execute_drag_step(sp: &str, step: &DragStep) -> Result<(), String> {
+    use osc_core::preset_manager as pm;
+    match step {
+        DragStep::FlattenSubgroups(id) => pm::flatten_group_subgroups(sp, *id),
+        DragStep::MovePreset { id, parent } => pm::move_preset(sp, *id, *parent, None),
+        DragStep::MoveGroup { id, parent } => pm::move_group(sp, *id, *parent, None),
+        DragStep::HoistGroup { id, parent } => hoist_group(sp, *id, *parent, None),
+        DragStep::HoistReorder {
+            id,
+            parent,
+            target,
+            before,
+        } => hoist_group(sp, *id, *parent, Some((*target, *before))),
+        DragStep::ReorderAt {
+            parent,
+            target,
+            before,
+            drag,
+        } => {
+            let data = pm::scan_skin(sp);
+            match reorder_order(&data, *parent, *target, *before, *drag) {
+                Some(order) => {
+                    let order: Vec<pm::ChildRef> = order.iter().map(|r| r.to_core()).collect();
+                    pm::reorder_children(sp, *parent, order)
+                }
+                None => Ok(()),
+            }
+        }
+        DragStep::RootAppend(drag) => {
+            let data = pm::scan_skin(sp);
+            match root_append_order(&data, *drag) {
+                Some(order) => {
+                    let order: Vec<pm::ChildRef> = order.iter().map(|r| r.to_core()).collect();
+                    pm::reorder_children(sp, None, order)
+                }
+                None => Ok(()),
+            }
+        }
+    }
+}
+
+/// Hoist a plain group's contents into `parent` and delete the
+/// emptied shell (preset-list.js's flatten-into-row sequence:
+/// flatten internal sub-groups → move every child over → remove
+/// the shell). With `reorder`, the hoisted block is then placed
+/// at the target row's position inside `parent`.
+fn hoist_group(
+    sp: &str,
+    id: i64,
+    parent: Option<i64>,
+    reorder: Option<(DragRef, bool)>,
+) -> Result<(), String> {
+    use osc_core::preset_manager as pm;
+    pm::flatten_group_subgroups(sp, id)?;
+    let data = pm::scan_skin(sp);
+    let children = drag::children_of(&data, Some(id));
+    for c in &children {
+        match c.group {
+            true => pm::move_group(sp, c.id, parent, None)?,
+            false => pm::move_preset(sp, c.id, parent, None)?,
+        }
+    }
+    pm::remove_group(sp, id)?;
+    if let Some((target, before)) = reorder {
+        if !children.is_empty() {
+            let data = pm::scan_skin(sp);
+            let siblings = drag::children_of(&data, parent);
+            let hoisted: HashSet<DragRef> = children.iter().copied().collect();
+            let depleted: Vec<DragRef> = siblings
+                .iter()
+                .copied()
+                .filter(|c| !hoisted.contains(c))
+                .collect();
+            if let Some(idx) = depleted.iter().position(|c| *c == target) {
+                let insert = if before { idx } else { idx + 1 };
+                let mut order = Vec::with_capacity(siblings.len());
+                order.extend_from_slice(&depleted[..insert]);
+                order.extend_from_slice(&children);
+                order.extend_from_slice(&depleted[insert..]);
+                if order != siblings {
+                    let core_order: Vec<pm::ChildRef> = order.iter().map(|r| r.to_core()).collect();
+                    pm::reorder_children(sp, parent, core_order)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The five empty action arrays (preset-editor.js `emptyActions()`).
@@ -1599,6 +1766,30 @@ struct UseModeView {
     /// completions have no window handle to do it themselves).
     pending_ini_resync: bool,
     pending_file_resync: bool,
+    // ── Drag & drop (edit mode; see drag.rs) ───────────────────
+    /// Scroll handles for the edit tree and the two operation
+    /// tables — tracked so a drag near a list edge can auto-scroll
+    /// by nudging the offset (the original scrolls the container
+    /// from its dragover handler).
+    edit_scroll: UniformListScrollHandle,
+    ini_scroll: ScrollHandle,
+    file_scroll: ScrollHandle,
+    /// The tree drop the pointer is currently over (updated by
+    /// rows' `on_drag_move`; the row that receives `on_drop`
+    /// executes it). `Root` = blank list space.
+    tree_drop: Option<TreeDropHint>,
+    /// The tree row currently being dragged (its row renders at
+    /// the original's 0.3 dragging opacity).
+    tree_dragging: Option<DragRef>,
+    /// The table row a table drag is over: (row anchor index,
+    /// insert before it). The overlay line itself is `drop_line`.
+    ini_drop: Option<(usize, bool)>,
+    file_drop: Option<(usize, bool)>,
+    /// The shared 2px accent drop line in WINDOW coordinates
+    /// (left, top, width), rendered by the root as an overlay —
+    /// the original draws the op tables' line the same way (a
+    /// fixed-position overlay, never inserted into the layout).
+    drop_line: Option<(f32, f32, f32)>,
     /// Persistent scroll handle for the preset list. This MUST live
     /// in the view and be bound via `track_scroll`: gpui-component's
     /// `v_virtual_list` constructor creates a throwaway handle per
@@ -1785,6 +1976,14 @@ impl UseModeView {
             file_thumbs_busy: HashSet::new(),
             edit_var_values: HashMap::new(),
             pending_ini_resync: false,
+            edit_scroll: UniformListScrollHandle::new(),
+            ini_scroll: ScrollHandle::new(),
+            file_scroll: ScrollHandle::new(),
+            tree_drop: None,
+            tree_dragging: None,
+            ini_drop: None,
+            file_drop: None,
+            drop_line: None,
             pending_file_resync: false,
             preset_scroll: VirtualListScrollHandle::new(),
             pv_target: None,
@@ -3840,6 +4039,72 @@ impl UseModeView {
         cx.notify();
     }
 
+    /// Drop-to-reorder for the INI table (op-table.js): flush,
+    /// move the payload block to `to_index`, and let the
+    /// selection follow the moved block.
+    fn reorder_ini(
+        &mut self,
+        payload: Vec<usize>,
+        to_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_inputs(window, cx);
+        let entries = self.ini_entries();
+        let count = payload.len();
+        let (entries, insert_at) = op_edit::reorder_array(&entries, &payload, to_index);
+        self.set_ini_entries(entries);
+        self.ini_sel = (insert_at..insert_at + count).collect();
+        self.ini_anchor = Some(insert_at);
+        self.sync_ini_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        cx.notify();
+    }
+
+    /// Same for the unified file table (the split back into
+    /// copies/deletes preserves order within each bucket, exactly
+    /// like the original's `applyFileOps`).
+    fn reorder_file(
+        &mut self,
+        payload: Vec<usize>,
+        to_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_inputs(window, cx);
+        let ops = self.unified_ops();
+        let count = payload.len();
+        let (ops, insert_at) = op_edit::reorder_array(&ops, &payload, to_index);
+        self.set_unified_ops(&ops);
+        self.file_sel = (insert_at..insert_at + count).collect();
+        self.file_anchor = Some(insert_at);
+        self.sync_file_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        cx.notify();
+    }
+
+    /// Delete an explicit payload (a drag onto the delete zone
+    /// carries its own indices rather than the live selection).
+    fn delete_ini_payload(
+        &mut self,
+        payload: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ini_sel = payload.into_iter().collect();
+        self.delete_ini_selected(window, cx);
+    }
+
+    fn delete_file_payload(
+        &mut self,
+        payload: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_sel = payload.into_iter().collect();
+        self.delete_file_selected(window, cx);
+    }
+
     fn toggle_file_exact(&mut self, ix: usize, cx: &mut Context<Self>) {
         let mut ops = self.unified_ops();
         if ix < ops.len() {
@@ -4359,7 +4624,139 @@ impl UseModeView {
         osc_core::preset_manager::delete_presets(&sp, &[id]);
         self.set_status(ui_text::text("preset.deletedToast"), false);
         self.refresh_skin_data(cx);
-        self.load_edit_target(EditTarget::None, window, cx);
+        // The button path always deletes the edited preset; a
+        // drag-delete may target another one — only reset the
+        // editor when its target is actually gone (the original
+        // clears the editor state in exactly that case).
+        if !self.edit_target_alive() {
+            self.load_edit_target(EditTarget::None, window, cx);
+        }
+    }
+
+    /// Execute a planned tree drop (drag.rs). A flatten outcome
+    /// detours through its confirm dialog first, exactly like the
+    /// original's drop handler awaiting the dialog.
+    fn start_tree_drop(
+        &mut self,
+        outcome: DropOutcome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if outcome.steps.is_empty() {
+            return;
+        }
+        if outcome.confirm_flatten {
+            self.modal = Some(Modal::ConfirmFlatten {
+                steps: outcome.steps,
+            });
+            cx.notify();
+            return;
+        }
+        self.execute_drag_steps(outcome.steps, window, cx);
+    }
+
+    fn confirm_flatten(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Modal::ConfirmFlatten { steps }) = self.modal.take() else {
+            return;
+        };
+        self.execute_drag_steps(steps, window, cx);
+    }
+
+    /// Run a drop's steps through osc-core, in order, then refresh
+    /// (the original refreshes after every drop). If the target
+    /// being edited disappeared in the process (a hoisted group
+    /// shell, a deleted subtree), the editor falls back to no
+    /// target, like the original re-rendering an empty editor.
+    fn execute_drag_steps(
+        &mut self,
+        steps: Vec<DragStep>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sp) = self.skin_path.clone() else {
+            return;
+        };
+        let mut run: Result<(), String> = Ok(());
+        for step in &steps {
+            run = execute_drag_step(&sp, step);
+            if run.is_err() {
+                break;
+            }
+        }
+        if let Err(e) = run {
+            self.set_status(ui_text::text_with("group.moveFailed", &[("msg", &e)]), true);
+        }
+        self.refresh_skin_data(cx);
+        if !self.edit_target_alive() {
+            self.load_edit_target(EditTarget::None, window, cx);
+        }
+    }
+
+    /// Drag the current tree selection (or a given target) onto
+    /// the delete zone: the same rules as the phase-1 button —
+    /// presets ask first, groups delete recursively at once.
+    fn drag_delete(&mut self, target: DragRef, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sp) = self.skin_path.clone() else {
+            return;
+        };
+        if target.group {
+            match osc_core::preset_manager::delete_group_recursive(&sp, target.id) {
+                Ok(res) => {
+                    let presets = res["deletedPresets"].as_i64().unwrap_or(0).to_string();
+                    let groups = res["deletedGroups"].as_i64().unwrap_or(0).to_string();
+                    self.set_status(
+                        ui_text::text_with(
+                            "group.deletedRecursive",
+                            &[("presets", &presets), ("groups", &groups)],
+                        ),
+                        false,
+                    );
+                    self.refresh_skin_data(cx);
+                    if !self.edit_target_alive() {
+                        self.load_edit_target(EditTarget::None, window, cx);
+                    }
+                }
+                Err(e) => {
+                    self.set_status(
+                        ui_text::text_with("group.deleteFailed", &[("msg", &e)]),
+                        true,
+                    );
+                    cx.notify();
+                }
+            }
+        } else {
+            let name = self
+                .skin_data
+                .as_ref()
+                .and_then(|d| d["presets"].as_array())
+                .and_then(|a| {
+                    a.iter()
+                        .find(|p| p["id"].as_i64() == Some(target.id))
+                        .and_then(|p| p["meta"]["name"].as_str().map(str::to_string))
+                })
+                .unwrap_or_else(|| {
+                    osc_core::i18n::t("preset.fallback_name", &[("id", &target.id.to_string())])
+                });
+            self.modal = Some(Modal::ConfirmDeletePreset {
+                id: target.id,
+                name,
+            });
+            cx.notify();
+        }
+    }
+
+    /// Whether the editor's current target still exists in the
+    /// (freshly scanned) skin data.
+    fn edit_target_alive(&self) -> bool {
+        let (arr_key, id) = match self.edit_target {
+            EditTarget::Preset(id) => ("presets", id),
+            EditTarget::Group(id) => ("groups", id),
+            _ => return true,
+        };
+        self.skin_data
+            .as_ref()
+            .and_then(|d| d[arr_key].as_array())
+            .map_or(false, |a| a.iter().any(|v| v["id"].as_i64() == Some(id)))
     }
 
     /// Toolbar button / Ctrl+E (app.js btnToggleMode handler):
@@ -4517,6 +4914,19 @@ impl UseModeView {
     }
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Escape cancels an in-flight drag (gpui has no built-in
+        // drag cancel; stop_active_drag ends it without a drop, so
+        // no data changes).
+        if ev.keystroke.key == "escape" && cx.has_active_drag() {
+            cx.stop_active_drag(window);
+            self.tree_drop = None;
+            self.ini_drop = None;
+            self.file_drop = None;
+            self.drop_line = None;
+            self.tree_dragging = None;
+            cx.notify();
+            return;
+        }
         // A modal swallows program keys; Escape dismisses it (the
         // prompt's input keeps its own editing keys — those are
         // handled by the input before this routing sees them).
@@ -4755,6 +5165,23 @@ impl UseModeView {
             EditTarget::Group(g) => Some(g),
             _ => None,
         };
+        let drag_ref = DragRef {
+            group: gid.is_some(),
+            id: match row.target {
+                EditTarget::Preset(i) | EditTarget::Group(i) => i,
+                // Tree rows are always presets/groups.
+                _ => 0,
+            },
+        };
+        // Drop-target states for THIS row (from the last drag_move):
+        // nest = accent fill + accent-dim outline (the CSS uses a
+        // dashed outline; GPUI has no dashed borders), being the
+        // drag source = the original's 0.3 opacity.
+        let nest_target = matches!(
+            self.tree_drop,
+            Some(TreeDropHint::Row { target, zone: Zone::Nest }) if target == drag_ref
+        );
+        let is_drag_source = self.tree_dragging == Some(drag_ref);
         // .preset-tree__group-header / .preset-tree__item: padding
         // 5px 8px, gap 6px, radius 4px. In the renderer the row box
         // itself starts at the accumulated nesting offset — each
@@ -4785,14 +5212,18 @@ impl UseModeView {
             .gap(px(6.))
             .rounded(px(4.))
             .border_1()
-            .border_color(if selected {
+            .border_color(if selected || nest_target {
                 accent_dim(hue)
             } else {
                 gpui::transparent_black()
             })
             .cursor_pointer()
+            .when(is_drag_source, |el| el.opacity(0.3))
+            .when(nest_target, |el| el.bg(accent_bg(hue)))
             .when(selected, |el| el.bg(accent_bg_strong(hue)))
-            .when(!selected, |el| el.hover(|el| el.bg(bg_hover())));
+            .when(!selected && !nest_target, |el| {
+                el.hover(|el| el.bg(bg_hover()))
+            });
         if let Some(g) = gid {
             // .preset-tree__collapse-icon: 16px slot, 14px context
             // (the glyph itself is 1.15em ≈ 16px), muted. Groups show
@@ -4896,9 +5327,61 @@ impl UseModeView {
             );
         }
         let target = row.target.clone();
-        let inner = el.on_click(cx.listener(move |this, _ev, window, cx| {
-            this.nav_with_guard(PendingNav::Select(target.clone()), window, cx);
-        }));
+        let payload = TreeDrag { target: drag_ref };
+        let inner = el
+            .on_drag(payload, drag_ghost::<TreeDrag>(row.name.clone(), hue))
+            .on_drag_move::<TreeDrag>(cx.listener(
+                move |this, ev: &DragMoveEvent<TreeDrag>, _window, cx| {
+                    let b = ev.bounds;
+                    let zone = drag::zone_of(
+                        f32::from(ev.event.position.y) - f32::from(b.origin.y),
+                        f32::from(b.size.height),
+                        drag_ref.group,
+                    );
+                    this.tree_drop = Some(TreeDropHint::Row {
+                        target: drag_ref,
+                        zone,
+                    });
+                    // The before/after line is the shared overlay
+                    // (window coords, from this row's real bounds);
+                    // nest is shown on the row itself instead.
+                    this.drop_line = match zone {
+                        Zone::Before => Some((
+                            f32::from(b.origin.x),
+                            f32::from(b.origin.y),
+                            f32::from(b.size.width),
+                        )),
+                        Zone::After => Some((
+                            f32::from(b.origin.x),
+                            f32::from(b.origin.y) + f32::from(b.size.height),
+                            f32::from(b.size.width),
+                        )),
+                        Zone::Nest => None,
+                    };
+                    cx.notify();
+                },
+            ))
+            .on_drop::<TreeDrag>(cx.listener(move |this, drag: &TreeDrag, window, cx| {
+                let hint = this.tree_drop.take();
+                this.drop_line = None;
+                this.tree_dragging = None;
+                if let Some(TreeDropHint::Row { target: t, zone }) = hint {
+                    if t == drag_ref {
+                        if let Some(data) = this.skin_data.clone() {
+                            let outcome = plan_tree_drop(
+                                &data,
+                                drag.target,
+                                TreeTarget::Row { target: t, zone },
+                            );
+                            this.start_tree_drop(outcome, window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, _ev, window, cx| {
+                this.nav_with_guard(PendingNav::Select(target.clone()), window, cx);
+            }));
         div()
             .id(usize::MAX - ix) // unique per row, disjoint from skin-row ids
             .flex()
@@ -4982,10 +5465,14 @@ impl UseModeView {
         // pt 4, pb 12) on top of the container's own padding, so the
         // zone's edges land on the same 32px inset line as the
         // buttons and 8px below the save slot (its 4px bottom
-        // padding + this 4px). Always rendered. Drag sources land
-        // in phase 4; until then the zone doubles as a click target
-        // for deleting the selection (the original's zone is inert
-        // to clicks — noted in PREP2.md).
+        // padding + this 4px). Always rendered. It accepts tree
+        // drags (drop = delete the dragged row, same rules as the
+        // button) and also doubles as a click target for deleting
+        // the selection (the original's zone is inert to clicks —
+        // noted in PREP2.md). While a tree drag hovers it, it
+        // lights up like the original's dragover state.
+        let zone_hot = self.tree_dragging.is_some()
+            && matches!(self.tree_drop, Some(TreeDropHint::DeleteZone));
         let mut delete_zone = div()
             .id("preset-delete-zone")
             .flex()
@@ -4999,7 +5486,22 @@ impl UseModeView {
             .text_size(px(12.))
             .line_height(px(18.))
             .text_color(danger())
-            .opacity(0.5)
+            .opacity(if zone_hot { 1. } else { 0.5 })
+            .when(zone_hot, |el| el.bg(danger_bg()))
+            .on_drag_move::<TreeDrag>(cx.listener(
+                |this, _ev: &DragMoveEvent<TreeDrag>, _window, cx| {
+                    this.tree_drop = Some(TreeDropHint::DeleteZone);
+                    this.drop_line = None;
+                    cx.notify();
+                },
+            ))
+            .on_drop::<TreeDrag>(cx.listener(|this, drag: &TreeDrag, window, cx| {
+                this.tree_drop = None;
+                this.tree_dragging = None;
+                let target = drag.target;
+                this.drag_delete(target, window, cx);
+                cx.notify();
+            }))
             .child(ui_text::text("group.deleteZone"));
         if has_target {
             delete_zone = delete_zone
@@ -5054,7 +5556,7 @@ impl UseModeView {
                 // The save button is a full-width row of its own,
                 // exactly like the original's buildBottomActions —
                 // there is no reorder control here (the original
-                // reorders by drag only; drag lands in phase 4).
+                // reorders by drag only — implemented in drag.rs).
                 .child(slot(save_btn.into_any_element()))
                 .child(
                     div()
@@ -5160,18 +5662,69 @@ impl UseModeView {
                     ),
             )
             .child(
-                div().flex_1().min_h_0().w_full().py(px(4.)).child(
-                    uniform_list(
-                        "edit-tree",
-                        self.edit_rows.len(),
-                        cx.processor(|this, range: Range<usize>, _window, cx| {
-                            range
-                                .map(|ix| this.render_edit_row(ix, cx))
-                                .collect::<Vec<_>>()
-                        }),
-                    )
-                    .size_full(),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .py(px(4.))
+                    // Blank-space handling for tree drags: this
+                    // wrapper's drag_move runs (capture) BEFORE any
+                    // row's, so it provisionally marks a root drop;
+                    // a row under the pointer overrides it after.
+                    // It also drives the edge auto-scroll (the
+                    // original nudges scrollTop from its list-level
+                    // dragover: 50px edge zone, proportional speed).
+                    .on_drag_move::<TreeDrag>(cx.listener(
+                        |this, ev: &DragMoveEvent<TreeDrag>, _window, cx| {
+                            this.tree_dragging = Some(ev.drag(cx).target);
+                            this.tree_drop = Some(TreeDropHint::Root);
+                            this.drop_line = None;
+                            let b = ev.bounds;
+                            let rel_y = f32::from(ev.event.position.y) - f32::from(b.origin.y);
+                            let h = f32::from(b.size.height);
+                            let edge = 50.;
+                            let state = this.edit_scroll.0.borrow();
+                            let handle = &state.base_handle;
+                            let mut off = handle.offset();
+                            let max_y = f32::from(handle.max_offset().height);
+                            if rel_y < edge {
+                                off.y =
+                                    px((f32::from(off.y) + (edge - rel_y).max(2.) * 0.05).min(0.));
+                            } else if rel_y > h - edge {
+                                off.y = px((f32::from(off.y)
+                                    - (rel_y - (h - edge)).max(2.) * 0.05)
+                                    .max(-max_y));
+                            }
+                            handle.set_offset(off);
+                            drop(state);
+                            cx.notify();
+                        },
+                    ))
+                    .on_drop::<TreeDrag>(cx.listener(|this, drag: &TreeDrag, window, cx| {
+                        // Only fires when no row accepted the
+                        // drop (a row takes the drag first) —
+                        // i.e. blank space: move to root, end.
+                        this.tree_drop = None;
+                        this.tree_dragging = None;
+                        if let Some(data) = this.skin_data.clone() {
+                            let outcome = plan_tree_drop(&data, drag.target, TreeTarget::RootBlank);
+                            this.start_tree_drop(outcome, window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        uniform_list(
+                            "edit-tree",
+                            self.edit_rows.len(),
+                            cx.processor(|this, range: Range<usize>, _window, cx| {
+                                range
+                                    .map(|ix| this.render_edit_row(ix, cx))
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(self.edit_scroll.clone())
+                        .size_full(),
+                    ),
             )
             .child(bottom)
             .into_any_element()
@@ -5934,9 +6487,9 @@ impl UseModeView {
                 ui_text::text("ini.desc"),
             ));
         // Add bar: section select, [Mania keys], key combo, add,
-        // delete. Row reordering is drag-only in the original and
-        // lands with the phase-4 drag work — there is deliberately
-        // no button substitute.
+        // delete. Row reordering is by drag (see the row wiring in
+        // render_ini_row) — there is deliberately no button
+        // substitute.
         let section_label = if self.ini_section.is_empty() {
             ui_text::text("ini.selectSection")
         } else {
@@ -6168,13 +6721,22 @@ impl UseModeView {
             }
             header = header.child(list);
         }
-        header = header.child(op_delete_zone(
-            "ini-delete-zone",
-            !self.ini_sel.is_empty(),
-            ui_text::text("ini.deleteZone"),
-            cx,
-            |this, window, cx| this.delete_ini_selected(window, cx),
-        ));
+        header = header.child(
+            op_delete_zone(
+                "ini-delete-zone",
+                !self.ini_sel.is_empty(),
+                ui_text::text("ini.deleteZone"),
+                cx,
+                |this, window, cx| this.delete_ini_selected(window, cx),
+            )
+            .on_drop::<IniDrag>(cx.listener(|this, drag: &IniDrag, window, cx| {
+                this.ini_drop = None;
+                this.drop_line = None;
+                let payload = drag.members.clone();
+                this.delete_ini_payload(payload, window, cx);
+                cx.notify();
+            })),
+        );
 
         // ── Grid ───────────────────────────────────────────────
         let mut grid = div().flex().flex_col().w_full().text_size(px(13.));
@@ -6204,6 +6766,7 @@ impl UseModeView {
                         &rows_members,
                         false,
                         None,
+                        true,
                         cx,
                     ));
                 }
@@ -6220,6 +6783,7 @@ impl UseModeView {
                         &rows_members,
                         true,
                         Some((base.clone(), gkey.clone())),
+                        true,
                         cx,
                     ));
                     if expanded {
@@ -6230,6 +6794,7 @@ impl UseModeView {
                                 &rows_members,
                                 false,
                                 None,
+                                false,
                                 cx,
                             ));
                         }
@@ -6242,7 +6807,44 @@ impl UseModeView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.ini_scroll)
             .mt(px(6.))
+            // Container-level drag handling (op-table.js binds its
+            // auto-scroll on the container): a drag that started
+            // inside the payload row's own focused input is
+            // cancelled (the original blocks dragstart there so
+            // text selection keeps working), and the list
+            // auto-scrolls within 60px of its edges, 10px a step.
+            .on_drag_move::<IniDrag>(cx.listener(
+                |this, ev: &DragMoveEvent<IniDrag>, window, cx| {
+                    let members = ev.drag(cx).members.clone();
+                    let focused_ix = this
+                        .ini_inputs
+                        .iter()
+                        .position(|e| e.read(cx).focus_handle(cx).is_focused(window));
+                    if let Some(fx) = focused_ix {
+                        if members.contains(&fx) {
+                            cx.stop_active_drag(window);
+                            this.ini_drop = None;
+                            this.drop_line = None;
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    let b = ev.bounds;
+                    let rel_y = f32::from(ev.event.position.y) - f32::from(b.origin.y);
+                    let h = f32::from(b.size.height);
+                    let mut off = this.ini_scroll.offset();
+                    let max_y = f32::from(this.ini_scroll.max_offset().height);
+                    if rel_y < 60. {
+                        off.y = px((f32::from(off.y) + 10.).min(0.));
+                        this.ini_scroll.set_offset(off);
+                    } else if rel_y > h - 60. {
+                        off.y = px((f32::from(off.y) - 10.).max(-max_y));
+                        this.ini_scroll.set_offset(off);
+                    }
+                },
+            ))
             .child(grid);
         div()
             .flex()
@@ -6267,6 +6869,7 @@ impl UseModeView {
         rows_members: &[Vec<usize>],
         is_group_header: bool,
         group: Option<(String, String)>,
+        draggable: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let hue = self.accent_hue;
@@ -6347,7 +6950,7 @@ impl UseModeView {
                     } else {
                         text_primary()
                     })
-                    .child(key_name),
+                    .child(key_name.clone()),
             )
             .child(
                 div()
@@ -6377,7 +6980,26 @@ impl UseModeView {
 
         let members_click = members.clone();
         let rows_owned: Vec<Vec<usize>> = rows_members.to_vec();
-        div()
+        // Drag payload (op-table.js): the selection when this row
+        // is fully selected, else just this row. Group MEMBER rows
+        // never carry one.
+        let payload = IniDrag {
+            members: if selected && self.ini_sel.len() > members.len() {
+                let mut v: Vec<usize> = self.ini_sel.iter().copied().collect();
+                v.sort_unstable();
+                v
+            } else {
+                members.clone()
+            },
+            label: if members.len() > 1 {
+                format!("{} +{}", key_name, members.len() - 1)
+            } else {
+                key_name.clone()
+            },
+        };
+        let anchor = members.first().copied().unwrap_or(ix);
+        let members_len = members.len();
+        let row_el = div()
             .id(("ini-row", ix))
             .flex()
             .w_full()
@@ -6400,7 +7022,48 @@ impl UseModeView {
             .child(action_cell)
             .child(section_cell)
             .child(key_cell)
-            .child(value_cell)
+            .child(value_cell);
+        if !draggable {
+            return row_el;
+        }
+        row_el
+            .on_drag(
+                payload.clone(),
+                drag_ghost::<IniDrag>(payload.label.clone(), hue),
+            )
+            .on_drag_move::<IniDrag>(cx.listener(
+                move |this, ev: &DragMoveEvent<IniDrag>, _window, cx| {
+                    let b = ev.bounds;
+                    let before = f32::from(ev.event.position.y) - f32::from(b.origin.y)
+                        < f32::from(b.size.height) / 2.;
+                    this.ini_drop = Some((anchor, before));
+                    this.drop_line = Some((
+                        f32::from(b.origin.x),
+                        if before {
+                            f32::from(b.origin.y)
+                        } else {
+                            f32::from(b.origin.y) + f32::from(b.size.height)
+                        },
+                        f32::from(b.size.width),
+                    ));
+                    cx.notify();
+                },
+            ))
+            .on_drop::<IniDrag>(cx.listener(move |this, drag: &IniDrag, window, cx| {
+                let hint = this.ini_drop.take();
+                this.drop_line = None;
+                if let Some((a, before)) = hint {
+                    if a == anchor {
+                        if let Some(to) =
+                            plan_op_reorder(&drag.members, anchor, members_len, before)
+                        {
+                            let payload = drag.members.clone();
+                            this.reorder_ini(payload, to, window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            }))
     }
 
     /// The value control of one INI row, by field-definition type.
@@ -6635,8 +7298,8 @@ impl UseModeView {
                 ui_text::text("file.desc"),
             ));
         // Toolbar: copy (`.btn--primary`) + delete (`.btn--danger`)
-        // at the left, nothing else — row reordering is drag-only
-        // in the original and lands with the phase-4 drag work.
+        // at the left, nothing else — row reordering is by drag
+        // (see the row wiring in render_file_row).
         let add_row = div()
             .flex()
             .items_center()
@@ -6663,13 +7326,22 @@ impl UseModeView {
                 .on_click(cx.listener(|this, _ev, _window, cx| this.add_file_ops("delete", cx))),
             );
         header = header.child(add_row);
-        header = header.child(op_delete_zone(
-            "file-delete-zone",
-            !self.file_sel.is_empty(),
-            ui_text::text("file.deleteZone"),
-            cx,
-            |this, window, cx| this.delete_file_selected(window, cx),
-        ));
+        header = header.child(
+            op_delete_zone(
+                "file-delete-zone",
+                !self.file_sel.is_empty(),
+                ui_text::text("file.deleteZone"),
+                cx,
+                |this, window, cx| this.delete_file_selected(window, cx),
+            )
+            .on_drop::<FileDrag>(cx.listener(|this, drag: &FileDrag, window, cx| {
+                this.file_drop = None;
+                this.drop_line = None;
+                let payload = drag.members.clone();
+                this.delete_file_payload(payload, window, cx);
+                cx.notify();
+            })),
+        );
 
         let mut grid = div().flex().flex_col().w_full().text_size(px(13.));
         // The original renders no column header for an empty
@@ -6696,7 +7368,14 @@ impl UseModeView {
             match row {
                 op_edit::FileRow::Single(ix) => {
                     let ix = *ix;
-                    grid = grid.child(self.render_file_row(ix, vec![ix], &rows_members, None, cx));
+                    grid = grid.child(self.render_file_row(
+                        ix,
+                        vec![ix],
+                        &rows_members,
+                        None,
+                        true,
+                        cx,
+                    ));
                 }
                 op_edit::FileRow::Group { indices, key } => {
                     let expanded = self.file_expanded.contains(key);
@@ -6705,6 +7384,7 @@ impl UseModeView {
                         indices.clone(),
                         &rows_members,
                         Some(key.clone()),
+                        true,
                         cx,
                     ));
                     if expanded {
@@ -6714,6 +7394,7 @@ impl UseModeView {
                                 vec![ix],
                                 &rows_members,
                                 None,
+                                false,
                                 cx,
                             ));
                         }
@@ -6726,7 +7407,40 @@ impl UseModeView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.file_scroll)
             .mt(px(6.))
+            // Same container-level drag handling as the INI table:
+            // focused-input guard + 60px / 10px edge auto-scroll.
+            .on_drag_move::<FileDrag>(cx.listener(
+                |this, ev: &DragMoveEvent<FileDrag>, window, cx| {
+                    let members = ev.drag(cx).members.clone();
+                    let focused_ix = this
+                        .file_inputs
+                        .iter()
+                        .position(|e| e.read(cx).focus_handle(cx).is_focused(window));
+                    if let Some(fx) = focused_ix {
+                        if members.contains(&fx) {
+                            cx.stop_active_drag(window);
+                            this.file_drop = None;
+                            this.drop_line = None;
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    let b = ev.bounds;
+                    let rel_y = f32::from(ev.event.position.y) - f32::from(b.origin.y);
+                    let h = f32::from(b.size.height);
+                    let mut off = this.file_scroll.offset();
+                    let max_y = f32::from(this.file_scroll.max_offset().height);
+                    if rel_y < 60. {
+                        off.y = px((f32::from(off.y) + 10.).min(0.));
+                        this.file_scroll.set_offset(off);
+                    } else if rel_y > h - 60. {
+                        off.y = px((f32::from(off.y) - 10.).max(-max_y));
+                        this.file_scroll.set_offset(off);
+                    }
+                },
+            ))
             .child(grid);
         div()
             .flex()
@@ -6749,6 +7463,7 @@ impl UseModeView {
         members: Vec<usize>,
         rows_members: &[Vec<usize>],
         group_key: Option<String>,
+        draggable: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let hue = self.accent_hue;
@@ -6942,7 +7657,24 @@ impl UseModeView {
 
         let members_click = members.clone();
         let rows_owned: Vec<Vec<usize>> = rows_members.to_vec();
-        div()
+        // Drag payload, same rule as the INI table.
+        let payload = FileDrag {
+            members: if selected && self.file_sel.len() > members.len() {
+                let mut v: Vec<usize> = self.file_sel.iter().copied().collect();
+                v.sort_unstable();
+                v
+            } else {
+                members.clone()
+            },
+            label: if members.len() > 1 {
+                format!("{} +{}", file, members.len() - 1)
+            } else {
+                file.clone()
+            },
+        };
+        let anchor = members.first().copied().unwrap_or(ix);
+        let members_len = members.len();
+        let row_el = div()
             .id(("file-row", ix))
             .flex()
             .w_full()
@@ -6965,7 +7697,48 @@ impl UseModeView {
             .child(action_cell)
             .child(file_cell)
             .child(dest_cell)
-            .child(exact_cell)
+            .child(exact_cell);
+        if !draggable {
+            return row_el;
+        }
+        row_el
+            .on_drag(
+                payload.clone(),
+                drag_ghost::<FileDrag>(payload.label.clone(), hue),
+            )
+            .on_drag_move::<FileDrag>(cx.listener(
+                move |this, ev: &DragMoveEvent<FileDrag>, _window, cx| {
+                    let b = ev.bounds;
+                    let before = f32::from(ev.event.position.y) - f32::from(b.origin.y)
+                        < f32::from(b.size.height) / 2.;
+                    this.file_drop = Some((anchor, before));
+                    this.drop_line = Some((
+                        f32::from(b.origin.x),
+                        if before {
+                            f32::from(b.origin.y)
+                        } else {
+                            f32::from(b.origin.y) + f32::from(b.size.height)
+                        },
+                        f32::from(b.size.width),
+                    ));
+                    cx.notify();
+                },
+            ))
+            .on_drop::<FileDrag>(cx.listener(move |this, drag: &FileDrag, window, cx| {
+                let hint = this.file_drop.take();
+                this.drop_line = None;
+                if let Some((a, before)) = hint {
+                    if a == anchor {
+                        if let Some(to) =
+                            plan_op_reorder(&drag.members, anchor, members_len, before)
+                        {
+                            let payload = drag.members.clone();
+                            this.reorder_file(payload, to, window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            }))
     }
 
     fn render_modal(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -7321,6 +8094,40 @@ impl UseModeView {
                     )
                     .child(
                         secondary_btn("modal-cancel3", ui_text::text("dialog.cancel")).on_click(
+                            cx.listener(|this, _ev, _window, cx| {
+                                this.modal = None;
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                Some(card(ui_text::text("dialog.confirm"), body, actions))
+            }
+            Some(Modal::ConfirmFlatten { .. }) => {
+                // preset-list.js's flatten confirm: the message has
+                // an embedded newline, rendered as two lines.
+                let mut body_el = div().flex().flex_col().gap(px(2.));
+                for line in ui_text::text("group.flattenConfirm").split('\n') {
+                    body_el = body_el.child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(19.))
+                            .text_color(text_secondary())
+                            .child(line.to_string()),
+                    );
+                }
+                let body = body_el.into_any_element();
+                let actions = div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        primary_btn("modal-flatten-confirm", ui_text::text("group.flattenForce"))
+                            .on_click(cx.listener(|this, _ev, window, cx| {
+                                this.confirm_flatten(window, cx)
+                            })),
+                    )
+                    .child(
+                        secondary_btn("modal-cancel4", ui_text::text("dialog.cancel")).on_click(
                             cx.listener(|this, _ev, _window, cx| {
                                 this.modal = None;
                                 cx.notify();
@@ -7999,6 +8806,22 @@ impl gpui::Render for UseModeView {
             self.pending_file_resync = false;
             self.sync_file_inputs(window, cx);
         }
+        // Drag hints are only meaningful while a drag is live; a
+        // drag that ended without a drop (Esc, released over a
+        // non-target) must not leave a stale line/highlight behind.
+        if !cx.has_active_drag()
+            && (self.tree_drop.is_some()
+                || self.ini_drop.is_some()
+                || self.file_drop.is_some()
+                || self.drop_line.is_some()
+                || self.tree_dragging.is_some())
+        {
+            self.tree_drop = None;
+            self.ini_drop = None;
+            self.file_drop = None;
+            self.drop_line = None;
+            self.tree_dragging = None;
+        }
         // Track the preset-list width so table-row slot heights can
         // be re-estimated when the window (or the split) changes.
         let vw = f32::from(window.viewport_size().width);
@@ -8614,6 +9437,24 @@ impl gpui::Render for UseModeView {
             );
         let root = if let Some(modal) = self.render_modal(cx) {
             root.child(modal)
+        } else {
+            root
+        };
+        // The drop-line overlay (components.css
+        // .op-drop-line-overlay: a 2px accent bar at the drop
+        // edge). Coordinates are window-space bounds captured by
+        // the target row's drag_move; the root view covers the
+        // whole window, so absolute placement lines up.
+        let root = if let Some((left, top, width)) = self.drop_line {
+            root.child(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top - 1.))
+                    .w(px(width))
+                    .h(px(2.))
+                    .bg(accent(hue)),
+            )
         } else {
             root
         };

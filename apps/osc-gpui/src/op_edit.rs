@@ -331,12 +331,8 @@ pub fn file_row_plan(ops: &[Value], file_of: impl Fn(&Value) -> &str) -> Vec<Fil
 /// op-table.js `reorderArray`. Returns the new array and the start
 /// index of the moved block.
 ///
-/// Currently uncalled: row reordering is drag-only in the original
-/// and lands with the phase-4 drag work (the arrow-button
-/// substitute was removed in the phase-2 comparison pass). Kept as
-/// the drag primitive, mirroring core's retained
-/// `reorder_children`.
-#[allow(dead_code)]
+/// Called by the op tables' drag-to-reorder (the arrow-button
+/// substitute was removed in the phase-2 comparison pass).
 pub fn reorder_array<T: Clone>(
     arr: &[T],
     from_indices: &[usize],
