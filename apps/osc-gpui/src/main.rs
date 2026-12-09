@@ -14,7 +14,8 @@
 //! real edit mode — sidebar becomes the current-skin header + preset
 //! tree + bottom actions (preset-list.js), the main area becomes the
 //! five-tab editor (preset-editor.js). Phase 1 covers structure
-//! editing (create / delete / reorder within a parent), the basic
+//! editing (create / delete; reordering is drag-only in the
+//! original and lands with the phase-4 drag work), the basic
 //! fields (name / description / preview path) and the full save path
 //! through osc-core, with the original's unsaved-changes guard. The
 //! four action tabs list existing actions read-only; editing them is
@@ -2831,22 +2832,6 @@ impl UseModeView {
             })
     }
 
-    fn parent_of_group(&self, gid: i64) -> Option<i64> {
-        self.skin_data.as_ref()?["groups"]
-            .as_array()?
-            .iter()
-            .find_map(|g| {
-                g["children"].as_array().and_then(|kids| {
-                    kids.iter()
-                        .any(|c| {
-                            c["type"].as_str() == Some("group") && c["id"].as_i64() == Some(gid)
-                        })
-                        .then(|| g["id"].as_i64())
-                        .flatten()
-                })
-            })
-    }
-
     /// Where a new item goes (buildBottomActions' parent rule,
     /// phase-1 simplification — see PREP2.md): inside the selected
     /// group, at the selected preset's level, else root.
@@ -2980,57 +2965,6 @@ impl UseModeView {
         self.set_status(ui_text::text("preset.deletedToast"), false);
         self.refresh_skin_data(cx);
         self.load_edit_target(EditTarget::None, window, cx);
-    }
-
-    /// Reorder the current target within its parent (the drag
-    /// equivalent for phase 1; same `reorder_children` API the
-    /// original's drop handler uses).
-    fn move_target(&mut self, dir: i32, cx: &mut Context<Self>) {
-        let (kind, id, parent) = match self.edit_target {
-            EditTarget::Preset(id) => ("preset", id, self.parent_of_preset(id)),
-            EditTarget::Group(id) => ("group", id, self.parent_of_group(id)),
-            _ => return,
-        };
-        let Some(data) = &self.skin_data else { return };
-        let children: Vec<osc_core::preset_manager::ChildRef> = match parent {
-            None => &data["rootChildren"],
-            Some(pid) => &data["groups"]
-                .as_array()
-                .and_then(|a| a.iter().find(|g| g["id"].as_i64() == Some(pid)))
-                .map(|g| &g["children"])
-                .unwrap_or(&Value::Null),
-        }
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|c| {
-                    Some(osc_core::preset_manager::ChildRef {
-                        kind: c["type"].as_str()?.to_string(),
-                        id: c["id"].as_i64()?,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-        let Some(pos) = children.iter().position(|c| c.kind == kind && c.id == id) else {
-            return;
-        };
-        let other = pos as i32 + dir;
-        if other < 0 || other as usize >= children.len() {
-            return;
-        }
-        let mut order = children;
-        order.swap(pos, other as usize);
-        let Some(sp) = self.skin_path.clone() else {
-            return;
-        };
-        match osc_core::preset_manager::reorder_children(&sp, parent, order) {
-            Ok(()) => self.refresh_skin_data(cx),
-            Err(e) => {
-                self.set_status(ui_text::text_with("group.moveFailed", &[("msg", &e)]), true);
-                cx.notify();
-            }
-        }
     }
 
     /// Toolbar button / Ctrl+E (app.js btnToggleMode handler):
@@ -3622,7 +3556,7 @@ impl UseModeView {
             .flex()
             .items_center()
             .justify_center()
-            .flex_1()
+            .w_full()
             .h(px(24.))
             .px(px(10.))
             .rounded(px(4.))
@@ -3642,25 +3576,6 @@ impl UseModeView {
         } else {
             save_btn = save_btn.opacity(0.4);
         }
-        let move_btn = |id: &'static str, glyph: &'static str| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(34.))
-                .h(px(24.))
-                .rounded(px(4.))
-                .bg(bg_tertiary())
-                .border_1()
-                .border_color(border_color())
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(text_primary())
-                .cursor_pointer()
-                .hover(|el| el.bg(bg_hover()))
-                .child(glyph)
-        };
         // .preset-delete-zone (inline styles in buildBottomActions):
         // margin 4px 16px 12px, padding 12px, 2px dashed --danger,
         // radius var(--radius) = 8px, 12px text, opacity 0.5. The
@@ -3737,24 +3652,11 @@ impl UseModeView {
                         }))
                         .into_any_element(),
                 ))
-                // The save row shares one slot: save takes the remaining
-                // width, the two 34px move buttons (phase-1 reorder
-                // stand-ins, no original counterpart) keep the row's
-                // total width identical to the full-width rows above.
-                .child(slot(
-                    div()
-                        .flex()
-                        .w_full()
-                        .gap(px(8.))
-                        .child(save_btn)
-                        .child(move_btn("btn-move-up", "↑").on_click(
-                            cx.listener(|this, _ev, _window, cx| this.move_target(-1, cx)),
-                        ))
-                        .child(move_btn("btn-move-down", "↓").on_click(
-                            cx.listener(|this, _ev, _window, cx| this.move_target(1, cx)),
-                        ))
-                        .into_any_element(),
-                ))
+                // The save button is a full-width row of its own,
+                // exactly like the original's buildBottomActions —
+                // there is no reorder control here (the original
+                // reorders by drag only; drag lands in phase 4).
+                .child(slot(save_btn.into_any_element()))
                 .child(
                     div()
                         .w_full()
@@ -4552,17 +4454,24 @@ impl UseModeView {
             }
         };
 
-        // .tab-content: padding 20px. The empty state instead fills
-        // the area as .editor-empty (flex, centred both axes) with the
-        // hint itself carrying padding 24px 36px at width 100%.
+        // .tab-content: padding 20px. The empty state looks centred
+        // in the CSS at first glance — .editor-empty declares
+        // `display:flex; align-items:center; justify-content:center`
+        // — but that rule sits EARLIER in components.css than
+        // `.tab-content--active { display:block }`, and at equal
+        // specificity the later rule wins, so the effective layout
+        // is a plain block: the hint starts at the top, .tab-content's
+        // 20px padding outside the hint's own 24px/36px padding
+        // (glyphs land 44px below the content top, 56px from its
+        // left edge — confirmed by measuring the original's
+        // screenshot: ≈48.7px / 58px including glyph bearings).
         let content_wrap = if target_none {
             div()
                 .id("edit-content")
-                .flex()
-                .items_center()
-                .justify_center()
                 .flex_1()
                 .min_h_0()
+                .overflow_y_scroll()
+                .p(px(20.))
                 .child(div().w_full().px(px(36.)).py(px(24.)).child(content))
         } else {
             div()

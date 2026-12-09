@@ -1066,3 +1066,12 @@ GPUI 旧实现量测：按钮 x 27→395 设备 px（内缩仅 ≈17)、按钮�
 自查：改后几何账——按钮左右缘 32→248、保存行总宽 216、高 24、pitch 32、删除区 32→248／高 46／下留白 24，与原版逐项一致；未动树区、头部与其他区域。
 
 验证：`cargo test -p osc-core` **77 passed / 0 failed / 1 ignored** 无回归；`cargo fmt --all` 已跑；Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast`：**零错误、零警告**。真机复核口径：底部五个元素左右缘应成一条线（内缩明显比旧版深）、与原版并排时按钮更扁（24 逻辑 px）、删除区下方留白变宽。
+
+### 十一、小修两项：删 ↑↓ 按钮、空状态帮助文顶对齐（2026-12-09）
+
+用户截图（GPUI `image-5692295c.png`）两问：① 保存行旁的 ↑↓ 是什么、原版没有；② 空状态帮助文跑到内容区中间去了。
+
+1. **删 ↑↓**：那是一期用按钮替代拖拽排序的权宜物，原版编辑树只有拖拽排序、无任何排序按钮（规格盘点 §一.2 的拖拽三区落点）。本轮整行删除（`move_btn` 闭包与 `move_target` 函数一并移除，文件头注释同步），保存按钮改回原版整宽（`w_full`，与三个新建按钮同规格）。**状态写明：编辑树暂时无排序手段**，`reorder_children` 核心接口保留未动，待四期拖拽落地后由拖拽落点接回——不留任何替代控件。
+2. **帮助文顶对齐**：第一期对照轮把 `.editor-empty` 的声明照单全收做成了双轴居中——但该规则在 components.css 中的位置（:295）**早于** `.tab-content--active { display:block }`（:323)，两者同为单类选择器、同权重，后者胜出，故原版实际是普通 block 布局、顶对齐，`align-items/justify-content` 是死声明。双证量测（原版 `image-7fca66df.png`,DPR 1.5）：内容区顶 y=188 设备 px，帮助文首行字形 y=261，偏移 73 设备 px＝48.7 逻辑 px，与 CSS 账「.tab-content padding-top 20＋hint padding-top 24＝44＋首行字形上沿余量 ≈4.7」吻合（若真居中应下移数百 px)；左缘字形 x 偏移 58 逻辑 px ≈ 20＋36＝56＋字形边距 ✓。改法：空状态容器与普通分支同构（p 20、`overflow_y_scroll`），hint 块保留自带 px 36 / py 24，代码注释写入级联结论防再踩。帮助文其余排版（12px／行高 19.2／悬挂缩进标记槽）不动。
+
+验证：`cargo test -p osc-core` **77 passed / 0 failed / 1 ignored** 无回归；`cargo fmt --all` 已跑；Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast`：**零错误、零警告**（删除后一度出现的 `parent_of_group` 未用警告已通过连带删除该助手清除——它唯一的调用方就是 `move_target`，四期拖拽需要时再加回）。真机复核口径：保存行应整宽、无任何箭头按钮；空状态帮助文应从内容区顶部（距顶 44 逻辑 px）开始、不再居中。
