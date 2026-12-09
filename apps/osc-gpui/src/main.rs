@@ -154,7 +154,6 @@ struct EditRow {
     name: String,
     is_table: bool,
     count: usize,
-    has_children: bool,
     collapsed: bool,
 }
 
@@ -225,6 +224,29 @@ fn build_edit_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<EditRow> {
                 .collect()
         })
         .unwrap_or_default();
+    // preset-list.js `countAllPresetsRecursive`: presets in the whole
+    // subtree (a table group adds 1 for itself at the call site).
+    fn count_presets(children: &Value, groups: &HashMap<i64, &Value>, depth: usize) -> usize {
+        if depth > 64 {
+            return 0;
+        }
+        let Some(arr) = children.as_array() else {
+            return 0;
+        };
+        let mut n = 0;
+        for c in arr {
+            match c["type"].as_str() {
+                Some("preset") => n += 1,
+                Some("group") => {
+                    if let Some(g) = c["id"].as_i64().and_then(|id| groups.get(&id)) {
+                        n += count_presets(&g["children"], groups, depth + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        n
+    }
     fn walk(
         children: &Value,
         depth: usize,
@@ -245,21 +267,23 @@ fn build_edit_rows(data: &Value, collapsed: &HashSet<i64>) -> Vec<EditRow> {
                     name: pnames.get(&id).cloned().unwrap_or_default(),
                     is_table: false,
                     count: 0,
-                    has_children: false,
                     collapsed: false,
                 }),
                 Some("group") => {
                     let Some(g) = groups.get(&id) else { continue };
                     let kids = &g["children"];
-                    let count = kids.as_array().map_or(0, |a| a.len());
+                    let is_table = g["type"].as_str() == Some("table");
+                    // .preset-tree__group-count shows the recursive
+                    // preset count (table groups count themselves, +1);
+                    // the pill renders only when that total is > 0.
+                    let count = count_presets(kids, groups, 0) + usize::from(is_table);
                     let is_collapsed = collapsed.contains(&id);
                     out.push(EditRow {
                         target: EditTarget::Group(id),
                         depth,
                         name: g["name"].as_str().unwrap_or("").to_string(),
-                        is_table: g["type"].as_str() == Some("table"),
+                        is_table,
                         count,
-                        has_children: count > 0,
                         collapsed: is_collapsed,
                     });
                     if !is_collapsed {
@@ -921,6 +945,10 @@ fn border_color() -> gpui::Hsla {
 fn accent(hue: f32) -> gpui::Hsla {
     hsl(hue, 60., 65.)
 }
+/// `--accent-hover`.
+fn accent_hover(hue: f32) -> gpui::Hsla {
+    hsl(hue, 60., 75.)
+}
 fn accent_bg(hue: f32) -> gpui::Hsla {
     hsla(hue, 60., 65., 0.10)
 }
@@ -936,6 +964,14 @@ fn accent_dim(hue: f32) -> gpui::Hsla {
 fn source_bg(hue: f32) -> gpui::Hsla {
     hsl(hue - 20., 80., 75.)
 }
+/// `--group-tag` (checkbox-group tag text, accent hue + 60°).
+fn group_tag(hue: f32) -> gpui::Hsla {
+    hsl(hue + 60., 60., 75.)
+}
+/// `--group-tag-bg` (checkbox-group tag background).
+fn group_tag_bg(hue: f32) -> gpui::Hsla {
+    hsla(hue + 60., 60., 75., 0.10)
+}
 /// `--on-accent` (text on accent-dim / source chips).
 fn on_accent() -> gpui::Hsla {
     hsl(0., 0., 10.)
@@ -947,6 +983,10 @@ fn overlay_soft() -> gpui::Hsla {
 }
 fn danger() -> gpui::Hsla {
     hsl(0., 80., 65.)
+}
+/// `--danger-bg`.
+fn danger_bg() -> gpui::Hsla {
+    hsla(0., 80., 65., 0.10)
 }
 /// `--danger-important` (the close button's hover background).
 fn danger_important() -> gpui::Hsla {
@@ -3062,19 +3102,35 @@ impl UseModeView {
             EditTarget::Group(g) => Some(g),
             _ => None,
         };
+        // .preset-tree__group-header / .preset-tree__item: padding
+        // 5px 8px, gap 6px, radius 4px, indent = depth * 20px (the
+        // row's own left padding; the list adds none). Selected state:
+        // --accent-bg-strong + a 1px --accent-dim inset outline (a
+        // transparent border stands in when unselected so the row
+        // height never shifts).
         let mut el = div()
             .id(usize::MAX - ix) // unique per row, disjoint from skin-row ids
             .flex()
             .items_center()
-            .h(px(32.))
             .w_full()
-            .pl(px(8. + row.depth as f32 * 14.))
+            .pl(px(8. + row.depth as f32 * 20.))
             .pr(px(8.))
-            .gap(px(4.))
+            .py(px(5.))
+            .gap(px(6.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(if selected {
+                accent_dim(hue)
+            } else {
+                gpui::transparent_black()
+            })
             .cursor_pointer()
-            .when(selected, |el| el.bg(accent_bg(hue)))
+            .when(selected, |el| el.bg(accent_bg_strong(hue)))
             .when(!selected, |el| el.hover(|el| el.bg(bg_hover())));
-        if row.has_children {
+        if let Some(g) = gid {
+            // .preset-tree__collapse-icon: 16px slot, 14px context
+            // (the glyph itself is 1.15em ≈ 16px), muted. Groups show
+            // it whether or not they have children.
             let icon_name = if row.collapsed {
                 "caret-right"
             } else {
@@ -3084,50 +3140,78 @@ impl UseModeView {
                 div()
                     .id(("edit-caret", ix))
                     .flex_none()
-                    .size(px(16.))
+                    .w(px(16.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(move |this, _ev, _window, cx| {
                         cx.stop_propagation();
-                        if let Some(g) = gid {
-                            if !this.edit_collapsed.remove(&g) {
-                                this.edit_collapsed.insert(g);
-                            }
-                            this.rebuild_edit_rows();
-                            cx.notify();
+                        if !this.edit_collapsed.remove(&g) {
+                            this.edit_collapsed.insert(g);
                         }
+                        this.rebuild_edit_rows();
+                        cx.notify();
                     }))
-                    .child(icon(icon_name, 11., text_muted())),
+                    .child(icon(icon_name, 16., text_muted())),
             );
-        } else {
-            el = el.child(div().flex_none().size(px(16.)));
-        }
-        el = el.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(12.))
-                .text_color(text_primary())
-                .child(row.name.clone()),
-        );
-        if row.is_table {
+            if row.is_table {
+                // .preset-tree__table-badge: 10px/600, padding 1px 5px,
+                // radius 3px, --group-tag on --group-tag-bg, before the
+                // group name.
+                el = el.child(
+                    div()
+                        .flex_none()
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded(px(3.))
+                        .bg(group_tag_bg(hue))
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(group_tag(hue))
+                        .child(ui_text::text("group.tableGroup")),
+                );
+            }
+            // .preset-tree__group-name: 11px/600, --text-secondary
+            // (letter-spacing 0.3px has no GPUI 0.2.2 equivalent).
             el = el.child(
                 div()
-                    .flex_none()
-                    .px(px(5.))
-                    .py(px(1.))
-                    .rounded(px(3.))
-                    .border_1()
-                    .border_color(border_color())
-                    .text_size(px(10.))
-                    .text_color(text_muted())
-                    .child(ui_text::text("group.tableGroup")),
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_secondary())
+                    .child(row.name.clone()),
             );
-        }
-        if gid.is_some() {
-            el = el.child(count_label(row.count));
+            if row.count > 0 {
+                // .preset-tree__group-count: 10px, muted on
+                // --bg-tertiary, padding 1px 6px, radius 8px.
+                el = el.child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(8.))
+                        .bg(bg_tertiary())
+                        .text_size(px(10.))
+                        .text_color(text_muted())
+                        .child(row.count.to_string()),
+                );
+            }
+        } else {
+            // .preset-tree__item-icon: 12px context (glyph 1.15em
+            // ≈ 14px), inherits the row colour.
+            el = el.child(icon("file", 14., text_secondary()));
+            // .preset-tree__item-name: 12px, default weight/colour.
+            el = el.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(text_primary())
+                    .child(row.name.clone()),
+            );
         }
         let target = row.target.clone();
         el.on_click(cx.listener(move |this, _ev, window, cx| {
@@ -3146,6 +3230,13 @@ impl UseModeView {
             .unwrap_or(0);
         let save_enabled = self.edit_dirty || self.edit_target == EditTarget::New;
         let has_target = !matches!(self.edit_target, EditTarget::None | EditTarget::New);
+        // #preset-bottom-actions (preset-list.js buildBottomActions):
+        // container padding 8px 16px 12px + border-top; every button
+        // sits in a 4px-vertical-padding slot. Buttons are .btn--sm
+        // (padding 4px 10px, 12px/500): secondary = --bg-tertiary +
+        // border; the save button is .btn--primary = --accent fill,
+        // --on-accent text, 600 — .btn:disabled only dims it to 0.4,
+        // it does NOT fall back to a grey style.
         let side_btn = |id: &'static str, label: String| {
             div()
                 .id(id)
@@ -3154,12 +3245,13 @@ impl UseModeView {
                 .justify_center()
                 .w_full()
                 .px(px(10.))
-                .py(px(6.))
+                .py(px(4.))
                 .rounded(px(4.))
                 .bg(bg_tertiary())
                 .border_1()
                 .border_color(border_color())
                 .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(text_primary())
                 .cursor_pointer()
                 .hover(|el| el.bg(bg_hover()))
@@ -3172,27 +3264,23 @@ impl UseModeView {
             .justify_center()
             .flex_1()
             .px(px(10.))
-            .py(px(6.))
+            .py(px(4.))
             .rounded(px(4.))
+            .bg(accent(hue))
+            .border_1()
+            .border_color(accent(hue))
             .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(on_accent())
             .cursor_pointer()
             .on_click(cx.listener(|this, _ev, window, cx| {
                 this.do_save_edit(window, cx);
             }))
             .child(ui_text::text("group.savePreset"));
         if save_enabled {
-            save_btn = save_btn
-                .bg(accent(hue))
-                .text_color(on_accent())
-                .hover(|el| el.bg(accent_bg_strong(hue)));
+            save_btn = save_btn.hover(|el| el.bg(accent_hover(hue)));
         } else {
-            save_btn = save_btn
-                .bg(bg_tertiary())
-                .border_1()
-                .border_color(border_color())
-                .text_color(text_primary())
-                .opacity(0.4);
+            save_btn = save_btn.opacity(0.4);
         }
         let move_btn = |id: &'static str, glyph: &'static str| {
             div()
@@ -3201,23 +3289,53 @@ impl UseModeView {
                 .items_center()
                 .justify_center()
                 .w(px(34.))
-                .py(px(6.))
+                .py(px(4.))
                 .rounded(px(4.))
                 .bg(bg_tertiary())
                 .border_1()
                 .border_color(border_color())
                 .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(text_primary())
                 .cursor_pointer()
                 .hover(|el| el.bg(bg_hover()))
                 .child(glyph)
         };
-        let mut bottom = div()
+        // .preset-delete-zone: margin 4px 16px 12px (inside the
+        // container's own padding here), padding 12px, 2px dashed
+        // --danger, radius 6px (--radius), 12px, opacity 0.5. Always
+        // rendered. Drag sources land in phase 4; until then the zone
+        // doubles as a click target for deleting the selection (the
+        // original's zone is inert to clicks — noted in PREP2.md).
+        let mut delete_zone = div()
+            .id("preset-delete-zone")
+            .flex()
+            .items_center()
+            .justify_center()
+            .w_full()
+            .mt(px(4.))
+            .p(px(12.))
+            .rounded(px(6.))
+            .border_2()
+            .border_color(danger())
+            .text_size(px(12.))
+            .text_color(danger())
+            .opacity(0.5)
+            .child(ui_text::text("group.deleteZone"));
+        if has_target {
+            delete_zone = delete_zone
+                .cursor_pointer()
+                .hover(|el| el.bg(danger_bg()))
+                .on_click(cx.listener(|this, _ev, window, cx| this.request_delete(window, cx)));
+        }
+        let bottom = div()
             .flex()
             .flex_col()
             .flex_none()
             .gap(px(8.))
-            .p(px(12.))
+            .px(px(16.))
+            .pt(px(8.))
+            .pb(px(12.))
             .border_t_1()
             .border_color(border_color())
             .child(
@@ -3250,28 +3368,8 @@ impl UseModeView {
                             cx.listener(|this, _ev, _window, cx| this.move_target(1, cx)),
                         ),
                     ),
-            );
-        if has_target {
-            bottom = bottom.child(
-                div()
-                    .id("btn-delete-edit")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w_full()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(danger())
-                    .text_size(px(12.))
-                    .text_color(danger())
-                    .cursor_pointer()
-                    .hover(|el| el.bg(danger_important()))
-                    .on_click(cx.listener(|this, _ev, window, cx| this.request_delete(window, cx)))
-                    .child(ui_text::text("dialog.globalClear")),
-            );
-        }
+            )
+            .child(delete_zone);
         div()
             .flex()
             .flex_col()
@@ -3281,14 +3379,21 @@ impl UseModeView {
             .bg(bg_secondary())
             .border_r_1()
             .border_color(border_color())
+            // .sidebar__section--skin-header .sidebar__header: one row,
+            // height = --tab-height (39px) so it lines up with the
+            // editor tab bar; padding 10px 14px, 11px/600 uppercase
+            // muted label (letter-spacing 0.5px has no GPUI 0.2.2
+            // equivalent). The skin name sits right-aligned via
+            // space-between: .sidebar__skin-name is 13px/500 in
+            // --accent, padding 2px 8px, max-width 65%.
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .justify_between()
                     .flex_none()
+                    .h(px(39.))
                     .px(px(14.))
-                    .pt(px(10.))
-                    .pb(px(8.))
                     .border_b_1()
                     .border_color(border_color())
                     .child(
@@ -3307,14 +3412,20 @@ impl UseModeView {
                     )
                     .child(
                         div()
+                            .max_w(px(182.))
                             .truncate()
-                            .mt(px(4.))
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(4.))
                             .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(text_primary())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(accent(hue))
                             .child(skin_name),
                     ),
             )
+            // .sidebar__header for the presets section (same metrics),
+            // with the #preset-count pill on the right (same pill as
+            // .preset-tree__group-count).
             .child(
                 div()
                     .flex()
@@ -3325,21 +3436,32 @@ impl UseModeView {
                     .py(px(10.))
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(text_muted())
-                            .child(ui_text::text("sidebar.presets").to_uppercase()),
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(icon("file", 13., text_muted()))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text_muted())
+                                    .child(ui_text::text("sidebar.presets").to_uppercase()),
+                            ),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .flex_none()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(8.))
+                            .bg(bg_tertiary())
+                            .text_size(px(10.))
                             .text_color(text_muted())
-                            .child(format!("({preset_count})")),
+                            .child(preset_count.to_string()),
                     ),
             )
             .child(
-                div().flex_1().min_h_0().w_full().pt(px(4.)).child(
+                div().flex_1().min_h_0().w_full().py(px(4.)).child(
                     uniform_list(
                         "edit-tree",
                         self.edit_rows.len(),
@@ -3448,12 +3570,21 @@ impl UseModeView {
             (EditTab::Tint, "tint", "preset.tabTint"),
             (EditTab::Layer, "layer", "preset.tabLayer"),
         ];
+        // .tabs: padding 0 16px on --bg-secondary, bottom border.
+        // .tab: height --tab-height (39px), padding 0 18px, 13px,
+        // --text-muted; hover --text-secondary; .tab--active is
+        // --accent text over a 2px --accent indicator that sits on
+        // the bar's bottom border (each tab carries a transparent 2px
+        // bottom border here; the active one paints it accent —
+        // visually the .tabs__indicator without its slide animation).
+        // .tabs--empty (nothing selected): every tab at opacity 0.4,
+        // muted, indicator hidden, no clicks. .tabs--disabled (plain
+        // group): non-basic tabs dimmed the same way.
         let mut tabs_el = div()
             .flex()
             .flex_none()
-            .gap(px(4.))
             .px(px(16.))
-            .pt(px(8.))
+            .bg(bg_secondary())
             .border_b_1()
             .border_color(border_color());
         for (tab_ix, (tab, _name, key)) in tabs.iter().enumerate() {
@@ -3462,22 +3593,26 @@ impl UseModeView {
             let active = self.edit_tab == tab;
             let mut t = div()
                 .id(("etab", tab_ix))
-                .px(px(12.))
-                .py(px(7.))
+                .flex()
+                .items_center()
+                .h(px(39.))
+                .px(px(18.))
                 .text_size(px(13.))
                 .whitespace_nowrap()
                 .child(ui_text::text(*key));
-            if active {
+            if target_none {
+                t = t.text_color(text_muted()).opacity(0.4);
+            } else if active {
                 t = t
-                    .text_color(text_primary())
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(accent(hue))
                     .border_b_2()
                     .border_color(accent(hue));
             } else {
                 t = t
                     .text_color(text_muted())
                     .border_b_2()
-                    .border_color(gpui::transparent_black());
+                    .border_color(gpui::transparent_black())
+                    .hover(|el| el.text_color(text_secondary()));
             }
             if enabled {
                 t = t
@@ -3486,7 +3621,7 @@ impl UseModeView {
                         this.edit_tab = tab;
                         cx.notify();
                     }));
-            } else {
+            } else if !target_none && !active {
                 t = t.opacity(0.4);
             }
             tabs_el = tabs_el.child(t);
@@ -3609,17 +3744,44 @@ impl UseModeView {
                 form.into_any_element()
             }
             EditTab::Basic => {
-                // Empty state: tabs + the original's help text.
-                let mut col = div().flex().flex_col().gap(px(3.)).max_w(px(640.));
+                // .editor-empty__hint: 12px, line-height 1.6 (19.2px),
+                // --text-muted, white-space: pre-line (the string's
+                // own newlines; a blank line is one full line-height).
+                // Bullet lines are laid out as a marker slot + text so
+                // wrapped continuations hang under the text start.
+                let mut col = div().flex().flex_col().w_full();
                 for line in ui_text::text("editor.emptyHint").split('\n') {
                     if line.is_empty() {
-                        col = col.child(div().h(px(8.)));
+                        col = col.child(div().h(px(19.2)));
+                    } else if let Some(rest) = line.strip_prefix("▸ ") {
+                        col = col.child(
+                            div()
+                                .flex()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(12.))
+                                        .text_size(px(12.))
+                                        .line_height(px(19.2))
+                                        .text_color(text_muted())
+                                        .child("▸"),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(12.))
+                                        .line_height(px(19.2))
+                                        .text_color(text_muted())
+                                        .child(rest.to_string()),
+                                ),
+                        );
                     } else {
                         col = col.child(
                             div()
                                 .text_size(px(12.))
-                                .line_height(px(19.))
-                                .text_color(text_secondary())
+                                .line_height(px(19.2))
+                                .text_color(text_muted())
                                 .child(line.to_string()),
                         );
                     }
@@ -3661,6 +3823,27 @@ impl UseModeView {
             }
         };
 
+        // .tab-content: padding 20px. The empty state instead fills
+        // the area as .editor-empty (flex, centred both axes) with the
+        // hint itself carrying padding 24px 36px at width 100%.
+        let content_wrap = if target_none {
+            div()
+                .id("edit-content")
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_1()
+                .min_h_0()
+                .child(div().w_full().px(px(36.)).py(px(24.)).child(content))
+        } else {
+            div()
+                .id("edit-content")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(px(20.))
+                .child(content)
+        };
         div()
             .flex()
             .flex_col()
@@ -3668,15 +3851,7 @@ impl UseModeView {
             .min_w_0()
             .min_h_0()
             .child(tabs_el)
-            .child(
-                div()
-                    .id("edit-content")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p(px(24.))
-                    .child(content),
-            )
+            .child(content_wrap)
             .into_any_element()
     }
 

@@ -3,7 +3,7 @@
 //! Tauri UI's SVG sprite (`src/renderer/index.html`, symbols
 //! `icon-lang` / `icon-volume-3` / `icon-keyboard` / `icon-palette` /
 //! `icon-refresh` / `icon-play` / `icon-edit` / `icon-folder` /
-//! `icon-caret-down` / `icon-caret-right`) — are embedded from
+//! `icon-file` / `icon-caret-down` / `icon-caret-right`) — are embedded from
 //! `assets/icons/`; anything else falls back to the gpui-component
 //! asset bundle.
 

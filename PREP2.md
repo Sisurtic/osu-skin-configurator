@@ -973,3 +973,26 @@ Size 档位核对（styled.rs `input_h`）：Large = h_11 = 44、Medium = h_8 = 
 - `cargo test -p osc-core`：**77 passed / 0 failed / 1 ignored**（原 75 无回归＋新增 2）：`editor_preset_save_preserves_unknown_fields`（含未知 meta/actions/op 内字段的预设经「加载→只改名→保存」后全量保留）、`editor_group_structure_round_trip`（表格组＋行组＋预设的建/改名/描述/预览/自有动作/激活边落盘、根层 reorder、递归删除计数与子树清理；删除会紧凑化 id，断言按名核对）。
 - Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast`：**零错误、零警告**（`cargo fmt --all` 已跑）。首轮 13 个错误均为接线问题（模块别名、元组 id 形态、AnyElement 转换），按编译器与 gpui 源码修正，无编造 API。
 - 边界照旧：check 不链接不运行——真机验收（Run-GPUI.bat）口径：① Ctrl+E/按钮进出编辑模式，未保存时退回是否弹三选、保存失败（如空名）是否中止；② 新建预设填名保存后，使用模式里是否出现且位置/父级正确；③ 表格组里新建行（选中表格组→新建分组）、改表格组描述后保存，使用模式预览是否更新；④ 删除预设（确认框）/删除分组（计数提示）后树与使用模式是否一致、id 紧凑化后激活/快捷键有无错位；⑤ ↑/↓ 排序后退出到使用模式顺序是否保持；⑥ 四个动作标签的只读列表与原版同预设逐行对照。
+
+### 六、第一期视觉对照轮（2026-12-09，用户并排截图）
+
+GPUI 截图 `image-5cd94689.png` vs 原版 `image-7fca66df.png`。以下每项：差异 → 原版数值（出处）→ 改法 → 自查。
+
+1. **树行**。旧：固定行高 32px、缩进 14px/层、计数 `[n]` 12px 纯文本、复选组徽标为描边灰字、无文件图标。原版（components.css `.preset-tree__group-header`/`.preset-tree__item`）：padding 5px 8px、gap 6px、radius 4px；缩进 depth×20px（preset-list.js `renderGroupNode`/`renderPresetNode` 的 margin-left）；组名 11px/600/`--text-secondary`/letter-spacing 0.3px；折叠图标槽 16px、14px 上下文（字形 1.15em，layout.css `.icon`）；预设行图标 `Icons.use('file')`、12px 上下文，行名 12px；计数 `.preset-tree__group-count`＝10px/`--text-muted`/`--bg-tertiary`/padding 1px 6px/radius 8px，数值＝`countAllPresetsRecursive`（表格组 +1 计自身），0 时不渲染；选中态＝`--accent-bg-strong` 底＋1px `--accent-dim` 内嵌 outline；复选组徽标 `.preset-tree__table-badge`＝10px/600/padding 1px 5px/radius 3px/`--group-tag`（accent hue+60，60%，75%）字 on `--group-tag-bg`（同色 10%），位于组名之前。改法：`render_edit_row` 按行类型分建（组＝箭头槽[恒显示]＋徽标＋组名＋药丸；预设＝file 图标＋行名），行高改内容高（py 5px）、缩进 20px/层、选中以常驻 1px 边框（未选透明）模拟 inset outline；`build_edit_rows` 的 count 改递归预设数（新增 `count_presets`，表格 +1），顺带删除因此闲置的 `has_children` 字段；新增 `file.svg`（自原版 sprite `icon-file` 符号逐路径转写、路径标签自闭合）与 `group_tag`/`group_tag_bg` 色板助手。自查 ✓（含 check 警告清零）。
+2. **侧栏头**。旧：两行（标签行＋皮肤名行）、皮肤名 13px 粗体白色、预设计数 `(n)` 文本。原版（index.html 侧栏结构＋layout.css `.sidebar__header`/`.sidebar__skin-name`＋variables.css `--tab-height: 39px`）：当前皮肤是**单行**头部、高 39px 与右侧标签栏齐平，左＝folder 图标＋11px/600/大写/`--text-muted` 标签（letter-spacing 0.5px），右＝皮肤名 13px/500/`--accent`、padding 2px 8px、max-width 65%、space-between 右置；预设头左＝file 图标＋标签，右＝`#preset-count`（与组计数同款药丸）。改法：头部改单行 39px、皮肤名强调色 MEDIUM 右置（max_w 182px ≈ 65%×280）、预设头补 file 图标与药丸计数。自查 ✓。
+3. **底部动作区**。旧：按钮高约 30px 级但保存禁用时变灰底、容器 padding 12px、无删除区。原版（layout.css `#preset-bottom-actions` padding 8px 16px 12px＋border-top；preset-list.js `buildBottomActions`：每按钮外层 padding 4px 16px；components.css `.btn--sm` padding 4px 10px/12px/500；`.btn--secondary`＝`--bg-tertiary`＋边框；`.btn--primary`＝`--accent` 底/`--on-accent` 字/600；`.btn:disabled` **仅** opacity 0.4、无样式回退；删除区内联样式 margin 4px 16px 12px、padding 12px、2px dashed `--danger`、radius `--radius`(6px)、12px、opacity 0.5、常驻）。改法：按钮 py 改 4px、字重 MEDIUM（保存 SEMIBOLD）、保存恒为强调色填充（禁用仅 0.4 透明，hover 用 `--accent-hover`，新增助手）、容器改 px16/pt8/pb12/gap8（等价于原版 4px 槽间距）、新增常驻删除投放区。自查 ✓（虚线与点击行为两点差异见下方未对齐清单）。
+4. **编辑器空状态帮助文**。旧：12px 但行高 19px＋gap 3px 叠加、`--text-secondary` 偏亮、续行顶格、空白行仅 8px。原版（components.css `.editor-empty` flex 双向居中、`.editor-empty__hint` 12px/line-height 1.6/`--text-muted`/`pre-line`/padding 24px 36px/width 100%）。改法：行高改 19.2px 纯行高无 gap、色改 muted、空白行占整行高；bullet 行拆「12px 标记槽＋正文 flex_1」实现悬挂缩进；空状态内容容器改居中 flex＋hint 自带 24/36 padding。**实测附注**：像素量测原版截图，hint 共 6 个文本带（左缘 x=507/511，DPR 1.5），第 4 条在该窗口宽度下**并未折行**、CSS 本身亦无 text-indent——悬挂缩进是为 GPUI 侧发生折行时续行与首行文字对齐而设，量测得原版「▸→正文」偏移 ≈10 CSS px，与 12px 标记槽近似。自查 ✓。
+5. **标签栏**。旧：基本信息白字粗体＋黄色下划线、标签 py 7px、栏无底色。原版（components.css `.tabs` padding 0 16px/`--bg-secondary` 底/border-bottom；`.tab` height 39px/padding 0 18px/13px/`--text-muted`、hover `--text-secondary`；`.tab--active` ＝ `--accent` **文字**；`.tabs__indicator` 2px accent 滑条贴底边，`.tabs--empty` 时 display:none 且全标签 opacity 0.4/muted/不可点；`.tabs--disabled` 非基本标签同式变暗）。改法：标签改 39px 高/px 18/常态 muted、激活 accent 字＋自带 2px accent 底边（代滑条、无滑动动画）、栏加 bg-secondary；空状态全标签 0.4＋muted＋无指示条；普通分组的非基本标签维持 0.4 变暗。自查 ✓。
+6. **内容区内边距**。原版 `.tab-content` padding 20px（旧 24px 已改 20px）；空状态由第 4 项的居中容器接管。自查 ✓。
+
+仍未对齐（如实列）：
+
+- **letter-spacing**（组名 0.3px、侧栏头 0.5px）：GPUI 0.2.2 无 letter-spacing API（查其源码 styled/text 均无），未做——与使用模式既有缺口同项。
+- **删除区虚线边框**：GPUI 0.2.2 边框只有实线，2px 实线代替虚线。
+- **投放区交互**：拖拽本体仍在四期；本轮投放区在有选中项时兼作点击删除（原版点击无反应），属权宜差异，四期接拖拽后应移除点击行为。
+- **指示条滑动动画**未做（激活下划线直接切换）；模式切换动画同既有差异 1。
+- **树行 sticky 横滚定位**（原版行 `position:sticky; left:8px` 配合列表横滚）未模拟：GPUI 树为纵向 `uniform_list` 无横滚，未滚动态下视觉一致。
+- **皮肤名 hover 底色**（`--accent-bg`＋`--accent-hover` 字色）未加：该元素在原版可点开元数据对话框（四期），hover 态随四期一并补。
+- ↑/↓ 排序按钮原版无此物（原版拖拽排序），系一期替代物，本轮仅做同高对齐，存废随四期拖拽落地再定。
+
+验证：`cargo test -p osc-core` **77 passed / 0 failed / 1 ignored** 无回归；`cargo fmt --all` 已跑；Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast`：**零错误、零警告**。真机复核口径：树行高与图标/药丸是否与原版并排一致、保存按钮未脏时是否为「暗下去的黄绿」而非灰、空状态标签是否全暗无下划线、帮助文居中位置与弱灰是否对版。
