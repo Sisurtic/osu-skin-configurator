@@ -78,6 +78,24 @@ impl Ref {
     }
 }
 
+// ── Hint claiming ─────────────────────────────────────────────
+
+/// gpui 0.2.2's `Interactivity::on_drag_move` (div.rs) fires the
+/// listener for EVERY element that registered one whenever a drag
+/// of that type is active — capture phase, in paint order, with
+/// NO hitbox/hover test. A hint-claiming handler must therefore
+/// check itself whether the pointer is inside its own element's
+/// bounds; without this guard every claimant overwrites the
+/// shared hint on every mouse-move and the last-painted one wins
+/// (for the tree that was the delete zone, painted after the
+/// list, so row drops were always discarded — see PREP2.md
+/// 「修复：预设拖拽排序」). Bounds are (x, y, w, h), the point is
+/// (px, py), all in window coordinates; the far edges are
+/// exclusive, matching `Bounds::contains`.
+pub fn pointer_inside(x: f32, y: f32, w: f32, h: f32, px: f32, py: f32) -> bool {
+    px >= x && px < x + w && py >= y && py < y + h
+}
+
 // ── Zone model ─────────────────────────────────────────────────
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -708,6 +726,81 @@ mod tests {
         assert_eq!(out.steps, vec![DragStep::RootAppend(Ref::preset(1))]);
         let order = root_append_order(&d, Ref::preset(1)).unwrap();
         assert_eq!(order, vec![Ref::group(10), Ref::group(20), Ref::preset(1)]);
+    }
+
+    /// A flat root of presets only: 1, 2, 3.
+    fn flat_data() -> Value {
+        json!({
+            "rootChildren": [
+                { "type": "preset", "id": 1 },
+                { "type": "preset", "id": 2 },
+                { "type": "preset", "id": 3 }
+            ],
+            "groups": [],
+            "presets": []
+        })
+    }
+
+    #[test]
+    fn preset_before_preset_same_parent() {
+        let d = flat_data();
+        let out = plan_tree_drop(
+            &d,
+            Ref::preset(3),
+            TreeTarget::Row {
+                target: Ref::preset(1),
+                zone: Zone::Before,
+            },
+        );
+        assert!(!out.confirm_flatten);
+        assert_eq!(
+            out.steps,
+            vec![DragStep::ReorderAt {
+                parent: None,
+                target: Ref::preset(1),
+                before: true,
+                drag: Ref::preset(3),
+            }]
+        );
+        let order = reorder_order(&d, None, Ref::preset(1), true, Ref::preset(3)).unwrap();
+        assert_eq!(order, vec![Ref::preset(3), Ref::preset(1), Ref::preset(2)]);
+    }
+
+    #[test]
+    fn preset_after_preset_same_parent() {
+        let d = flat_data();
+        let out = plan_tree_drop(
+            &d,
+            Ref::preset(1),
+            TreeTarget::Row {
+                target: Ref::preset(2),
+                zone: Zone::After,
+            },
+        );
+        assert_eq!(
+            out.steps,
+            vec![DragStep::ReorderAt {
+                parent: None,
+                target: Ref::preset(2),
+                before: false,
+                drag: Ref::preset(1),
+            }]
+        );
+        let order = reorder_order(&d, None, Ref::preset(2), false, Ref::preset(1)).unwrap();
+        assert_eq!(order, vec![Ref::preset(2), Ref::preset(1), Ref::preset(3)]);
+    }
+
+    #[test]
+    fn pointer_inside_claim_guard() {
+        // Row box (10, 20) size 100×24.
+        assert!(pointer_inside(10., 20., 100., 24., 10., 20.));
+        assert!(pointer_inside(10., 20., 100., 24., 60., 32.));
+        assert!(pointer_inside(10., 20., 100., 24., 109.9, 43.9));
+        // Outside on each side, and the exclusive far edges.
+        assert!(!pointer_inside(10., 20., 100., 24., 9.9, 32.));
+        assert!(!pointer_inside(10., 20., 100., 24., 110., 32.));
+        assert!(!pointer_inside(10., 20., 100., 24., 60., 19.9));
+        assert!(!pointer_inside(10., 20., 100., 24., 60., 44.));
     }
 
     #[test]

@@ -1241,3 +1241,31 @@ GPUI 旧实现量测：按钮 x 27→395 设备 px（内缩仅 ≈17)、按钮�
 4. INI/文件表：拖单行换序、Ctrl/Shift 多选后拖整块换序、拖组头整组移动、拖到工具行删除区删除；成员行拖不动。
 5. 拖拽中按 Esc：残影与落点线消失，数据无任何变化。
 6. 拖到列表上/下边缘停住：列表自动滚动，滚速随深入边区增大（树）/恒速（表）。
+
+### 修复：预设拖拽排序（2026-12-09，用户真机反馈「拖拽预设排序没做」）
+
+#### 根因（定罪，上一节的接线假设错误）
+
+上一节声称的接法建立在错误假设上：「容器的 drag_move 在 capture 阶段先跑、行随后覆盖落点 hint」。查 gpui 0.2.2 源码坐实：`Interactivity::on_drag_move`（elements/div.rs:287–303）的监听闭包只判断 `phase == Capture && active_drag 类型匹配`，**没有任何 hitbox/hover 过滤**——拖拽进行中，每一次鼠标移动都会按绘制（注册）顺序触发**所有**注册过该类型的 drag_move 监听。原实现给树容器、每一行、删除区、两张表的容器与每一行都挂了无条件写 hint 的监听，于是共享 hint 永远被**最后绘制的领取者**覆写：
+
+- **编辑树**：侧栏绘制顺序为容器（写 Root）→ 各行（写 Row{自身}）→ 底部删除区（写 DeleteZone，绘制最晚）。故整个拖拽过程 `tree_drop` 恒为 DeleteZone。落点时行上的 `on_drop` 确实触发（drop 派发有 is_hovered 检查），但因 hint 不是指向该行的 Row 而被 `t == drag_ref` 守卫静默丢弃；空白落根同理被行的 drop 监听先行 take 掉。净效果：预设与分组的换序/嵌套在真机全部无效，只有把行直接拖到删除区上（hint 恰好一致）能删。用户实测「预设排序没做」属实，分组拖拽同样中招（只是用户先试了预设）。
+- **INI/文件表**：同一缺陷——最后绘制的行恒赢 `ini_drop`/`file_drop`，落点行的 `a == anchor` 检查不成立，重排从不执行。
+
+原 11 个 drag.rs 测试只覆盖纯计划函数（zone_of / plan_tree_drop / plan_op_reorder，手搭 hint 输入），接线层从未被测到，这是本缺陷漏网的原因。
+
+#### 修法
+
+所有写 hint 的 drag_move 监听加「指针须在本元素 bounds 内」守卫（纯函数 `drag::pointer_inside`，drag.rs，注释中写明机制与出处）：树行、树删除区、树容器、INI 容器（仅自动滚动段；聚焦输入框的 stop_active_drag 检查保持全局）、INI 行、文件容器、文件行，共 7 处。守卫后领取顺序恢复设计意图：容器先领 Root、指针下的行随后覆盖、删除区与树在几何上互斥。drop 侧与计划层未动。
+
+#### 测试证据
+
+- drag.rs 新增 3 个测试：`preset_before_preset_same_parent`、`preset_after_preset_same_parent`（预设→预设同父换序的计划与最终序，此前覆盖缺口：原有预设目标用例只有跨父与嵌套）、`pointer_inside_claim_guard`（守卫的内外/边界）。经 /tmp 临时壳挂 drag.rs+osc-core 运行：**14 passed / 0 failed**（原 11 不回归）。
+- `cargo test -p osc-core`：**85 passed / 0 failed / 1 ignored**，不回归。
+- Windows 目标 cargo check（假 MSVC 垫片）：dev 与 release-fast 均**零错误、零警告**；`cargo fmt --all` 已跑。
+
+#### 真机复核口径（在原验收口径基础上重点看）
+
+1. 预设拖到另一预设上/下半：出现落点线，松手后换序（此前完全无效）。
+2. 预设拖到分组中段：分组高亮（nest），松手后进组；拖到分组上/下 25% 为该组前后插入。
+3. 拖拽全程删除区不应常亮——只有指针真正进入删除区时才变亮。
+4. INI/文件表拖行换序应生效（同一根因顺带修复）。

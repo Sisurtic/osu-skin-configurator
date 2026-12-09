@@ -5333,6 +5333,22 @@ impl UseModeView {
             .on_drag_move::<TreeDrag>(cx.listener(
                 move |this, ev: &DragMoveEvent<TreeDrag>, _window, cx| {
                     let b = ev.bounds;
+                    // gpui 0.2.2 fires on_drag_move on EVERY
+                    // registered element during a drag (no hover
+                    // test) — claim the hint only when the pointer
+                    // is actually inside this row, or the
+                    // last-painted claimant overwrites it (see
+                    // drag::pointer_inside).
+                    if !drag::pointer_inside(
+                        f32::from(b.origin.x),
+                        f32::from(b.origin.y),
+                        f32::from(b.size.width),
+                        f32::from(b.size.height),
+                        f32::from(ev.event.position.x),
+                        f32::from(ev.event.position.y),
+                    ) {
+                        return;
+                    }
                     let zone = drag::zone_of(
                         f32::from(ev.event.position.y) - f32::from(b.origin.y),
                         f32::from(b.size.height),
@@ -5489,7 +5505,22 @@ impl UseModeView {
             .opacity(if zone_hot { 1. } else { 0.5 })
             .when(zone_hot, |el| el.bg(danger_bg()))
             .on_drag_move::<TreeDrag>(cx.listener(
-                |this, _ev: &DragMoveEvent<TreeDrag>, _window, cx| {
+                |this, ev: &DragMoveEvent<TreeDrag>, _window, cx| {
+                    // Same pointer-inside guard as the rows (see
+                    // drag::pointer_inside): this zone is painted
+                    // after the tree, so unguarded it would claim
+                    // every tree drag.
+                    let b = ev.bounds;
+                    if !drag::pointer_inside(
+                        f32::from(b.origin.x),
+                        f32::from(b.origin.y),
+                        f32::from(b.size.width),
+                        f32::from(b.size.height),
+                        f32::from(ev.event.position.x),
+                        f32::from(ev.event.position.y),
+                    ) {
+                        return;
+                    }
                     this.tree_drop = Some(TreeDropHint::DeleteZone);
                     this.drop_line = None;
                     cx.notify();
@@ -5667,19 +5698,34 @@ impl UseModeView {
                     .min_h_0()
                     .w_full()
                     .py(px(4.))
-                    // Blank-space handling for tree drags: this
-                    // wrapper's drag_move runs (capture) BEFORE any
-                    // row's, so it provisionally marks a root drop;
-                    // a row under the pointer overrides it after.
-                    // It also drives the edge auto-scroll (the
+                    // Blank-space handling for tree drags. Every
+                    // on_drag_move listener runs on every move
+                    // during a drag (gpui 0.2.2 does no hover
+                    // filtering), so each claimant guards on the
+                    // pointer being inside its own bounds (see
+                    // drag::pointer_inside). This wrapper is
+                    // painted before the rows, so its provisional
+                    // root claim is overridden by the row under
+                    // the pointer; on blank space it stands. It
+                    // also drives the edge auto-scroll (the
                     // original nudges scrollTop from its list-level
                     // dragover: 50px edge zone, proportional speed).
                     .on_drag_move::<TreeDrag>(cx.listener(
                         |this, ev: &DragMoveEvent<TreeDrag>, _window, cx| {
+                            let b = ev.bounds;
+                            if !drag::pointer_inside(
+                                f32::from(b.origin.x),
+                                f32::from(b.origin.y),
+                                f32::from(b.size.width),
+                                f32::from(b.size.height),
+                                f32::from(ev.event.position.x),
+                                f32::from(ev.event.position.y),
+                            ) {
+                                return;
+                            }
                             this.tree_dragging = Some(ev.drag(cx).target);
                             this.tree_drop = Some(TreeDropHint::Root);
                             this.drop_line = None;
-                            let b = ev.bounds;
                             let rel_y = f32::from(ev.event.position.y) - f32::from(b.origin.y);
                             let h = f32::from(b.size.height);
                             let edge = 50.;
@@ -6831,17 +6877,30 @@ impl UseModeView {
                             return;
                         }
                     }
+                    // Auto-scroll only while the pointer is
+                    // inside this container (on_drag_move fires
+                    // globally during a drag — see
+                    // drag::pointer_inside).
                     let b = ev.bounds;
-                    let rel_y = f32::from(ev.event.position.y) - f32::from(b.origin.y);
-                    let h = f32::from(b.size.height);
-                    let mut off = this.ini_scroll.offset();
-                    let max_y = f32::from(this.ini_scroll.max_offset().height);
-                    if rel_y < 60. {
-                        off.y = px((f32::from(off.y) + 10.).min(0.));
-                        this.ini_scroll.set_offset(off);
-                    } else if rel_y > h - 60. {
-                        off.y = px((f32::from(off.y) - 10.).max(-max_y));
-                        this.ini_scroll.set_offset(off);
+                    if drag::pointer_inside(
+                        f32::from(b.origin.x),
+                        f32::from(b.origin.y),
+                        f32::from(b.size.width),
+                        f32::from(b.size.height),
+                        f32::from(ev.event.position.x),
+                        f32::from(ev.event.position.y),
+                    ) {
+                        let rel_y = f32::from(ev.event.position.y) - f32::from(b.origin.y);
+                        let h = f32::from(b.size.height);
+                        let mut off = this.ini_scroll.offset();
+                        let max_y = f32::from(this.ini_scroll.max_offset().height);
+                        if rel_y < 60. {
+                            off.y = px((f32::from(off.y) + 10.).min(0.));
+                            this.ini_scroll.set_offset(off);
+                        } else if rel_y > h - 60. {
+                            off.y = px((f32::from(off.y) - 10.).max(-max_y));
+                            this.ini_scroll.set_offset(off);
+                        }
                     }
                 },
             ))
@@ -7034,6 +7093,19 @@ impl UseModeView {
             .on_drag_move::<IniDrag>(cx.listener(
                 move |this, ev: &DragMoveEvent<IniDrag>, _window, cx| {
                     let b = ev.bounds;
+                    // Claim the hint only under the pointer —
+                    // on_drag_move fires on every row during a
+                    // drag (see drag::pointer_inside).
+                    if !drag::pointer_inside(
+                        f32::from(b.origin.x),
+                        f32::from(b.origin.y),
+                        f32::from(b.size.width),
+                        f32::from(b.size.height),
+                        f32::from(ev.event.position.x),
+                        f32::from(ev.event.position.y),
+                    ) {
+                        return;
+                    }
                     let before = f32::from(ev.event.position.y) - f32::from(b.origin.y)
                         < f32::from(b.size.height) / 2.;
                     this.ini_drop = Some((anchor, before));
@@ -7427,17 +7499,29 @@ impl UseModeView {
                             return;
                         }
                     }
+                    // Auto-scroll only while the pointer is
+                    // inside this container (see the INI table's
+                    // identical handler).
                     let b = ev.bounds;
-                    let rel_y = f32::from(ev.event.position.y) - f32::from(b.origin.y);
-                    let h = f32::from(b.size.height);
-                    let mut off = this.file_scroll.offset();
-                    let max_y = f32::from(this.file_scroll.max_offset().height);
-                    if rel_y < 60. {
-                        off.y = px((f32::from(off.y) + 10.).min(0.));
-                        this.file_scroll.set_offset(off);
-                    } else if rel_y > h - 60. {
-                        off.y = px((f32::from(off.y) - 10.).max(-max_y));
-                        this.file_scroll.set_offset(off);
+                    if drag::pointer_inside(
+                        f32::from(b.origin.x),
+                        f32::from(b.origin.y),
+                        f32::from(b.size.width),
+                        f32::from(b.size.height),
+                        f32::from(ev.event.position.x),
+                        f32::from(ev.event.position.y),
+                    ) {
+                        let rel_y = f32::from(ev.event.position.y) - f32::from(b.origin.y);
+                        let h = f32::from(b.size.height);
+                        let mut off = this.file_scroll.offset();
+                        let max_y = f32::from(this.file_scroll.max_offset().height);
+                        if rel_y < 60. {
+                            off.y = px((f32::from(off.y) + 10.).min(0.));
+                            this.file_scroll.set_offset(off);
+                        } else if rel_y > h - 60. {
+                            off.y = px((f32::from(off.y) - 10.).max(-max_y));
+                            this.file_scroll.set_offset(off);
+                        }
                     }
                 },
             ))
@@ -7709,6 +7793,19 @@ impl UseModeView {
             .on_drag_move::<FileDrag>(cx.listener(
                 move |this, ev: &DragMoveEvent<FileDrag>, _window, cx| {
                     let b = ev.bounds;
+                    // Claim the hint only under the pointer —
+                    // on_drag_move fires on every row during a
+                    // drag (see drag::pointer_inside).
+                    if !drag::pointer_inside(
+                        f32::from(b.origin.x),
+                        f32::from(b.origin.y),
+                        f32::from(b.size.width),
+                        f32::from(b.size.height),
+                        f32::from(ev.event.position.x),
+                        f32::from(ev.event.position.y),
+                    ) {
+                        return;
+                    }
                     let before = f32::from(ev.event.position.y) - f32::from(b.origin.y)
                         < f32::from(b.size.height) / 2.;
                     this.file_drop = Some((anchor, before));
