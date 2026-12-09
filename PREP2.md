@@ -996,3 +996,39 @@ GPUI 截图 `image-5cd94689.png` vs 原版 `image-7fca66df.png`。以下每项�
 - ↑/↓ 排序按钮原版无此物（原版拖拽排序），系一期替代物，本轮仅做同高对齐，存废随四期拖拽落地再定。
 
 验证：`cargo test -p osc-core` **77 passed / 0 failed / 1 ignored** 无回归；`cargo fmt --all` 已跑；Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast`：**零错误、零警告**。真机复核口径：树行高与图标/药丸是否与原版并排一致、保存按钮未脏时是否为「暗下去的黄绿」而非灰、空状态标签是否全暗无下划线、帮助文居中位置与弱灰是否对版。
+
+### 七、对照轮二：基本信息表单（2026-12-09，用户并排截图）
+
+GPUI 截图 `image-7c704578.png`（编辑分组 Head）vs 原版 `image-fd681864.png`（编辑复选组 Normal）。两张图均为 1924px 宽、同一显示缩放；像素量测（DPR 1.5）先行坐实原版各盒高度，再对 CSS。每项：差异 → 原版数值（出处）→ 改法 → 自查。
+
+1. **表单宽度**。旧：表单 `max_w 560px`，量测 GPUI 名称框 x=452..1292（宽 840 设备 px＝560 逻辑 px）后大片留空。原版：`.tab-content`（components.css:313）仅 padding 20px、无 max-width；`.form-group`/`.form-input` 无宽度约束，字段横贯内容区全宽（量测原版名称框右缘贴内容区右界）。改法：删 `max_w(560.)`，表单 `w_full`。自查 ✓。
+2. **输入规格**。旧：名称框总高 46 逻辑 px（量测 69 设备 px）、标签 12px 粗体 `--text-primary`、输入字 12px、描述框总高 68。原版（components.css `.form-group` gap 6px/margin-bottom 16px；`.form-label` 13px/500/`--text-secondary`，preset-editor.js:430,434 名称与描述标签均内联 `font-weight:600`；`[#id]` 尾标为独立 span＝11px/400/`--text-muted`；`.form-input` height 28px/padding 4px 10px/字号 inherit＝body 14px；`textarea.form-input` min-height 80px/resize vertical）：量测原版名称框 42 设备 px＝28 ✓、描述框 120＝80 ✓。改法：标签改 13px/SEMIBOLD/`--text-secondary`＋尾标独立 11px muted（基线对齐成行）；名称框改**定高 28px 的边框盒＋输入居中**——关键教训：gpui-component 的 Input 根元素以自身 Size 高度（Medium＝h_8 32px）为准、用户 `.h()` 压不过（量测使用模式搜索框至今仍是 46px 总高而非第 10 轮以为的 32px，该「已修」结论就此更正）；故由边框盒定高、输入（appearance 关、无底无边）居中溢出无害。描述框定高 80px、内边距 4/10、多行输入高 70px。自查 ✓。
+3. **预览图片槽**。旧：一个「预览图路径」文本输入框＋下方 140px 缩略图（原版无此物）。原版（preview-upload.js `render`/`renderContent`＋components.css `.upload-zone`）：标题块＝外层 div margin-bottom 8px＋h3 13px/600/`--text-secondary`/margin-bottom 2px（components.css h3 基准 14px/600 被内联 13px 覆盖字号）；无图＝`.upload-zone`（2px dashed `--border`、radius `--radius` 8px、**内联 padding 12px 覆盖类的 36px**、hover `--accent-dim` 边＋`--accent-bg` 底）内 `icon-image`（icon--md＝32px，layout.css:149）＋4px 间隔＋12px/`--text-secondary`「点击选择图片」，量测区高 125 设备 px ≈ 82 逻辑 px＝12×2＋32＋4＋18（行高）＋边框 4 ✓；有图＝居中块：图（`.upload-zone__preview` max-height 160px、margin-top 4px）、路径行 11px muted（margin 4px 0；序列显示「N frames」）、序列帧率行 11px muted（margin-top 4px）、按钮行 margin-top 8px＝「更换图片」`.btn--secondary.btn--sm`＋（序列）「修改帧率」＋「移除」`.btn--danger.btn--sm`（`.btn` radius `--radius-sm` 4px/border 1px；`--sm` padding 4px 10px/12px；secondary＝`--bg-tertiary` 底＋`--border` 边；danger＝透明底、`--danger` 字与边、hover `--danger-bg`）；文件缺失＝`#preview-missing` 12px `--danger` 文案。改法：整段按此重建（新增 `image.svg` 自 sprite `icon-image` 逐路径转写；标题下补回包裹层的 8px 间隔）；路径文本框删除，路径改为有图状态下的只读信息行。自查 ✓。
+4. **选图接通**。原版点击投放区/更换按钮开系统文件选择（preview-upload.js `doFileDialog`：过滤器 Image＝png/jpg/jpeg/gif/webp/apng/bmp、多选、起始目录＝当前预览所在目录否则皮肤根、结果转皮肤相对路径、皮肤外文件 Toast 警告、多选转序列并问帧率）。改法：新增 `apps/osc-gpui/src/file_dialog.rs`——移植 FlyingPan `ui/backdrop.rs` 已验证的 comdlg32 `GetOpenFileNameW` 直封写法（其交接约定：必须在后台线程调用），加 `OFN_ALLOWMULTISELECT|OFN_EXPLORER` 多选解析与初始目录；`pick_preview_files` 以 `spawn_in`＋background_executor 调用，相对路径换算（反斜杠归一）与皮肤外警告照原版；单选＝image、多选＝sequence 后开帧率弹窗。帧率弹窗 `Modal::FpsPrompt`（复用既有弹窗骨架，含 Enter 确认/Esc 取消）：`promptFps` 的归一规则照搬（0→−1、−1 保留、其余下限 1），待定帧挂在弹窗变体上、**确认时才落**（原版多选后取消帧率问询即不建序列，语义一致），**不含**原版弹窗内的实时帧轮播预览。元数据经 `set_edit_preview_meta` 写回（路径走输入框 Change 事件触发脏标记比对；kind/frames/fps 写入 `edit_loaded` 的 meta，image 时删序列三字段——与 `setPreviewMeta` 同语义）；顺带修一处一期隐患：新建预设保存分支原只写 name/desc/previewPath，保存前选好的序列元数据会丢，现从 `edit_loaded` 合并三字段。自查 ✓。
+5. **激活绑定区**。旧：整段缺失。原版（preset-editor.js `renderActivationSlot`＋components.css `.act-drop`/`.act-target`）：仅当被编辑项是某最外层表格组内的**选项**时出现（`findOptionContext`：预设须出现在某表格的 `collectAllRowsFor` 行内；表格组须为非 scope 且被另一表格收为行选项；行分组/普通分组/scope 表格/未保存预设均无此区）；结构＝`.form-group`（margin-top 14px）→标签 13px/600/`--text-secondary`→说明 11px muted（margin-bottom 6px）→投放区 `.act-drop`（2px dashed、radius 4px、padding 10px、12px muted 居中）→删除区（同式＋`--danger` 色、opacity 0.5，两区间距＝form-group gap 6px）→列表（margin-top 8px）：空＝11px muted「暂无绑定」；每行 `.act-target`＝padding 6px 8px、margin 4px 0、radius 4px、1px `--border`、底＝color-mix(`--overlay-soft` 60%)≈白 3%、12px，标签＝全路径（`fullPathLabel`：scope 表名／逐段行标签或子表格组名／选项名，「 / 」连接），尾徽标 10px/padding 1px 5px/radius 2px（激活＝`--accent-bg-strong` 底＋`--accent` 字；禁用＝`--danger` 18% 底＋`--danger` 字）。改法：osc-core 已有同语义 `collect_all_rows`/`is_scope_table`，在 main.rs 移植 `find_option_context` 与 `activation_path_label`，绑定数据读视图已解码的 `table_activations`（`Activations`）；整段按上述数值渲染，已有绑定只读呈现。自查 ✓（量测校验：原版投放区/删除区各 63 设备 px＝42 逻辑 px＝padding 10×2＋行高 18＋边框 4 ✓；区距预览内容＝margin-top 14——表单 gap 16 与之叠加后以 −2px 上边距抵消，合计 14）。
+6. **预设基本信息同标准自查**。原版预设与分组共用同一 `renderBasicTab` 模板（仅标签文案与 id 来源不同），规格本就一致；GPUI 侧同为一套代码路径，无分叉。✓。
+
+仍未对齐（如实列）：
+
+- **虚线边框**：投放区与两个绑定区在原版均为 2px dashed；GPUI 0.2.2 无 dashed，沿用上一轮权宜以 2px 实线代替。
+- **绑定拖拽编辑本体**仍在四期：本轮两区仅渲染（无点击行为），绑定行不可选/不可拖（原版可多选、拖至删除区删绑定）；hover 高亮（`.act-drop--over` 等）随拖拽一并在四期补。
+- **帧率弹窗无实时预览**：原版 `promptFps` 内嵌帧轮播预览，本轮弹窗仅输入＋确认/取消。
+- **描述框缩放手柄**：原版 textarea `resize: vertical` 可拖高（WebView 原生手柄）；GPUI 无对应物，固定 80px 默认高。
+- **输入框聚焦边框**：原版 `.form-input:focus` 边框变 `--accent`；GPUI 侧边框在包装盒上、聚焦态在内部 Input，两者未联动，本轮未补（名称/描述框点击后边框不变色）。
+- **有图状态呈现细差**：图片缺失判定以解码失败为准（原版为文件读取失败），个别「文件存在但解码不支持」的格式（如 apng 在 image crate 的支持差异）提示文案可能与原版不一致；加载完成前有一瞬既无图也无缺失提示（原版以 display:none 的 img 占位，视觉等价）。
+
+验证：`cargo test -p osc-core` **77 passed / 0 failed / 1 ignored** 无回归；`cargo fmt --all` 已跑；Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast`：**零错误、零警告**。真机复核口径：表单是否全宽、名称框/描述框高度与原版并排一致、点投放区能否弹系统选图并回填（皮肤外文件应报警告）、多选后帧率弹窗与序列呈现、编辑一个表格内预设/嵌套复选组时绑定区是否出现且已有绑定路径标签正确、编辑普通分组/行分组时绑定区应不出现。
+
+### 八、小修：搜索框高度边框盒化（2026-12-09）
+
+沿革更正：第 10 轮「搜索框总高已修到 32 逻辑 px」的结论**不成立**——当时改法是在 Input 本体上加 `.h(px(18.))` 并假设 refine_style 顺序使用户高度胜出；对照轮二第 2 项量测证伪：gpui-component 的 Input 根元素以自身 Size 高度（Medium＝h_8 32px）为准、用户 `.h()` 压不过，搜索框实际仍为 46 逻辑 px（32 组件高＋包装层 py 12＋边框 2）。第 10 轮小节的数值账（原版总高 32＝行盒 18＋padding 6×2＋边框 1×2）本身无误，错的只是覆盖机制的判断。权威解法以对照轮二在编辑表单名称框落地的「定高边框盒＋输入居中」为准：由包装盒定高、appearance 关闭的输入居中、其 32px 根溢出不可见。
+
+本修（只动 `apps/osc-gpui/src/main.rs` 三处）：
+
+1. **使用模式侧栏搜索框**：包装层由 `px(10)/py(6)` 改为定高 32px 边框盒（`.h(px(32.))`＋flex＋items_center＋px(10)），总高真正等于原版 32 逻辑 px；占位文字 12px（Input 本体 text_size，第 8 轮）与左起点（Input 本体 px 归零，第 9 轮）均未动，不回退。原「`.h()` 会胜出」的注释已改写为更正后的机制说明。
+2. **NamePrompt 弹窗**（新建分组/复选组命名）：同隐患——包装层 px(10)/py(6)＋组件 32＋边框 2＝46px。原版该字段为 `.form-input`（preset-list.js:1218 `#new-group-name-input`），规格为定高 28px 边框盒；改法同名称框：包装盒定高 28px＋输入居中。
+3. **FpsPrompt 弹窗**（序列帧率）：同隐患——包装层 w(80)/px(10)/py(4)＋组件 32＋边框 2＝42px 高。原版该字段为 `.form-input`＋内联 width:80px（preview-upload.js:295 `#fps-input`），即 80 宽×28 高边框盒；改法：包装盒 w(80)/h(28)＋flex 居中＋px(10)，py 移除。
+
+全量排查：应用内 `Input::new` 共 5 处，余下两处（编辑表单名称框、描述框）已是对照轮二落地的边框盒写法，无此隐患；其他源文件无 Input 用法。
+
+验证：`cargo test -p osc-core` **77 passed / 0 failed / 1 ignored** 无回归；`cargo fmt --all` 已跑；Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets`（dev）与 `--profile release-fast`：**零错误、零警告**。真机复核口径：重跑 Run-GPUI.bat 后量测搜索框总高（框外缘上下）应 ≈48 设备 px（32 逻辑 px @1.5 缩放）、占位符左起点维持原版齐平、文字垂直居中；新建分组弹窗与帧率弹窗的输入框高度应与编辑表单名称框一致（28 逻辑 px）。

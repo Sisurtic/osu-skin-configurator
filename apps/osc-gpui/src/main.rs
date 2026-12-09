@@ -36,6 +36,7 @@
 //! did (loose presets minus the ones the groups cover).
 
 mod assets;
+mod file_dialog;
 mod preview;
 mod ui_text;
 mod window_native;
@@ -59,7 +60,9 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     v_virtual_list, Root, Theme, ThemeMode, VirtualListScrollHandle,
 };
-use osc_core::row_activation::{self, Activations, ExpandedMap, OptKey, SelBuckets};
+use osc_core::row_activation::{
+    self, ActivationEffect, ActivationTarget, Activations, ExpandedMap, OptKey, SelBuckets,
+};
 use osc_core::skin_scanner::SkinInfo;
 use osc_core::{config_store, i18n, osu_path, preset_applier, skin_scanner};
 use preview::{PreviewTarget, VarRow};
@@ -180,6 +183,14 @@ enum Modal {
     ConfirmDeletePreset {
         id: i64,
         name: String,
+    },
+    /// Sequence frame-rate prompt (preview-upload.js `promptFps`,
+    /// minus its live frame-cycling preview). The frames apply
+    /// only on confirm: cancelling a fresh sequence pick leaves
+    /// the preview untouched, like the original.
+    FpsPrompt {
+        input: Entity<InputState>,
+        frames: Vec<String>,
     },
 }
 
@@ -572,6 +583,116 @@ fn core_groups(data: &Value) -> Vec<osc_core::preset_manager::Group> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The editor's activation-binding context for a target
+/// (preset-editor.js `findOptionContext`): `Some((scope gid, source
+/// option key))` when the target is an option inside an outermost
+/// table group — a preset appearing in some table's rows, or a table
+/// group nested as another table's row option. Plain groups, row
+/// groups, scope tables themselves and unsaved presets have none.
+fn find_option_context(
+    target: &EditTarget,
+    groups: &[osc_core::preset_manager::Group],
+) -> Option<(i64, OptKey)> {
+    let tables: Vec<&osc_core::preset_manager::Group> =
+        groups.iter().filter(|g| g.kind == "table").collect();
+    match target {
+        EditTarget::Preset(pid) => {
+            for g in &tables {
+                let rows = row_activation::collect_all_rows(g.id, groups);
+                if rows
+                    .iter()
+                    .any(|r| r.options.iter().any(|o| o.key == OptKey::Preset(*pid)))
+                {
+                    return Some((g.id, OptKey::Preset(*pid)));
+                }
+            }
+            None
+        }
+        EditTarget::Group(gid) => {
+            let g = groups.iter().find(|g| g.id == *gid)?;
+            if g.kind != "table" || row_activation::is_scope_table(*gid, groups) {
+                return None;
+            }
+            for t in &tables {
+                if t.id == *gid {
+                    continue;
+                }
+                let rows = row_activation::collect_all_rows(t.id, groups);
+                if rows
+                    .iter()
+                    .any(|r| r.options.iter().any(|o| o.key == OptKey::Group(*gid)))
+                {
+                    return Some((t.id, OptKey::Group(*gid)));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Full ancestry label of an activation target (preset-editor.js
+/// `fullPathLabel`): the scope table's name, then each rowKey
+/// segment's row label (or the sub-table-group's name for expanded
+/// group segments), then the option's name — joined with " / ".
+fn activation_path_label(
+    src_gid: i64,
+    target: &ActivationTarget,
+    groups: &[osc_core::preset_manager::Group],
+    preset_names: &std::collections::HashMap<i64, String>,
+) -> String {
+    let rows = row_activation::collect_all_rows(src_gid, groups);
+    let row_by_key: std::collections::HashMap<&str, &row_activation::TableRow> =
+        rows.iter().map(|r| (r.row_key.as_str(), r)).collect();
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(top) = groups.iter().find(|g| g.id == src_gid) {
+        if !top.name.is_empty() {
+            parts.push(top.name.clone());
+        }
+    }
+    let segs: Vec<&str> = target.dst_row_key.split(':').collect();
+    let mut acc = String::new();
+    for (i, seg) in segs.iter().enumerate() {
+        if i > 0 {
+            acc.push(':');
+        }
+        acc.push_str(seg);
+        if i == 0 || *seg == "__direct__" {
+            continue;
+        }
+        if let Some(rr) = row_by_key.get(acc.as_str()) {
+            if !rr.label.is_empty() {
+                parts.push(rr.label.clone());
+                continue;
+            }
+        }
+        if let Ok(gid) = seg.parse::<i64>() {
+            if let Some(gg) = groups.iter().find(|g| g.id == gid) {
+                if !gg.name.is_empty() {
+                    parts.push(gg.name.clone());
+                }
+            }
+        }
+    }
+    let opt_name = match target.dst_option {
+        OptKey::Group(gid) => groups
+            .iter()
+            .find(|g| g.id == gid)
+            .map(|g| g.name.clone())
+            .unwrap_or_else(|| format!("#{gid}")),
+        OptKey::Preset(pid) => preset_names
+            .get(&pid)
+            .cloned()
+            .unwrap_or_else(|| format!("#{pid}")),
+    };
+    parts.push(opt_name);
+    parts
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" / ")
 }
 
 /// Estimated ink width of a chip label at the original's 12px chip
@@ -1116,6 +1237,9 @@ struct UseModeView {
     edit_collapsed: HashSet<i64>,
     /// Decoded thumbnail of the target's preview image (basic tab).
     edit_thumb: Option<Arc<RenderImage>>,
+    /// The thumbnail load finished and found nothing decodable —
+    /// the original's `#preview-missing` state.
+    edit_thumb_missing: bool,
     edit_thumb_gen: u64,
     modal: Option<Modal>,
     /// Persistent scroll handle for the preset list. This MUST live
@@ -1271,6 +1395,7 @@ impl UseModeView {
             edit_rows: Vec::new(),
             edit_collapsed: HashSet::new(),
             edit_thumb: None,
+            edit_thumb_missing: false,
             edit_thumb_gen: 0,
             modal: None,
             preset_scroll: VirtualListScrollHandle::new(),
@@ -2315,26 +2440,203 @@ impl UseModeView {
             .update(cx, |s, cx| s.set_value(pv.clone(), window, cx));
         // Basic-tab thumbnail of the preview image, decoded in the
         // background under a generation guard (preview.rs pipeline).
+        self.refresh_edit_thumb(cx);
+        cx.notify();
+    }
+
+    /// (Re)decode the basic tab's preview thumbnail for the path in
+    /// the preview input (a sequence's first frame is stored as the
+    /// path itself), guarded by the generation counter so a stale
+    /// decode never lands. A finished load with no image is the
+    /// original's `#preview-missing` state.
+    fn refresh_edit_thumb(&mut self, cx: &mut Context<Self>) {
         self.edit_thumb = None;
+        self.edit_thumb_missing = false;
         self.edit_thumb_gen += 1;
-        if !pv.is_empty() {
-            if let Some(sp) = self.skin_path.clone() {
-                let gen = self.edit_thumb_gen;
-                let abs = PathBuf::from(sp).join(&pv);
-                cx.spawn(async move |this, cx| {
-                    let img = cx
-                        .background_executor()
-                        .spawn(async move { preview::decode_preview_image(&abs, None) })
-                        .await;
-                    let _ = this.update(cx, |this, cx| {
-                        if this.edit_thumb_gen == gen {
-                            this.edit_thumb = img;
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
+        let pv = self.edit_preview_path.read(cx).value().to_string();
+        if pv.is_empty() {
+            return;
+        }
+        let Some(sp) = self.skin_path.clone() else {
+            return;
+        };
+        let gen = self.edit_thumb_gen;
+        let abs = PathBuf::from(sp).join(&pv);
+        cx.spawn(async move |this, cx| {
+            let img = cx
+                .background_executor()
+                .spawn(async move { preview::decode_preview_image(&abs, None) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.edit_thumb_gen == gen {
+                    this.edit_thumb_missing = img.is_none();
+                    this.edit_thumb = img;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The current target's preview meta as the editor keeps it
+    /// (mirrors `getPreviewMeta`): kind / frames / fps ride in
+    /// `edit_loaded`'s meta next to the path input's value.
+    fn edit_preview_meta(&self) -> (String, Vec<String>, i64) {
+        let meta = self.edit_loaded.as_ref().map(|v| &v["meta"]);
+        let kind = meta
+            .and_then(|m| m["previewKind"].as_str())
+            .unwrap_or("image")
+            .to_string();
+        let frames: Vec<String> = meta
+            .and_then(|m| m["previewFrames"].as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|f| f.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let fps = meta.and_then(|m| m["previewFps"].as_i64()).unwrap_or(12);
+        (kind, frames, fps)
+    }
+
+    /// Write preview meta (mirrors `setPreviewMeta`): the path goes
+    /// to the path input (its Change event re-evaluates dirtiness
+    /// against the snapshot), kind/frames/fps into the loaded blob
+    /// so both save paths pick them up. An image kind drops the
+    /// sequence fields, exactly like the original's setter.
+    fn set_edit_preview_meta(
+        &mut self,
+        path: Option<&str>,
+        kind: &str,
+        frames: &[String],
+        fps: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_preview_path.update(cx, |s, cx| {
+            s.set_value(path.unwrap_or("").to_string(), window, cx)
+        });
+        if let Some(meta) = self
+            .edit_loaded
+            .as_mut()
+            .and_then(|v| v["meta"].as_object_mut())
+        {
+            if kind == "sequence" && !frames.is_empty() {
+                meta.insert("previewKind".into(), Value::String("sequence".into()));
+                meta.insert(
+                    "previewFrames".into(),
+                    Value::Array(frames.iter().map(|f| Value::String(f.clone())).collect()),
+                );
+                meta.insert("previewFps".into(), Value::Number(fps.into()));
+            } else {
+                meta.remove("previewKind");
+                meta.remove("previewFrames");
+                meta.remove("previewFps");
             }
+        }
+        self.refresh_edit_thumb(cx);
+        cx.notify();
+    }
+
+    /// Click on the preview upload zone / change button
+    /// (preview-upload.js `doFileDialog`): native picker in the
+    /// current preview's directory (else the skin root), results
+    /// resolved to skin-relative paths; files outside the skin are
+    /// rejected with the original's warning. One pick = an image,
+    /// several = a sequence (which then asks for its frame rate).
+    fn pick_preview_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sp) = self.skin_path.clone() else {
+            self.set_status(ui_text::text("preview.selectSkinFirst"), true);
+            cx.notify();
+            return;
+        };
+        let cur = self.edit_preview_path.read(cx).value().to_string();
+        let initial = {
+            let cur_path = PathBuf::from(&cur);
+            let abs = if cur_path.is_absolute() {
+                cur_path
+            } else {
+                PathBuf::from(&sp).join(&cur_path)
+            };
+            abs.parent()
+                .filter(|p| p.is_dir())
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or(sp.clone())
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move { file_dialog::pick_image_files_native(Some(&initial)) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if picked.is_empty() {
+                    return;
+                }
+                // Skin-relative resolution (backslash-normalised,
+                // like the original's `toRel`).
+                let sk = sp.replace('\\', "/");
+                let rels: Vec<String> = picked
+                    .iter()
+                    .filter_map(|p| {
+                        let norm = p.to_string_lossy().replace('\\', "/");
+                        norm.strip_prefix(&sk)
+                            .map(|r| r.trim_start_matches('/').to_string())
+                            .filter(|r| !r.is_empty())
+                    })
+                    .collect();
+                if rels.is_empty() {
+                    this.set_status(ui_text::text("preview.outsideSkin"), true);
+                    cx.notify();
+                    return;
+                }
+                if rels.len() == 1 {
+                    this.set_edit_preview_meta(Some(&rels[0]), "image", &[], 12, window, cx);
+                } else {
+                    // Sequence: ask for the rate first; the frames
+                    // land only when the prompt confirms.
+                    this.open_fps_prompt(rels, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_fps_prompt(
+        &mut self,
+        frames: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (_, _, fps) = self.edit_preview_meta();
+        let input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(fps.to_string(), window, cx);
+            s
+        });
+        let fh = input.read(cx).focus_handle(cx);
+        window.focus(&fh);
+        self.modal = Some(Modal::FpsPrompt { input, frames });
+        cx.notify();
+    }
+
+    /// `promptFps`'s normalisation: 0 is invalid and clamps to −1
+    /// ("all frames within one second"); anything else floors at 1.
+    fn confirm_fps_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Modal::FpsPrompt { input, frames }) = &self.modal else {
+            return;
+        };
+        let raw: i64 = input.read(cx).value().trim().parse().unwrap_or(12);
+        let frames = frames.clone();
+        self.modal = None;
+        let fps = if raw == 0 {
+            -1
+        } else if raw == -1 {
+            -1
+        } else {
+            raw.max(1)
+        };
+        if let Some(first) = frames.first() {
+            self.set_edit_preview_meta(Some(first), "sequence", &frames, fps, window, cx);
         }
         cx.notify();
     }
@@ -2387,8 +2689,22 @@ impl UseModeView {
                         .map(|_| EditTarget::Preset(id))
                 }
                 EditTarget::New => {
+                    let mut meta = serde_json::json!({
+                        "name": name, "description": desc, "previewPath": pv
+                    });
+                    // A sequence picked before the first save keeps
+                    // its kind/frames/fps (they ride in edit_loaded).
+                    if let Some(lm) = loaded.as_ref().map(|v| &v["meta"]) {
+                        for k in ["previewKind", "previewFrames", "previewFps"] {
+                            if let Some(v) = lm.get(k) {
+                                if !v.is_null() {
+                                    meta[k] = v.clone();
+                                }
+                            }
+                        }
+                    }
                     let data = serde_json::json!({
-                        "meta": {"name": name, "description": desc, "previewPath": pv},
+                        "meta": meta,
                         "actions": empty_actions()
                     });
                     let id = osc_core::preset_manager::save_preset(&sp, None, &data)?;
@@ -2884,6 +3200,10 @@ impl UseModeView {
             {
                 // The name prompt confirms on Enter (promptNewGroupName).
                 self.confirm_name_prompt(window, cx);
+            } else if ev.keystroke.key == "enter"
+                && matches!(self.modal, Some(Modal::FpsPrompt { .. }))
+            {
+                self.confirm_fps_prompt(window, cx);
             }
             return;
         }
@@ -3631,107 +3951,400 @@ impl UseModeView {
             EditTab::Basic if !target_none => {
                 let is_group = matches!(self.edit_target, EditTarget::Group(_));
                 let id_tag = match self.edit_target {
-                    EditTarget::Preset(id) | EditTarget::Group(id) => format!(" [#{id}]"),
+                    EditTarget::Preset(id) | EditTarget::Group(id) => format!("[#{id}]"),
                     _ => String::new(),
                 };
-                let field_label = |text: String| {
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(text_primary())
-                        .child(text)
-                };
-                let input_wrap = |child: gpui::AnyElement, tall: bool| {
-                    let mut w = div()
-                        .w_full()
-                        .px(px(10.))
-                        .bg(bg_primary())
-                        .border_1()
-                        .border_color(border_color())
-                        .rounded(px(4.))
-                        .text_size(px(12.))
-                        .text_color(text_primary())
-                        .child(child);
-                    if tall {
-                        w = w.py(px(6.));
-                    } else {
-                        w = w.py(px(6.));
+                // .form-label: 13px / 500 / --text-secondary; the
+                // name, desc and activation labels carry an inline
+                // font-weight:600 in preset-editor.js. The [#id] tag
+                // is a separate span: 11px / 400 / --text-muted.
+                let field_label = |text: String, tag: String| {
+                    let mut row = div().flex().items_baseline().gap(px(4.)).child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_secondary())
+                            .child(text),
+                    );
+                    if !tag.is_empty() {
+                        row =
+                            row.child(div().text_size(px(11.)).text_color(text_muted()).child(tag));
                     }
-                    w
+                    row
                 };
+                // .form-input is a 28px border-box (1px border +
+                // 4px×2 padding + an 18px line box at the inherited
+                // 14px font). The bordered wrapper is the height
+                // authority: gpui-component's Input root insists on
+                // its own Size height (Medium → 32px) over a user
+                // `.h()` (measured: the use-mode search box is still
+                // 46px total, not 32), so the input is centred in a
+                // fixed 28px box and its invisible overflow (it has
+                // no bg/border with appearance off) is harmless.
+                let name_box = div()
+                    .w_full()
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .px(px(10.))
+                    .bg(bg_primary())
+                    .border_1()
+                    .border_color(border_color())
+                    .rounded(px(4.))
+                    .child(
+                        Input::new(&self.edit_name)
+                            .appearance(false)
+                            .text_size(px(14.))
+                            .h(px(18.))
+                            .px(px(0.)),
+                    );
+                // textarea.form-input: min-height 80px border-box,
+                // padding 4px 10px, resize: vertical (no GPUI
+                // analogue — the box is fixed at the default 80px).
+                let desc_box = div()
+                    .w_full()
+                    .h(px(80.))
+                    .flex()
+                    .px(px(10.))
+                    .py(px(4.))
+                    .bg(bg_primary())
+                    .border_1()
+                    .border_color(border_color())
+                    .rounded(px(4.))
+                    .child(
+                        Input::new(&self.edit_desc)
+                            .appearance(false)
+                            .text_size(px(14.))
+                            .h(px(70.))
+                            .px(px(0.)),
+                    );
+                // .form-group: column, gap 6px, margin-bottom 16px —
+                // the form's own 16px column gap plays the margin.
+                // (The activation slot is the one exception below:
+                // the preview slot has no bottom margin, so its
+                // margin-top:14px stands alone there.)
                 let mut form = div()
                     .flex()
                     .flex_col()
                     .gap(px(16.))
-                    .max_w(px(560.))
+                    .w_full()
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap(px(6.))
-                            .child(field_label(format!(
-                                "{}{}",
+                            .child(field_label(
                                 ui_text::text(if is_group {
                                     "group.nameLabel"
                                 } else {
                                     "preset.nameLabel"
                                 }),
-                                id_tag
-                            )))
-                            .child(input_wrap(
-                                Input::new(&self.edit_name)
-                                    .appearance(false)
-                                    .text_size(px(12.))
-                                    .h(px(18.))
-                                    .px(px(0.))
-                                    .into_any_element(),
-                                false,
-                            )),
+                                id_tag.clone(),
+                            ))
+                            .child(name_box),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap(px(6.))
-                            .child(field_label(ui_text::text(if is_group {
-                                "group.descLabel"
+                            .child(field_label(
+                                ui_text::text(if is_group {
+                                    "group.descLabel"
+                                } else {
+                                    "preset.descLabel"
+                                }),
+                                String::new(),
+                            ))
+                            .child(desc_box),
+                    );
+                // ── Preview slot (preview-upload.js) ────────────
+                // Heading block: a wrapper div with margin-bottom
+                // 8px around the h3 (13px / 600 / --text-secondary,
+                // margin-bottom 2px) — so the content starts 10px
+                // under the heading text: the h3's 2px here, the
+                // wrapper's 8px as the content's top margin.
+                let pv_path = self.edit_preview_path.read(cx).value().to_string();
+                let (pv_kind, pv_frames, pv_fps) = self.edit_preview_meta();
+                let mut pv_section = div().flex().flex_col().child(
+                    div()
+                        .mb(px(2.))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(text_secondary())
+                        .child(ui_text::text("preview.heading")),
+                );
+                if pv_path.is_empty() {
+                    // .upload-zone with the renderer's inline
+                    // padding:12px (the class's 36px is overridden):
+                    // 2px dashed border (GPUI has no dashed style —
+                    // solid 2px stands in, as in the previous
+                    // round), icon--md (32px), 4px gap, 12px
+                    // --text-secondary text; hover paints
+                    // --accent-dim border over --accent-bg.
+                    pv_section = pv_section.child(
+                        div()
+                            .id("upload-zone")
+                            .w_full()
+                            .mt(px(8.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(4.))
+                            .py(px(12.))
+                            .border_2()
+                            .border_color(border_color())
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .hover(|el| el.border_color(accent_dim(hue)).bg(accent_bg(hue)))
+                            .child(icon("image", 32., text_muted()))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(text_secondary())
+                                    .child(ui_text::text("preview.pick")),
+                            )
+                            .on_click(cx.listener(|this, _ev, window, cx| {
+                                this.pick_preview_files(window, cx)
+                            })),
+                    );
+                } else {
+                    // Has-preview state: a centred block — image
+                    // (max-height 160), missing note, path line,
+                    // fps line for sequences, then the sm buttons.
+                    let is_seq = pv_kind == "sequence";
+                    let mut block = div().flex().flex_col().items_center().w_full().mt(px(8.));
+                    if let Some(thumb) = &self.edit_thumb {
+                        block = block.child(
+                            div().w_full().h(px(160.)).mt(px(4.)).child(
+                                img(thumb.clone())
+                                    .object_fit(ObjectFit::Contain)
+                                    .size_full(),
+                            ),
+                        );
+                    } else if self.edit_thumb_missing {
+                        block = block.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(danger())
+                                .child(ui_text::text("preview.previewMissing")),
+                        );
+                    }
+                    block = block.child(
+                        div()
+                            .my(px(4.))
+                            .text_size(px(11.))
+                            .text_color(text_muted())
+                            .child(if is_seq {
+                                format!("{} frames", pv_frames.len())
                             } else {
-                                "preset.descLabel"
-                            })))
-                            .child(input_wrap(
-                                Input::new(&self.edit_desc)
-                                    .appearance(false)
-                                    .text_size(px(12.))
-                                    .h(px(54.))
-                                    .px(px(0.))
-                                    .into_any_element(),
-                                true,
-                            )),
-                    )
-                    .child(
-                        div()
+                                pv_path.clone()
+                            }),
+                    );
+                    if is_seq {
+                        block =
+                            block.child(div().text_size(px(11.)).text_color(text_muted()).child(
+                                format!("{} {}", ui_text::text("preview.fpsLabel"), pv_fps),
+                            ));
+                    }
+                    // .btn--sm: padding 4px 10px, 12px. Secondary =
+                    // --bg-tertiary fill + --border; danger =
+                    // transparent, --danger text + border.
+                    let sm_btn = |id: &'static str, label: String, danger_btn: bool| {
+                        let mut b = div()
+                            .id(id)
                             .flex()
-                            .flex_col()
-                            .gap(px(6.))
-                            .child(field_label(ui_text::text("preview.heading")))
-                            .child(input_wrap(
-                                Input::new(&self.edit_preview_path)
-                                    .appearance(false)
+                            .items_center()
+                            .justify_center()
+                            .px(px(10.))
+                            .py(px(4.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer();
+                        if danger_btn {
+                            b = b
+                                .border_color(danger())
+                                .text_color(danger())
+                                .hover(|el| el.bg(danger_bg()));
+                        } else {
+                            b = b
+                                .bg(bg_tertiary())
+                                .border_color(border_color())
+                                .text_color(text_primary())
+                                .hover(|el| el.bg(bg_hover()));
+                        }
+                        b.child(label)
+                    };
+                    let mut btn_row = div().flex().gap(px(8.)).mt(px(8.)).child(
+                        sm_btn("btn-change-preview", ui_text::text("preview.change"), false)
+                            .on_click(cx.listener(|this, _ev, window, cx| {
+                                this.pick_preview_files(window, cx)
+                            })),
+                    );
+                    if is_seq {
+                        let fps_frames = pv_frames.clone();
+                        btn_row = btn_row.child(
+                            sm_btn("btn-edit-fps", ui_text::text("preview.editFps"), false)
+                                .on_click(cx.listener(move |this, _ev, window, cx| {
+                                    this.open_fps_prompt(fps_frames.clone(), window, cx)
+                                })),
+                        );
+                    }
+                    btn_row = btn_row.child(
+                        sm_btn("btn-remove-preview", ui_text::text("preview.remove"), true)
+                            .on_click(cx.listener(|this, _ev, window, cx| {
+                                this.set_edit_preview_meta(None, "image", &[], 12, window, cx)
+                            })),
+                    );
+                    block = block.child(btn_row);
+                    pv_section = pv_section.child(block);
+                }
+                form = form.child(pv_section);
+                // ── Activation slot (preset-editor.js) ─────────
+                // Only for options inside an outermost table
+                // group. .form-group with margin-top:14px; hint 11px muted with
+                // margin-bottom 6px (12px total with the group
+                // gap); the list sits 8px below the delete zone
+                // (14px with the gap). Drop editing is phase 4 —
+                // the zones render only this round.
+                let edit_groups = self
+                    .skin_data
+                    .as_ref()
+                    .map(|d| core_groups(d))
+                    .unwrap_or_default();
+                if let Some((src_gid, src_key)) =
+                    find_option_context(&self.edit_target, &edit_groups)
+                {
+                    let preset_names: std::collections::HashMap<i64, String> = self
+                        .skin_data
+                        .as_ref()
+                        .and_then(|d| d["presets"].as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|p| {
+                                    p["id"].as_i64().map(|id| {
+                                        (id, p["meta"]["name"].as_str().unwrap_or("").to_string())
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let targets: Vec<ActivationTarget> = self
+                        .table_activations
+                        .get(&src_gid)
+                        .and_then(|b| b.get(&src_key.key_string()))
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut slot = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        // margin-top:14px, minus the form's 16px
+                        // gap: 16 + (−2) = the original's 14px
+                        // between preview content and this label.
+                        .mt(px(-2.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_secondary())
+                                .child(ui_text::text("preset.activation.title")),
+                        )
+                        .child(
+                            div()
+                                .mb(px(6.))
+                                .text_size(px(11.))
+                                .text_color(text_muted())
+                                .child(ui_text::text("preset.activation.hint")),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .py(px(10.))
+                                .border_2()
+                                .border_color(border_color())
+                                .rounded(px(4.))
+                                .text_size(px(12.))
+                                .text_color(text_muted())
+                                .text_align(gpui::TextAlign::Center)
+                                .child(ui_text::text("preset.activation.dropHere")),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .py(px(10.))
+                                .border_2()
+                                .border_color(danger())
+                                .rounded(px(4.))
+                                .text_size(px(12.))
+                                .text_color(danger())
+                                .text_align(gpui::TextAlign::Center)
+                                .opacity(0.5)
+                                .child(ui_text::text("preset.activation.deleteZone")),
+                        );
+                    let mut list = div().flex().flex_col().mt(px(8.));
+                    if targets.is_empty() {
+                        list = list.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(text_muted())
+                                .child(ui_text::text("preset.activation.empty")),
+                        );
+                    } else {
+                        for t in &targets {
+                            let is_disable = t.effect == ActivationEffect::Disable;
+                            // .act-target: padding 6px 8px, margin
+                            // 4px 0, radius 4px, 1px --border,
+                            // background = overlay-soft at 60%
+                            // (white ≈3%), 12px; the tag is 10px,
+                            // padding 1px 5px, radius 2px.
+                            let mut tag = div()
+                                .flex_none()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(2.))
+                                .text_size(px(10.));
+                            if is_disable {
+                                tag = tag
+                                    .bg(hsla(0., 80., 65., 0.18))
+                                    .text_color(danger())
+                                    .child(ui_text::text("preset.activation.disableTag"));
+                            } else {
+                                tag = tag
+                                    .bg(accent_bg_strong(hue))
+                                    .text_color(accent(hue))
+                                    .child(ui_text::text("preset.activation.selectTag"));
+                            }
+                            list = list.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .px(px(8.))
+                                    .py(px(6.))
+                                    .my(px(4.))
+                                    .rounded(px(4.))
+                                    .bg(gpui::hsla(0., 0., 1., 0.03))
+                                    .border_1()
+                                    .border_color(border_color())
                                     .text_size(px(12.))
-                                    .h(px(18.))
-                                    .px(px(0.))
-                                    .into_any_element(),
-                                false,
-                            )),
-                    );
-                if let Some(thumb) = &self.edit_thumb {
-                    form = form.child(
-                        div().h(px(140.)).child(
-                            img(thumb.clone())
-                                .object_fit(ObjectFit::Contain)
-                                .size_full(),
-                        ),
-                    );
+                                    .text_color(text_primary())
+                                    .child(div().flex_1().min_w_0().truncate().child(
+                                        activation_path_label(
+                                            src_gid,
+                                            t,
+                                            &edit_groups,
+                                            &preset_names,
+                                        ),
+                                    ))
+                                    .child(tag),
+                            );
+                        }
+                    }
+                    slot = slot.child(list);
+                    form = form.child(slot);
                 }
                 if is_group && self.edit_is_table {
                     form = form.child(
@@ -3927,10 +4540,19 @@ impl UseModeView {
             None => None,
             Some(Modal::NamePrompt { table, input }) => {
                 let input = input.clone();
+                // The original's field is a .form-input (preset-list.js
+                // #new-group-name-input): a 28px border box. Same
+                // fixed-height wrapper + centred input pattern as the
+                // edit form's name box — a padded wrapper relying on
+                // the input's `.h()` would render 46px, because the
+                // component's own 32px Size height wins (see the
+                // search-box comment).
                 let body = div()
                     .w_full()
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
                     .px(px(10.))
-                    .py(px(6.))
                     .bg(bg_primary())
                     .border_1()
                     .border_color(border_color())
@@ -3971,6 +4593,66 @@ impl UseModeView {
                     body,
                     actions,
                 ))
+            }
+            Some(Modal::FpsPrompt { input, .. }) => {
+                let input = input.clone();
+                let body = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(text_secondary())
+                            .child(ui_text::text("preview.fpsLabel")),
+                    )
+                    .child(
+                        // The original's field is a .form-input with
+                        // an inline width:80px (preview-upload.js
+                        // #fps-input): a 28px-tall, 80px-wide border
+                        // box. Same fixed-height wrapper + centred
+                        // input pattern as the edit form's name box
+                        // (a padded wrapper relying on the input's
+                        // `.h()` would render 42px tall — see the
+                        // search-box comment).
+                        div()
+                            .w(px(80.))
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .px(px(10.))
+                            .bg(bg_primary())
+                            .border_1()
+                            .border_color(border_color())
+                            .rounded(px(4.))
+                            .child(
+                                Input::new(&input)
+                                    .appearance(false)
+                                    .text_size(px(14.))
+                                    .h(px(18.))
+                                    .px(px(0.)),
+                            ),
+                    )
+                    .into_any_element();
+                let actions =
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            primary_btn("modal-fps-confirm", ui_text::text("dialog.confirm"))
+                                .on_click(cx.listener(|this, _ev, window, cx| {
+                                    this.confirm_fps_prompt(window, cx)
+                                })),
+                        )
+                        .child(
+                            secondary_btn("modal-fps-cancel", ui_text::text("dialog.cancel"))
+                                .on_click(cx.listener(|this, _ev, _window, cx| {
+                                    this.modal = None;
+                                    cx.notify();
+                                })),
+                        );
+                Some(card(ui_text::text("preview.fpsTitle"), body, actions))
             }
             Some(Modal::ConfirmDirty { .. }) => {
                 let is_group = matches!(self.edit_target, EditTarget::Group(_));
@@ -5047,12 +5729,31 @@ impl gpui::Render for UseModeView {
             .child(
                 // .search-input: 8px margin; the input itself is
                 // bg-primary with a 1px border, radius 4, 12px text,
-                // padding 6px 10px.
+                // padding 6px 10px. The original's total height is
+                // 32px: the 18px line box (12px font × the 1.5
+                // line-height inherited from body) + 6px×2 padding +
+                // 1px×2 border.
+                //
+                // This wrapper is a fixed-height 32px border box and
+                // the input is centred in it — the same pattern as
+                // the edit form's name box. The wrapper must be the
+                // height authority: gpui-component's Input root
+                // insists on its own Size height (Medium → h_8 =
+                // 32px) over a user `.h()` on the input (the edit
+                // form's comparison round measured this search box
+                // still at 46px total — 32 component height + 12
+                // wrapper padding + 2 border — correcting round
+                // 10's assumption that `.h(px(18.))` on the input
+                // would win). With appearance off the input has no
+                // bg/border, so its 32px root overflowing the 18px
+                // line box inside this 32px wrapper is invisible.
                 div()
                     .flex_none()
                     .m(px(8.))
+                    .h(px(32.))
+                    .flex()
+                    .items_center()
                     .px(px(10.))
-                    .py(px(6.))
                     .bg(bg_primary())
                     .border_1()
                     .border_color(border_color())
@@ -5073,21 +5774,11 @@ impl gpui::Render for UseModeView {
                         Input::new(&self.skin_search)
                             .appearance(false)
                             .text_size(px(12.))
-                            // The original's total height is 32px:
-                            // the 18px line box (12px font × the 1.5
-                            // line-height inherited from body) + 6px×2
-                            // padding + 1px×2 border. The wrapper
-                            // above already provides the padding and
-                            // border, so this root must be exactly the
-                            // 18px line box. The component's own
-                            // input_h (Size::Medium → h_8 = 32px) is
-                            // the original's *total* height; applied
-                            // as the content height it stacked the
-                            // wrapper's 14px on top for 46px total
-                            // (round-9 observation). A user height
-                            // refines after the component's own (same
-                            // refine_style order as the text_size
-                            // above), so this one wins.
+                            // Nominal content height only — the
+                            // component overrides this with its own
+                            // 32px Size height (see the wrapper
+                            // comment above); the wrapper's fixed
+                            // 32px is what actually bounds the box.
                             .h(px(18.))
                             // The wrapper above already provides the
                             // original's 10px horizontal padding;
