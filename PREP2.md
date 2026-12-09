@@ -1142,3 +1142,50 @@ GPUI 旧实现量测：按钮 x 27→395 设备 px（内缩仅 ≈17)、按钮�
 3. `@2x` 行的 exact 开关可点、非 `@2x` 行开关呈禁用灰态；序图列（如 hit-0/hit-1/hit-2）应折叠成组头、展开后成员齐全，组头填目标路径点「填充」后成员目标一致。
 4. 守卫：在 INI／文件页只打字不点别的，切模式应弹未保存三选框（证明 flush 判脏生效）；选不保存后改动应消失。
 5. 表格组：给一个表格组加 INI 动作保存，重进编辑应原样读回（验证 set_group_actions 第四段）。
+
+### 十三、二期对照修正（2026-12-09，用户并排截图）
+
+用户并排截图 4 张（GPUI：`image-b89c361b.png` INI 页、`image-45a69472.png` 文件页；原版：`image-0cc014b4.png` INI 页、`image-ca9d8422.png` 文件页），四项差异逐项修正。本节结论**取代**第十二节已知差异第 1、5 条的相应表述。
+
+#### 1. 全编辑器清除 ↑↓（重排等四期拖拽）
+
+- INI 页添加行右侧的 ↑↓、文件页工具行右侧的 ↑↓ 全部删除，连同其实现 `move_ini_selected`／`move_file_selected` 一并移除，不留替代控件；保存行与工具行恢复原版构成。
+- 状态写明：**编辑树与两张操作表暂时均无排序手段**，重排随四期拖拽统一落地（原版这些列表本来就是拖拽排序，`op-table.js` 的 `reorderArray` 语义）。`op_edit::reorder_array` 作为拖拽原语保留（加 `#[allow(dead_code)]` 注明，与核心库保留 `reorder_children` 同例）。
+- 第十二节已知差异第 1 条（「行内重排以 ↑↓ 按钮代替拖拽」）就此作废——用户裁定与第十一节删编辑树按钮同一原则：原版没有的控件一律不要，哪怕是功能替代。
+
+#### 2. var: 值保真（重点查实）
+
+**现象**：同一行（Colours／SongSelectActiveText）原版截图值框显示 `var:rgb:1`、色块为黑；GPUI 显示 `255,255,255`、色块为白。
+
+**链路查实结论：显示层解析、存储未丢，但 flush 的保护只靠 varMode 标志一环。**
+
+- 显示层：`sync_ini_inputs` 对 varMode 行把变量解析值（`list_color_vars` 建的 `edit_var_values` 表）写进值框——这是解析差异的来源。原版同行显示原始引用串＋黑块：其 `renderValueInput`（ini-editor.js:1597ff）用 `displayColorVal`（解析成功才显示解析值）＋色块 `resolveSync` 失败回落 `0,0,0`；截图时原版同步缓存未解析出该变量，故呈引用串＋黑块。
+- flush 层：旧 `flush_inputs`／`flush_inputs_detached` 对 varMode 行整行跳过，存储的 `var:` 串当时**不会**被写回成字面值——但这层保护只依赖 varMode 标志：标志丢失（手工改数据等）时，引用串会落进颜色规范化路径（幸而 `parse_color("var:rgb:1")` 返回 None 才没有真丢）；且 detached 版的 `unwrap_or(raw)` 回落在不可解析时会把原文写进存储，与窗口版「取消回存量值」不一致。
+
+**修法（修到「没编辑就逐字保留」且有测试钉死）**：
+
+- 提交决策下沉核心库新模块 `crates/osc-core/src/color_value.rs`：`parse_color`／`normalize_color` 自 `op_edit.rs` 移入（op_edit 改为 re-export `parse_color` 供色块渲染）；新增纯函数 `color_flush(stored, input, var_mode, rgba) -> ColorFlush::{Keep, Write(String), Reset}`：varMode 行恒 Keep；存储为引用（以核心库 `parse_var_ref` 判定，不依赖标志）且值框文本未动 → Keep，逐字保留；故意改写引用文本 → 按字面值规范化 Write／不可解析 Reset；普通字面行维持原规范化／取消语义。两个 flush 函数统一改走此决策，detached 版的 `unwrap_or(raw)` 不一致随之消除。
+- 显示改回存储原串：`sync_ini_inputs` 不再解析，值框恒显示存储串（引用行即 `var:rgb:1`，与原版未解析呈现一致）；色块维持解析色，判定改为「存储串是引用就解析」——未解析回落不透明黑（旧回落 `gpui::rgba(0)` 是全透明，与原版 `0,0,0` 不符，一并纠正）。
+- 测试：`color_value::tests` 新增 6 个——varMode 行＋值框为解析值 → Keep（本现象的回归钉）、无标志引用未动 → Keep、改写引用 → Write 字面值、字面行规范化（含 rgba 补 alpha)、不可解析 → Reset、`var:` 串不是颜色。核心测试 **85 passed / 0 failed / 1 ignored**（79＋6）。
+
+第十二节已知差异第 5 条（「varMode 条目只读：显示变量解析值」）的显示部分就此更正为「显示存储原串、色块解析色」；右键切 varMode 与变量选择器仍留四期。
+
+#### 3. 文件页空状态不渲染表头
+
+原版空表只有居中空文案（截图双证）；GPUI 改为 `ops` 非空才渲染 `op_head_row`，空时仅空文案。
+
+#### 4. 按钮样式统一（CSS 坐实）
+
+- 出处：INI 添加/删除＝`btn btn--primary btn--sm`／`btn btn--danger btn--sm`（ini-editor.js:243-244）；文件复制/删除同类（file-copy-editor.js:562-563）；类定义 components.css:39ff（`--primary`：accent 填充＋on-accent＋600)、:59ff（`--danger`：**透明底**＋danger 边框＋danger 字，hover 才 danger-bg)。
+- GPUI：文件页 +复制 改 primary 填充、+删除 改 danger——与 INI 页同一 `op_sm_btn` 出口；`op_sm_btn` 的 danger 形态由旧「danger-bg 填充」改回透明底＋1px danger 边框＋danger 字＋hover 时 danger-bg（INI 页删除按钮同受此修正，与原版截图的红描边形态一致）。文件页工具行同时去掉原为 ↑↓ 占位的两个 flex_1 spacer 与 118px 定宽盒，恢复左置自然宽。
+
+#### 验证
+
+- `cargo test -p osc-core`：**85 passed / 0 failed / 1 ignored**。
+- `cargo fmt --all` 已跑；Windows 目标（假 MSVC 垫片）`cargo check --workspace --all-targets` dev 与 `--profile release-fast`：**零错误、零警告**（改动源文件 touch 后强制重检，warning 计数 0）。仍只是类型检查，真机是验收关。
+
+#### 真机复核口径
+
+1. INI 页打开含 var 引用的预设：值框应显示 `var:rgb:1` 原串、色块为变量解析色；**不做任何编辑直接保存，重进编辑该行仍是 `var:rgb:1`**（核心验收）。
+2. 两页工具行无 ↑↓；文件页 +复制 为强调色填充、+删除 为红描边，INI 页 +删除 同为红描边。
+3. 文件页清空全部动作后表头消失、只剩居中空文案；加回一行后表头恢复。

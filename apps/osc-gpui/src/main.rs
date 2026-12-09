@@ -345,7 +345,13 @@ fn op_sm_btn(
     let d = if primary {
         d.bg(accent(hue)).text_color(on_accent())
     } else if danger_style {
-        d.bg(danger_bg()).text_color(danger())
+        // `.btn--danger`: transparent fill, danger border + text;
+        // the danger tint only appears on hover.
+        d.bg(gpui::transparent_black())
+            .border_1()
+            .border_color(danger())
+            .text_color(danger())
+            .hover(|el| el.bg(danger_bg()))
     } else {
         d.bg(bg_tertiary())
             .border_1()
@@ -3139,24 +3145,23 @@ impl UseModeView {
     /// target load and after every structural change so the input
     /// vectors stay parallel to their data arrays.
     fn sync_ini_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let vars = self.edit_var_values.clone();
         self.ini_inputs = self
             .ini_entries()
             .iter()
             .map(|e| {
-                let raw = e["value"].as_str().unwrap_or("");
-                // A var-mode colour row displays the variable's
-                // resolved value (ini-editor.js `displayColorVal`).
-                let display = if e["varMode"].as_bool() == Some(true) {
-                    op_edit::parse_var_ref(raw)
-                        .and_then(|(kind, name)| vars.get(&format!("{kind}:{name}")).cloned())
-                        .unwrap_or_else(|| raw.to_string())
-                } else {
-                    raw.to_string()
-                };
+                // The box always shows the stored string verbatim:
+                // for a `var:` reference that is the reference
+                // itself; the swatch beside it carries the resolved
+                // colour. (An earlier version resolved the variable
+                // into the box like ini-editor.js `displayColorVal`
+                // does on a cache hit — that left a flush one
+                // mistake away from writing the literal back over
+                // the reference, and did not match the original's
+                // un-resolved presentation of the same row.)
+                let raw = e["value"].as_str().unwrap_or("").to_string();
                 cx.new(|cx| {
                     let mut st = InputState::new(window, cx);
-                    st.set_value(display, window, cx);
+                    st.set_value(raw, window, cx);
                     st
                 })
             })
@@ -3198,7 +3203,7 @@ impl UseModeView {
             let Some(input) = self.ini_inputs.get(i) else {
                 continue;
             };
-            if e["_delete"].as_bool() == Some(true) || e["varMode"].as_bool() == Some(true) {
+            if e["_delete"].as_bool() == Some(true) {
                 continue;
             }
             let raw = input.read(cx).value().to_string();
@@ -3207,10 +3212,17 @@ impl UseModeView {
             let field = ini_defs::find_field(&section, &key);
             match field.map(|f| f.ty) {
                 Some(ini_defs::IniType::Rgb) | Some(ini_defs::IniType::Rgba) => {
+                    // The commit decision lives in osc-core so it
+                    // is unit-tested: variable-mode rows and
+                    // untouched `var:` references are never written
+                    // back from the box.
                     let rgba = matches!(field.map(|f| f.ty), Some(ini_defs::IniType::Rgba));
-                    match op_edit::normalize_color(&raw, rgba) {
-                        Some(n) => {
-                            if e["value"].as_str() != Some(n.as_str()) {
+                    let stored = e["value"].as_str().unwrap_or("").to_string();
+                    let var_mode = e["varMode"].as_bool() == Some(true);
+                    match osc_core::color_value::color_flush(&stored, &raw, var_mode, rgba) {
+                        osc_core::color_value::ColorFlush::Keep => {}
+                        osc_core::color_value::ColorFlush::Write(n) => {
+                            if stored != n {
                                 changed = true;
                             }
                             e["value"] = serde_json::json!(n);
@@ -3218,8 +3230,7 @@ impl UseModeView {
                                 input.update(cx, |s, cx| s.set_value(n, window, cx));
                             }
                         }
-                        None => {
-                            let stored = e["value"].as_str().unwrap_or("").to_string();
+                        osc_core::color_value::ColorFlush::Reset => {
                             if stored != raw {
                                 input.update(cx, |s, cx| s.set_value(stored, window, cx));
                             }
@@ -3275,23 +3286,30 @@ impl UseModeView {
             let Some(input) = self.ini_inputs.get(i) else {
                 continue;
             };
-            if e["_delete"].as_bool() == Some(true) || e["varMode"].as_bool() == Some(true) {
+            if e["_delete"].as_bool() == Some(true) {
                 continue;
             }
             let raw = input.read(cx).value().to_string();
             let section = e["section"].as_str().unwrap_or("").to_string();
             let key = e["key"].as_str().unwrap_or("").to_string();
             let field = ini_defs::find_field(&section, &key);
+            let stored = e["value"].as_str().unwrap_or("").to_string();
+            let var_mode = e["varMode"].as_bool() == Some(true);
             let newv = match field.map(|f| f.ty) {
-                Some(ini_defs::IniType::Rgb) => {
-                    op_edit::normalize_color(&raw, false).unwrap_or(raw)
-                }
-                Some(ini_defs::IniType::Rgba) => {
-                    op_edit::normalize_color(&raw, true).unwrap_or(raw)
+                Some(ini_defs::IniType::Rgb) | Some(ini_defs::IniType::Rgba) => {
+                    let rgba = matches!(field.map(|f| f.ty), Some(ini_defs::IniType::Rgba));
+                    // Same decision as `flush_inputs`; Keep/Reset
+                    // leave the stored value in place (the old
+                    // `unwrap_or(raw)` fallback could persist
+                    // unparseable text here).
+                    match osc_core::color_value::color_flush(&stored, &raw, var_mode, rgba) {
+                        osc_core::color_value::ColorFlush::Write(n) => n,
+                        _ => stored.clone(),
+                    }
                 }
                 _ => raw,
             };
-            if e["value"].as_str() != Some(newv.as_str()) {
+            if stored != newv {
                 changed = true;
             }
             e["value"] = serde_json::json!(newv);
@@ -3483,39 +3501,6 @@ impl UseModeView {
             ui_text::text_with("ini.deleted", &[("n", &n.to_string())]),
             false,
         );
-        cx.notify();
-    }
-
-    /// In-table reorder: the selected block moves one step
-    /// (`dir` -1 = up, +1 = down) through `op_edit::reorder_array`
-    /// — the original's drag-reorder reduced to buttons.
-    fn move_ini_selected(&mut self, dir: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ini_sel.is_empty() {
-            return;
-        }
-        self.flush_inputs(window, cx);
-        let entries = self.ini_entries();
-        let mut from: Vec<usize> = self.ini_sel.iter().copied().collect();
-        from.sort_unstable();
-        let to_index = if dir < 0 {
-            if from[0] == 0 {
-                return;
-            }
-            from[0] - 1
-        } else {
-            let last = *from.last().unwrap();
-            if last + 1 >= entries.len() {
-                return;
-            }
-            last + 2
-        };
-        let (next, start) = op_edit::reorder_array(&entries, &from, to_index);
-        let count = from.len();
-        self.set_ini_entries(next);
-        self.ini_sel = (start..start + count).collect();
-        self.ini_anchor = Some(start);
-        self.sync_ini_inputs(window, cx);
-        self.refresh_edit_dirty(cx);
         cx.notify();
     }
 
@@ -3852,36 +3837,6 @@ impl UseModeView {
             ui_text::text_with("file.deleted", &[("n", &n.to_string())]),
             false,
         );
-        cx.notify();
-    }
-
-    fn move_file_selected(&mut self, dir: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_sel.is_empty() {
-            return;
-        }
-        self.flush_inputs(window, cx);
-        let ops = self.unified_ops();
-        let mut from: Vec<usize> = self.file_sel.iter().copied().collect();
-        from.sort_unstable();
-        let to_index = if dir < 0 {
-            if from[0] == 0 {
-                return;
-            }
-            from[0] - 1
-        } else {
-            let last = *from.last().unwrap();
-            if last + 1 >= ops.len() {
-                return;
-            }
-            last + 2
-        };
-        let (next, start) = op_edit::reorder_array(&ops, &from, to_index);
-        let count = from.len();
-        self.set_unified_ops(&next);
-        self.file_sel = (start..start + count).collect();
-        self.file_anchor = Some(start);
-        self.sync_file_inputs(window, cx);
-        self.refresh_edit_dirty(cx);
         cx.notify();
     }
 
@@ -5979,9 +5934,9 @@ impl UseModeView {
                 ui_text::text("ini.desc"),
             ));
         // Add bar: section select, [Mania keys], key combo, add,
-        // delete, and the in-table reorder buttons (the original
-        // reorders by dragging rows; buttons are this phase's
-        // reduced equivalent).
+        // delete. Row reordering is drag-only in the original and
+        // lands with the phase-4 drag work — there is deliberately
+        // no button substitute.
         let section_label = if self.ini_section.is_empty() {
             ui_text::text("ini.selectSection")
         } else {
@@ -6103,16 +6058,6 @@ impl UseModeView {
                     true,
                 )
                 .on_click(cx.listener(|this, _ev, window, cx| this.add_ini(true, window, cx))),
-            )
-            .child(
-                op_sm_btn("ini-move-up", "↑".to_string(), hue, false, false).on_click(
-                    cx.listener(|this, _ev, window, cx| this.move_ini_selected(-1, window, cx)),
-                ),
-            )
-            .child(
-                op_sm_btn("ini-move-down", "↓".to_string(), hue, false, false).on_click(
-                    cx.listener(|this, _ev, window, cx| this.move_ini_selected(1, window, cx)),
-                ),
             );
         header = header.child(add_row);
         // Dropdown lists expand in-flow under the add bar (the
@@ -6553,16 +6498,19 @@ impl UseModeView {
                     .into_any_element()
             }
             ini_defs::IniType::Rgb | ini_defs::IniType::Rgba => {
-                // Display colour: the resolved variable value for
-                // var-mode rows, else the stored value.
-                let display = if var_mode {
-                    op_edit::parse_var_ref(&value)
-                        .and_then(|(kind, name)| {
-                            self.edit_var_values.get(&format!("{kind}:{name}")).cloned()
-                        })
-                        .unwrap_or_else(|| value.clone())
-                } else {
-                    value.clone()
+                // Swatch colour: a stored `var:` reference resolves
+                // through the variable table; an unresolved
+                // reference falls back to opaque black (the
+                // original's `0,0,0` fallback). Literals show
+                // themselves. The box beside it always shows the
+                // stored string verbatim.
+                let display = match op_edit::parse_var_ref(&value) {
+                    Some((kind, name)) => self
+                        .edit_var_values
+                        .get(&format!("{kind}:{name}"))
+                        .cloned()
+                        .unwrap_or_else(|| "0,0,0".to_string()),
+                    None => value.clone(),
                 };
                 let sw_bg = op_edit::parse_color(&display)
                     .map(|(r, g, b, a)| gpui::rgba(u32::from_be_bytes([r, g, b, a])))
@@ -6686,65 +6634,33 @@ impl UseModeView {
                 ui_text::text("file.heading"),
                 ui_text::text("file.desc"),
             ));
+        // Toolbar: copy (`.btn--primary`) + delete (`.btn--danger`)
+        // at the left, nothing else — row reordering is drag-only
+        // in the original and lands with the phase-4 drag work.
         let add_row = div()
             .flex()
             .items_center()
+            .gap(px(8.))
             .mb(px(8.))
             .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .pr(px(8.))
-                    .w(px(118.))
-                    .flex_none()
-                    .child(
-                        op_sm_btn(
-                            "file-add-copy",
-                            ui_text::text("file.copy"),
-                            hue,
-                            false,
-                            false,
-                        )
-                        .flex_1()
-                        .on_click(
-                            cx.listener(|this, _ev, _window, cx| this.add_file_ops("copy", cx)),
-                        ),
-                    )
-                    .child(
-                        op_sm_btn(
-                            "file-add-del",
-                            ui_text::text("file.delete"),
-                            hue,
-                            false,
-                            false,
-                        )
-                        .flex_1()
-                        .on_click(
-                            cx.listener(|this, _ev, _window, cx| this.add_file_ops("delete", cx)),
-                        ),
-                    ),
+                op_sm_btn(
+                    "file-add-copy",
+                    ui_text::text("file.copy"),
+                    hue,
+                    true,
+                    false,
+                )
+                .on_click(cx.listener(|this, _ev, _window, cx| this.add_file_ops("copy", cx))),
             )
-            .child(div().flex_1())
-            .child(div().flex_1())
             .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .flex_none()
-                    .child(
-                        op_sm_btn("file-move-up", "↑".to_string(), hue, false, false).on_click(
-                            cx.listener(|this, _ev, window, cx| {
-                                this.move_file_selected(-1, window, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        op_sm_btn("file-move-down", "↓".to_string(), hue, false, false).on_click(
-                            cx.listener(|this, _ev, window, cx| {
-                                this.move_file_selected(1, window, cx)
-                            }),
-                        ),
-                    ),
+                op_sm_btn(
+                    "file-add-del",
+                    ui_text::text("file.delete"),
+                    hue,
+                    false,
+                    true,
+                )
+                .on_click(cx.listener(|this, _ev, _window, cx| this.add_file_ops("delete", cx))),
             );
         header = header.child(add_row);
         header = header.child(op_delete_zone(
@@ -6756,12 +6672,16 @@ impl UseModeView {
         ));
 
         let mut grid = div().flex().flex_col().w_full().text_size(px(13.));
-        grid = grid.child(op_head_row(vec![
-            (ui_text::text("file.colAction"), Some(72.), false),
-            (ui_text::text("file.colFile"), None, true),
-            (ui_text::text("file.colDest"), None, true),
-            (ui_text::text("file.colExact"), Some(120.), false),
-        ]));
+        // The original renders no column header for an empty
+        // table — just the centred empty text.
+        if !ops.is_empty() {
+            grid = grid.child(op_head_row(vec![
+                (ui_text::text("file.colAction"), Some(72.), false),
+                (ui_text::text("file.colFile"), None, true),
+                (ui_text::text("file.colDest"), None, true),
+                (ui_text::text("file.colExact"), Some(120.), false),
+            ]));
+        }
         if ops.is_empty() {
             grid = grid.child(
                 div()

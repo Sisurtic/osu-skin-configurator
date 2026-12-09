@@ -7,6 +7,11 @@ use serde_json::Value;
 
 use crate::ini_defs::{base_key, find_field};
 
+/// Colour parsing lives in osc-core (`osc_core::color_value`) so
+/// the flush decision built on it is covered by `cargo test`;
+/// re-exported here for the existing call sites.
+pub use osc_core::color_value::parse_color;
+
 /// Names allowed to use the no-hyphen sequence style — the fixed
 /// allowlist from `crates/osc-core/seq-nohyphen.json` (the same file
 /// the original's build.rs emitted to JS as `__SEQ_NOHYPHEN__`).
@@ -182,88 +187,6 @@ pub fn convert_to_skin_ini_path(full_path: &str, skin_path: &str) -> String {
     }
 }
 
-/// Parse a colour in any of the forms the original's colour box
-/// accepts (ColorPicker.parseColor, reduced to the forms reachable
-/// from stored INI values and hand typing): `r,g,b[,a]`, `#rgb`,
-/// `#rrggbb`, `#rrggbbaa`, `rgb(r,g,b)`, `rgba(r,g,b,a)`.
-/// Returns `(r, g, b, a)` with alpha in 0..=255.
-pub fn parse_color(raw: &str) -> Option<(u8, u8, u8, u8)> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return None;
-    }
-    if let Some(hex) = s.strip_prefix('#') {
-        let h: Vec<u8> = (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..(i + 2).min(hex.len())], 16).ok())
-            .collect::<Option<Vec<u8>>>()?;
-        return match hex.len() {
-            3 => {
-                let nib = |c: char| u8::from_str_radix(&c.to_string(), 16).ok().map(|v| v * 17);
-                let mut it = s[1..].chars();
-                Some((nib(it.next()?)?, nib(it.next()?)?, nib(it.next()?)?, 255))
-            }
-            6 => Some((h[0], h[1], h[2], 255)),
-            8 => Some((h[0], h[1], h[2], h[3])),
-            _ => None,
-        };
-    }
-    let inner = if s.to_ascii_lowercase().starts_with("rgb") {
-        let open = s.find('(')?;
-        let close = s.rfind(')')?;
-        &s[open + 1..close]
-    } else {
-        s
-    };
-    let parts: Vec<&str> = inner.split(',').map(|p| p.trim()).collect();
-    if parts.len() < 3 {
-        return None;
-    }
-    let chan = |p: &str| -> Option<u8> {
-        // rgb() allows percentages; the comma form is plain ints.
-        if let Some(pct) = p.strip_suffix('%') {
-            pct.parse::<f64>()
-                .ok()
-                .map(|v| (v * 255. / 100.).round() as u8)
-        } else {
-            p.parse::<f64>().ok().map(|v| v.round() as u8)
-        }
-    };
-    let r = chan(parts[0])?;
-    let g = chan(parts[1])?;
-    let b = chan(parts[2])?;
-    let a = if parts.len() >= 4 {
-        let p = parts[3];
-        if let Some(pct) = p.strip_suffix('%') {
-            pct.parse::<f64>()
-                .ok()
-                .map(|v| (v * 255. / 100.).round() as u8)?
-        } else {
-            let v: f64 = p.parse().ok()?;
-            // rgba() alpha is 0..=1; the comma form is 0..=255.
-            if v <= 1. {
-                (v * 255.).round() as u8
-            } else {
-                v.round() as u8
-            }
-        }
-    } else {
-        255
-    };
-    Some((r, g, b, a))
-}
-
-/// Normalise a colour to the canonical `r,g,b[,a]` string the INI
-/// stores (ini-editor.js colour commit path).
-pub fn normalize_color(raw: &str, rgba: bool) -> Option<String> {
-    let (r, g, b, a) = parse_color(raw)?;
-    Some(if rgba {
-        format!("{r},{g},{b},{a}")
-    } else {
-        format!("{r},{g},{b}")
-    })
-}
-
 /// Split a `var:<kind>:<name>` reference into (kind, name)
 /// (var-ref.js `parseVarRef` shape).
 pub fn parse_var_ref(v: &str) -> Option<(&str, &str)> {
@@ -407,6 +330,13 @@ pub fn file_row_plan(ops: &[Value], file_of: impl Fn(&Value) -> &str) -> Vec<Fil
 /// ("insert before this row" semantics in original positions) —
 /// op-table.js `reorderArray`. Returns the new array and the start
 /// index of the moved block.
+///
+/// Currently uncalled: row reordering is drag-only in the original
+/// and lands with the phase-4 drag work (the arrow-button
+/// substitute was removed in the phase-2 comparison pass). Kept as
+/// the drag primitive, mirroring core's retained
+/// `reorder_children`.
+#[allow(dead_code)]
 pub fn reorder_array<T: Clone>(
     arr: &[T],
     from_indices: &[usize],

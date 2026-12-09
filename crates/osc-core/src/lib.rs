@@ -9,6 +9,7 @@
 //! [`preset_manager`]) and `config.json` (owned by [`config_store`]) stay
 //! byte-compatible with the Tauri v1.2.0 release.
 
+pub mod color_value;
 pub mod config_store;
 pub mod i18n;
 pub mod ini_reader;
