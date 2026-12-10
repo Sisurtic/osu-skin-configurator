@@ -1344,3 +1344,35 @@ GPUI 旧实现量测：按钮 x 27→395 设备 px（内缩仅 ≈17)、按钮�
 3. var 绑定：对含 tint 变量的皮肤，绑定变量后条目显示 `var:tint:名`；不编辑直接保存，重进仍是引用原串（不被解析值覆写）；到颜色变量处改变量值（四期前可用原版或手改 .osp 外手段），重开预览应随变量现值变化。
 4. 图层页：新建栈，添加 2–3 张图层（注意顺序与选择相反），拖拽换序，改混合模式/不透明度，预览合成随之变；☰ 浮层点 9 宫格右下，层跳到画布右下角；canvas 开关切 max 后画布变大。保存→应用→目标文件与预览一致。
 5. 两页各拖一行到删除区删除、拖行换序，保存后重进顺序不回滚；含未知字段的旧预设（如二期建的）反复保存后字段不丢。
+
+---
+
+## 修复：高亮/颜色面板/Esc 优先级（2026-12-10，用户真机三连报）
+
+### 1. 背景选中高亮没做
+
+- **根因**：一二三期所有操作行（INI/文件/染色/图层栈/图层子行）只把名称文字染成 accent 色，行背景从未画——`.hover(bg_hover)` 是唯一背景。原版 op-table 的选区类 `.row--selected`（op-table.js 统一赋予五类行）对应 components.css:1568 `.row--selected { background: var(--accent-bg) !important }`，且 :2482 选中行 hover 时 cell 用 `--accent-bg-hover`（hsl(hue,15%,18%)，variables.css:42）保住色调而非被灰 hover 冲掉；名称变 accent 只是其 :1577 的附带规则，我们此前只抄了附带规则。
+- **修法**：新增调色板 `accent_bg_hover(hue)`；五处行统一补 `.when(selected, bg(accent_bg))`＋hover 条件色（选中→accent-bg-hover、未选→bg-hover）。附带补齐同类列表标记：染色模式列表当前项按 `.dd-menu__item.is-selected`（components.css:209，accent＋600 字重）补 SEMIBOLD；染色/图层变量列表当前绑定项按 `.cvm__row--selected`（:2982，accent-bg-strong，hover 保持）补背景＋accent 字；INI 分组下拉当前 section 同 dd 规则标记。阶段头选中态（一期已有 accent 底边＋accent 字）与原版 `.stage--active .stage__toggle`（:2423）一致，未动。
+
+### 2. 颜色面板点击无效
+
+- **根因**：二三期定例「色块仅展示解析色」（三期已知差异 6），染色段与 INI 的色块**根本没挂 on_click**，图层色块的点击被接去开 var 列表（与原版相反）。原版行为（tint-editor.js:2433、layer-editor.js:690、ini-editor.js:867）：色块点击 `ColorPicker.attach` 打开取色浮层——普通模式 rgba 取色器（染色/图层 alpha 按百分比、INI 按 0..255）、hue-shift 模式打开 PS 式 Adjust 面板（H/S/L 偏移＋不透明度，color-picker.js:538）、var 模式打开变量管理器；onChange 实时落值＋实时预览，onClose 补全质量预览。gpui-component 0.5.1 自带 ColorPicker 只有色板＋hex、无 alpha 与 SV/色相条，不等价，未采用。
+- **修法**：新模块 `color_pop.rs`（状态＋全部颜色数学，逐行对 color-picker.js 的 hsvToRgb/rgbToHsv 与 tint-pipeline.js 的 rgb2hsl/hsl2rgb/shiftRgb）；main.rs 根级浮层渲染（backdrop 外点关闭、右下锚定）：SV 方块（双层渐变）＋色相条＋alpha 条＋HSB/RGB 双模式分量滑杆＋hex 输入（Enter 落值）＋38 色预设板；hue-shift 时为 Adjust 变体（四滑杆＋前后光谱条）。三处色块接线：染色段（关段不响应、var 模式转开既有 var 列表）、图层（var 模式保留开 var 列表、否则开面板）、INI（var 引用行保持只读呈现）。落值走既有通道：patch_tint_targets / patch_layer / write_ini_value，实时预览与关闭补帧沿原版 onChange/onClose 语义；打开态色块 accent 描边对应原版 `.cp-trigger--open`。
+- **差异**：无 Lab 模式分量滑杆、无用户自定义色板/加色按钮、无吸管；面板位置固定右下而非锚定色块旁；alpha 条以灰底渐变代替棋盘格。
+
+### 3. Esc 退位优先级无效
+
+- **根因**：旧实现是三段散装逻辑且层级缺失/错位——(a) 浮层（模式/var/分组等流内列表）**完全不在链上**，列表开着按 Esc 会直接清编辑目标；(b) 编辑模式 Esc 只认名称/描述/预览三个框的聚焦，其余输入框聚焦时 Esc 会穿透去清选区，而那三个框聚焦时又只是「返回不管」，输入从不失焦（gpui-component 的 Input 对 Escape 只 propagate、不自失焦，已查 state.rs:1179）；(c) 编辑模式缺原版中间层：app.js:2472 的链是「cp 浮层开着不清选区 → 当前标签编辑器选区（ini/file/tint/layer 的 hasSelection）→ 激活绑定选区 → 预设选区（脏守卫）」，我们直接从输入跳到编辑目标。
+- **修法**：`handle_key_down` 把 Escape 截给单一有序链 `handle_escape`，每层消费即返回：① 颜色面板 → 流内列表（模式/var/section/key/图层 var）→ 弹窗；② 取消拖拽（补齐 tint/layer/layer_inner 三个此前漏清的 drop hint）；③ 输入失焦（新增 `any_input_focused` 全量扫描各标签输入＋阶段输入，聚焦回根 focus_handle）；④ 模式级——编辑模式先清当前标签的操作表选区（图层页先子列表后栈列表），再走原有的编辑目标脏守卫；使用模式保持原有「清预设选区 → 退皮肤」两层。非 Esc 的弹窗 Enter 确认逻辑不变。
+
+### 验证
+
+- `cargo test -p osc-core`：**91 passed / 0 failed / 1 ignored**，不回归。
+- `color_pop.rs` 单元测试 3/3（HSV 往返、HSL 偏移光谱、hex 解析）：经临时壳以桩类型挂载执行（宿主直接编 osc-gpui 仍受 xattr/libc 既有环境问题所限，与 drag.rs 测试同法）。
+- Windows 目标 cargo check（假 MSVC 垫片）：dev＋release-fast **零错误、零警告**；`cargo fmt --all -- --check` 通过。
+
+### 真机复核口径
+
+1. 五类行逐个点选：行底应有淡 accent 色，hover 时变深 accent 而非灰。
+2. 染色段点色块：面板弹出，拖 SV 方块/色相条颜色实时变、预览跟随；hue-shift 模式点色块应是四滑杆 Adjust 面板；图层与 INI 色块同样可开（INI 的 A 是 0..255、染色是百分比）。
+3. Esc 阶梯：开模式列表按 Esc 只关列表；选了染色行按 Esc 只清行选区、再按才退编辑目标；聚焦任意输入框按 Esc 先失焦、不清选区；拖拽中 Esc 取消且数据不变。

@@ -39,6 +39,7 @@
 //! did (loose presets minus the ones the groups cover).
 
 mod assets;
+mod color_pop;
 mod drag;
 mod file_dialog;
 mod ini_defs;
@@ -61,12 +62,12 @@ use drag::{
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, img, point, px, relative, size, svg, uniform_list, App, AppContext, Application, Bounds,
-    ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit,
-    ParentElement, Pixels, Point, RenderImage, ScrollHandle, Size, StatefulInteractiveElement,
-    Styled, StyledImage, Subscription, TitlebarOptions, UniformListScrollHandle, Window,
-    WindowBounds, WindowOptions,
+    canvas, div, img, point, px, relative, size, svg, uniform_list, App, AppContext, Application,
+    Bounds, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, ScrollHandle, Size,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, TitlebarOptions,
+    UniformListScrollHandle, Window, WindowBounds, WindowOptions,
 };
 use gpui_component::{
     input::{Input, InputEvent, InputState},
@@ -1564,6 +1565,11 @@ fn accent_bg(hue: f32) -> gpui::Hsla {
 fn accent_bg_strong(hue: f32) -> gpui::Hsla {
     hsla(hue, 60., 65., 0.20)
 }
+/// `--accent-bg-hover` (selected op-row background while hovered;
+/// components.css `.op-row.row--selected:hover .op-cell`).
+fn accent_bg_hover(hue: f32) -> gpui::Hsla {
+    hsl(hue, 15., 18.)
+}
 /// `--accent-dim` (activation-forced chip background).
 fn accent_dim(hue: f32) -> gpui::Hsla {
     hsl(hue, 80., 75.)
@@ -1820,6 +1826,9 @@ struct UseModeView {
     /// All colour variables (tint/layer var binding + display
     /// resolution); `edit_var_values` keeps only rgb/rgba values.
     edit_tint_vars: Vec<osc_core::preset_manager::ColorVar>,
+    /// The colour popover (color-picker.js), when open. Root-level
+    /// overlay; sits at the top of the Escape layer chain.
+    color_pop: Option<color_pop::ColorPop>,
     // ── Drag & drop (edit mode; see drag.rs) ───────────────────
     /// Scroll handles for the edit tree and the two operation
     /// tables — tracked so a drag near a list edge can auto-scroll
@@ -2070,6 +2079,7 @@ impl UseModeView {
             layer_preview_missing: false,
             layer_preview_seq: 0,
             edit_tint_vars: Vec::new(),
+            color_pop: None,
             tint_scroll: ScrollHandle::new(),
             layer_scroll: ScrollHandle::new(),
             layer_inner_scroll: ScrollHandle::new(),
@@ -4748,6 +4758,242 @@ impl UseModeView {
     /// capped at 512px lands first (parameter edits stay
     /// responsive), a full pass capped at 1024px follows after a
     /// short settle delay; the sequence guard drops stale work.
+    // ── Colour popover (color-picker.js) ──────────────────────
+
+    fn make_hex_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, gpui::Subscription) {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let text = state.read(cx).value().to_string();
+                    this.apply_hex_input(text, window, cx);
+                }
+            },
+        );
+        (input, sub)
+    }
+
+    /// Tint stage swatch click (tint-editor.js swatch handler):
+    /// stage off → nothing; var mode → the var list (the explicit
+    /// button's list); hue-shift → the Adjust picker; otherwise the
+    /// rgba Picker. Clicking again closes (popover toggle).
+    fn open_tint_color_pop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.color_pop.as_ref().map(|p| p.target),
+            Some(color_pop::ColorTarget::TintStage)
+        ) {
+            self.close_color_pop(cx);
+            return;
+        }
+        let entries = self.tint_entries();
+        let Some(anchor) = self.tint_anchor.filter(|a| *a < entries.len()) else {
+            return;
+        };
+        let e = &entries[anchor];
+        if e["tintEnabled"].as_bool() != Some(true) {
+            return;
+        }
+        if e["varMode"].as_bool() == Some(true) {
+            self.tint_var_open = !self.tint_var_open;
+            if self.tint_var_open {
+                self.tint_mode_open = false;
+            }
+            cx.notify();
+            return;
+        }
+        let eff = self.effective_tint_entry(e);
+        let rgba =
+            op_edit::parse_color(eff["color"].as_str().unwrap_or("")).unwrap_or((0, 0, 0, 255));
+        let (hex, sub) = self.make_hex_input(window, cx);
+        let mut pop = if eff["mode"].as_str() == Some("hue-shift") {
+            let num = |k: &str| e[k].as_f64().unwrap_or(0.) as i32;
+            let adj = [
+                num("hueShift"),
+                num("satShift"),
+                num("lightShift"),
+                (rgba.3 as i32 * 100 + 127) / 255,
+            ];
+            color_pop::ColorPop::new_adjust(color_pop::ColorTarget::TintStage, adj, hex)
+        } else {
+            color_pop::ColorPop::new_picker(color_pop::ColorTarget::TintStage, rgba, hex)
+        };
+        pop._sub = Some(sub);
+        self.color_pop = Some(pop);
+        self.sync_hex_input(window, cx);
+        cx.notify();
+    }
+
+    /// Layer tint swatch click (layer-editor.js): var mode → the
+    /// row's var list (existing behaviour); otherwise the Picker.
+    fn open_layer_color_pop(
+        &mut self,
+        layer_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            self.color_pop.as_ref().map(|p| p.target),
+            Some(color_pop::ColorTarget::LayerTint(ix)) if ix == layer_ix
+        ) {
+            self.close_color_pop(cx);
+            return;
+        }
+        let Some(cur) = self.layer_current() else {
+            return;
+        };
+        let stacks = self.layer_stacks();
+        let Some(layer) = stacks
+            .get(cur)
+            .and_then(|s| s["layers"].as_array())
+            .and_then(|ls| ls.get(layer_ix))
+        else {
+            return;
+        };
+        if layer["varMode"].as_bool() == Some(true) {
+            self.layer_var_for = if self.layer_var_for == Some(layer_ix) {
+                None
+            } else {
+                Some(layer_ix)
+            };
+            cx.notify();
+            return;
+        }
+        let eff = self.effective_tint_entry(layer);
+        let rgba =
+            op_edit::parse_color(eff["color"].as_str().unwrap_or("")).unwrap_or((0, 0, 0, 255));
+        let (hex, sub) = self.make_hex_input(window, cx);
+        let mut pop =
+            color_pop::ColorPop::new_picker(color_pop::ColorTarget::LayerTint(layer_ix), rgba, hex);
+        pop._sub = Some(sub);
+        self.color_pop = Some(pop);
+        self.sync_hex_input(window, cx);
+        cx.notify();
+    }
+
+    /// INI colour swatch click (ini-editor.js): var-mode rows keep
+    /// their read-only presentation (variable editing is phase 4);
+    /// literal rows open the Picker (alpha 0..255 there).
+    fn open_ini_color_pop(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.color_pop.as_ref().map(|p| p.target),
+            Some(color_pop::ColorTarget::IniColor { ix: open_ix, .. }) if open_ix == ix
+        ) {
+            self.close_color_pop(cx);
+            return;
+        }
+        let entries = self.ini_entries();
+        let Some(e) = entries.get(ix) else {
+            return;
+        };
+        let value = e["value"].as_str().unwrap_or("").to_string();
+        if op_edit::parse_var_ref(&value).is_some() {
+            return;
+        }
+        let field = ini_defs::find_field(
+            e["section"].as_str().unwrap_or(""),
+            e["key"].as_str().unwrap_or(""),
+        );
+        let alpha = matches!(field.map(|f| f.ty), Some(ini_defs::IniType::Rgba));
+        let rgba = op_edit::parse_color(&value).unwrap_or((0, 0, 0, 255));
+        let (hex, sub) = self.make_hex_input(window, cx);
+        let mut pop = color_pop::ColorPop::new_picker(
+            color_pop::ColorTarget::IniColor { ix, alpha },
+            rgba,
+            hex,
+        );
+        pop._sub = Some(sub);
+        self.color_pop = Some(pop);
+        self.sync_hex_input(window, cx);
+        cx.notify();
+    }
+
+    fn sync_hex_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pop) = &self.color_pop {
+            let hex = pop.hex.clone();
+            let text = pop.hex_string();
+            hex.update(cx, |st, cx| st.set_value(text, window, cx));
+        }
+    }
+
+    fn apply_hex_input(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(parsed) = color_pop::parse_hex_color(&text) else {
+            self.sync_hex_input(window, cx);
+            return;
+        };
+        if let Some(pop) = &mut self.color_pop {
+            pop.set_rgb(parsed.0, parsed.1, parsed.2);
+            if let Some(a) = parsed.3 {
+                pop.a = a;
+            }
+        }
+        self.apply_color_pop(window, cx);
+    }
+
+    /// Live-apply the popover's working values to its target (the
+    /// original's onChange): tint fans out to all targets, layer
+    /// patches the one layer, INI writes the entry value. The stage
+    /// colour box / layer colour box are re-synced from storage.
+    fn apply_color_pop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pop) = &self.color_pop else {
+            return;
+        };
+        match pop.kind {
+            color_pop::CpKind::Adjust => {
+                let adj = pop.adj;
+                self.patch_tint_targets(cx, move |o| {
+                    o.insert("hueShift".into(), serde_json::json!(adj[0]));
+                    o.insert("satShift".into(), serde_json::json!(adj[1]));
+                    o.insert("lightShift".into(), serde_json::json!(adj[2]));
+                    o.insert(
+                        "color".into(),
+                        serde_json::json!(format!("255,255,255,{}", (adj[3] * 255 + 50) / 100)),
+                    );
+                });
+            }
+            color_pop::CpKind::Picker => match pop.target {
+                color_pop::ColorTarget::TintStage => {
+                    let out = pop.output();
+                    self.patch_tint_targets(cx, move |o| {
+                        o.insert("color".into(), serde_json::json!(out));
+                    });
+                    // The stage colour box shows the stored string.
+                    self.tint_stage_for = None;
+                }
+                color_pop::ColorTarget::LayerTint(layer_ix) => {
+                    if let Some(cur) = self.layer_current() {
+                        let out = pop.output();
+                        self.patch_layer(cur, layer_ix, cx, move |o| {
+                            o.insert("color".into(), serde_json::json!(out));
+                        });
+                        self.layer_tint_for = None;
+                    }
+                }
+                color_pop::ColorTarget::IniColor { ix, .. } => {
+                    let out = pop.output();
+                    self.write_ini_value(ix, out, cx);
+                }
+            },
+        }
+        self.sync_hex_input(window, cx);
+        cx.notify();
+    }
+
+    /// Close the popover; tint targets get the final full-quality
+    /// preview recompute (the original's onClose).
+    fn close_color_pop(&mut self, cx: &mut Context<Self>) {
+        if self.color_pop.take().is_some() {
+            self.schedule_tint_preview(cx);
+            self.schedule_layer_preview(cx);
+            cx.notify();
+        }
+    }
+
     fn schedule_tint_preview(&mut self, cx: &mut Context<Self>) {
         let Some(anchor) = self.tint_anchor else {
             self.tint_preview = None;
@@ -6290,20 +6536,9 @@ impl UseModeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input_focused = [&self.edit_name, &self.edit_desc, &self.edit_preview_path]
-            .iter()
-            .any(|e| e.read(cx).focus_handle(cx).is_focused(window));
-        // Escape clears the editor selection (through the guard);
-        // while typing it keeps the input's own behaviour.
-        if ev.keystroke.key == "escape" {
-            if input_focused {
-                return;
-            }
-            if self.edit_target != EditTarget::None {
-                self.nav_with_guard(PendingNav::Select(EditTarget::None), window, cx);
-            }
-            return;
-        }
+        // Escape is routed by the single ordered chain in
+        // handle_escape (handle_key_down intercepts it first).
+        let input_focused = self.any_input_focused(window, cx);
         if self.selected_skin.is_none() {
             return;
         }
@@ -6416,30 +6651,160 @@ impl UseModeView {
         None
     }
 
-    fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // Escape cancels an in-flight drag (gpui has no built-in
-        // drag cancel; stop_active_drag ends it without a drop, so
-        // no data changes).
-        if ev.keystroke.key == "escape" && cx.has_active_drag() {
+    /// True when any text input in the app holds focus.
+    fn any_input_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        let mut all: Vec<&Entity<InputState>> = vec![
+            &self.skin_search,
+            &self.edit_name,
+            &self.edit_desc,
+            &self.edit_preview_path,
+            &self.ini_key_input,
+            &self.ini_keys_input,
+        ];
+        all.extend(self.ini_inputs.iter());
+        all.extend(self.file_inputs.iter());
+        all.extend(self.tint_inputs.iter());
+        all.extend(self.layer_inputs.iter());
+        all.extend(self.layer_tint_inputs.iter());
+        if let Some(st) = &self.tint_stage {
+            all.push(&st.color);
+            all.extend(st.nums.iter());
+            all.extend(st.hues.iter());
+        }
+        all.iter()
+            .any(|e| e.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// The single ordered Escape chain (app.js: the popover guard,
+    /// the modal guard, InputConfirm's blur, then the layered
+    /// selection clearing). Every layer consumes the key — nothing
+    /// falls through to the next layer on the same press.
+    ///
+    /// 1. Floating layers, topmost first: colour popover → inline
+    ///    lists (mode/var/section/key, layer var list) → modal.
+    /// 2. An in-flight drag is cancelled (no data changes).
+    /// 3. A focused input blurs (focus returns to the root).
+    /// 4. Mode level: edit mode clears the active tab's op-table
+    ///    selection first, then the editor target (dirty-guarded);
+    ///    use mode clears the preset selection, then the skin.
+    fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 1 ── floating layers ────────────────────────────────
+        if self.color_pop.is_some() {
+            self.close_color_pop(cx);
+            return;
+        }
+        if self.tint_mode_open
+            || self.tint_var_open
+            || self.ini_section_open
+            || self.ini_key_open
+            || self.layer_var_for.is_some()
+        {
+            self.tint_mode_open = false;
+            self.tint_var_open = false;
+            self.ini_section_open = false;
+            self.ini_key_open = false;
+            self.layer_var_for = None;
+            cx.notify();
+            return;
+        }
+        if self.modal.is_some() {
+            self.modal = None;
+            cx.notify();
+            return;
+        }
+        // 2 ── drag cancel ────────────────────────────────────
+        if cx.has_active_drag() {
             cx.stop_active_drag(window);
             self.tree_drop = None;
             self.ini_drop = None;
             self.file_drop = None;
+            self.tint_drop = None;
+            self.layer_drop = None;
+            self.layer_inner_drop = None;
             self.drop_line = None;
             self.tree_dragging = None;
             cx.notify();
             return;
         }
-        // A modal swallows program keys; Escape dismisses it (the
-        // prompt's input keeps its own editing keys — those are
-        // handled by the input before this routing sees them).
+        // 3 ── input blur ─────────────────────────────────────
+        if self.any_input_focused(window, cx) {
+            window.focus(&self.focus_handle);
+            cx.notify();
+            return;
+        }
+        // 4 ── mode level ─────────────────────────────────────
+        match self.mode {
+            AppMode::Edit => {
+                // Innermost first: the active tab's op-table
+                // selection (app.js: the active editor's
+                // hasSelection/clearSelection precedes the preset
+                // list's). The layer tab has two tables; the
+                // sub-list is the inner one.
+                let cleared = match self.edit_tab {
+                    EditTab::Ini if !self.ini_sel.is_empty() => {
+                        self.ini_sel.clear();
+                        self.ini_anchor = None;
+                        true
+                    }
+                    EditTab::Files if !self.file_sel.is_empty() => {
+                        self.file_sel.clear();
+                        self.file_anchor = None;
+                        true
+                    }
+                    EditTab::Tint if !self.tint_sel.is_empty() => {
+                        self.tint_sel.clear();
+                        self.tint_anchor = None;
+                        true
+                    }
+                    EditTab::Layer if !self.layer_inner_sel.is_empty() => {
+                        self.layer_inner_sel.clear();
+                        self.layer_inner_anchor = None;
+                        true
+                    }
+                    EditTab::Layer if !self.layer_sel.is_empty() => {
+                        self.layer_sel.clear();
+                        self.layer_anchor = None;
+                        true
+                    }
+                    _ => false,
+                };
+                if cleared {
+                    cx.notify();
+                    return;
+                }
+                if self.edit_target != EditTarget::None {
+                    self.nav_with_guard(PendingNav::Select(EditTarget::None), window, cx);
+                }
+            }
+            AppMode::Use => {
+                if !self.selected_presets.is_empty() || !self.active_tables.is_empty() {
+                    // Clears the whole selection: loose presets and
+                    // active table groups alike (app.js Escape).
+                    self.selected_presets.clear();
+                    self.active_tables.clear();
+                    self.refresh_activation_view();
+                    self.refresh_apply_units();
+                    self.rebuild_rows();
+                    self.restore_selected_preview(cx);
+                    cx.notify();
+                } else if self.selected_skin.is_some() {
+                    self.deselect_skin(cx);
+                }
+            }
+        }
+    }
+
+    fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Escape goes through the single ordered chain.
+        if ev.keystroke.key == "escape" {
+            self.handle_escape(window, cx);
+            return;
+        }
+        // A modal swallows program keys (the prompt's input keeps
+        // its own editing keys — those are handled by the input
+        // before this routing sees them).
         if self.modal.is_some() {
-            if ev.keystroke.key == "escape" {
-                self.modal = None;
-                cx.notify();
-            } else if ev.keystroke.key == "enter"
-                && matches!(self.modal, Some(Modal::NamePrompt { .. }))
-            {
+            if ev.keystroke.key == "enter" && matches!(self.modal, Some(Modal::NamePrompt { .. })) {
                 // The name prompt confirms on Enter (promptNewGroupName).
                 self.confirm_name_prompt(window, cx);
             } else if ev.keystroke.key == "enter"
@@ -6462,31 +6827,6 @@ impl UseModeView {
             .read(cx)
             .focus_handle(cx)
             .is_focused(window);
-        // Use-mode Escape is layered (app.js): clear the preset
-        // selection first, then deselect the skin. While the search
-        // input is focused, Escape keeps the input's own behaviour
-        // (the original's focusable-target guard).
-        if ev.keystroke.key == "escape" {
-            if search_focused {
-                return;
-            }
-            if !self.selected_presets.is_empty() || !self.active_tables.is_empty() {
-                // Layer 1 clears the whole selection: loose presets
-                // and active table groups alike (app.js Escape).
-                self.selected_presets.clear();
-                self.active_tables.clear();
-                self.refresh_activation_view();
-                self.refresh_apply_units();
-                self.rebuild_rows();
-                // With the selection gone, the panel falls back to
-                // the (now empty) selection preview.
-                self.restore_selected_preview(cx);
-                cx.notify();
-            } else if self.selected_skin.is_some() {
-                self.deselect_skin(cx);
-            }
-            return;
-        }
         // Program shortcuts are inert until a skin is selected (app.js
         // early return), and Space / Ctrl+E yield to a focused input
         // (the original's isInput guard); Ctrl+R fires regardless.
@@ -8463,7 +8803,14 @@ impl UseModeView {
             .border_b_1()
             .border_color(border_light())
             .cursor_pointer()
-            .hover(|el| el.bg(bg_hover()))
+            .when(selected, |el| el.bg(accent_bg(hue)))
+            .hover(move |el| {
+                el.bg(if selected {
+                    accent_bg_hover(hue)
+                } else {
+                    bg_hover()
+                })
+            })
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 this.flush_inputs(window, cx);
                 let m = ev.modifiers();
@@ -8628,18 +8975,36 @@ impl UseModeView {
                 .gap(px(8.))
                 .child(
                     div()
+                        .id("tint-swatch")
                         .flex_none()
                         .w(px(24.))
                         .h(px(24.))
                         .rounded(px(4.))
                         .border_1()
-                        .border_color(border_color())
+                        // The open-picker state ring (`.cp-trigger
+                        // --open` in the original): accent border.
+                        .border_color(
+                            if matches!(
+                                self.color_pop.as_ref().map(|p| p.target),
+                                Some(color_pop::ColorTarget::TintStage)
+                            ) {
+                                accent(hue)
+                            } else {
+                                border_color()
+                            },
+                        )
                         .bg(gpui::rgba(
                             ((cr as u32) << 24)
                                 | ((cg as u32) << 16)
                                 | ((cb as u32) << 8)
                                 | ca as u32,
-                        )),
+                        ))
+                        .when(tint_on, |d| {
+                            d.cursor_pointer()
+                                .on_click(cx.listener(|this, _ev, window, cx| {
+                                    this.open_tint_color_pop(window, cx)
+                                }))
+                        }),
                 )
                 .when_some(
                     stage_inputs.as_ref().map(|s| s.color.clone()),
@@ -8773,10 +9138,15 @@ impl UseModeView {
                     list = list.child(
                         div()
                             .id(("tint-mode-opt", opt_ix))
+                            // components.css `.dd-menu__item.is-selected
+                            // { color: var(--accent); font-weight: 600 }`.
+                            .when(is_cur, |el| {
+                                el.text_color(accent(hue)).font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .when(!is_cur, |el| el.text_color(text_primary()))
                             .px(px(10.))
                             .py(px(6.))
                             .text_size(px(13.))
-                            .text_color(if is_cur { accent(hue) } else { text_primary() })
                             .cursor_pointer()
                             .hover(|el| el.bg(bg_hover()))
                             .on_click(cx.listener(move |this, _ev, window, cx| {
@@ -8818,6 +9188,9 @@ impl UseModeView {
             );
             for var in self.edit_tint_vars.iter().filter(|v| v.kind == "tint") {
                 let name = var.name.clone();
+                // components.css `.cvm__row--selected { background:
+                // var(--accent-bg-strong) }` (kept on hover too).
+                let is_cur_var = var_name.as_deref() == Some(var.name.as_str());
                 let label = format!(
                     "{} ({})",
                     var.name,
@@ -8829,12 +9202,21 @@ impl UseModeView {
                 list = list.child(
                     div()
                         .id(("tint-var-opt", var.id as usize))
+                        .when(is_cur_var, |el| {
+                            el.bg(accent_bg_strong(hue)).text_color(accent(hue))
+                        })
+                        .when(!is_cur_var, |el| el.text_color(text_primary()))
                         .px(px(10.))
                         .py(px(6.))
                         .text_size(px(13.))
-                        .text_color(text_primary())
                         .cursor_pointer()
-                        .hover(|el| el.bg(bg_hover()))
+                        .hover(move |el| {
+                            el.bg(if is_cur_var {
+                                accent_bg_strong(hue)
+                            } else {
+                                bg_hover()
+                            })
+                        })
                         .on_click(cx.listener(move |this, _ev, window, cx| {
                             this.bind_tint_var(Some(name.clone()), window, cx);
                         }))
@@ -9328,7 +9710,14 @@ impl UseModeView {
             .border_b_1()
             .border_color(border_light())
             .cursor_pointer()
-            .hover(|el| el.bg(bg_hover()))
+            .when(selected, |el| el.bg(accent_bg(hue)))
+            .hover(move |el| {
+                el.bg(if selected {
+                    accent_bg_hover(hue)
+                } else {
+                    bg_hover()
+                })
+            })
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 this.flush_inputs(window, cx);
                 let m = ev.modifiers();
@@ -9595,17 +9984,35 @@ impl UseModeView {
                         }))
                         .child(ui_text::text("tint.varLiteral")),
                 );
+                let cur_var_name = layers
+                    .get(var_row)
+                    .and_then(|l| {
+                        osc_core::preset_manager::parse_var_ref(l["color"].as_str().unwrap_or(""))
+                    })
+                    .map(|(_, n)| n.to_string());
                 for var in self.edit_tint_vars.iter().filter(|v| v.kind == "tint") {
                     let name = var.name.clone();
+                    // `.cvm__row--selected` (accent-bg-strong), as in
+                    // the tint page's var list.
+                    let is_cur_var = cur_var_name.as_deref() == Some(var.name.as_str());
                     list = list.child(
                         div()
                             .id(("layer-var-opt", var.id as usize))
+                            .when(is_cur_var, |el| {
+                                el.bg(accent_bg_strong(hue)).text_color(accent(hue))
+                            })
+                            .when(!is_cur_var, |el| el.text_color(text_primary()))
                             .px(px(10.))
                             .py(px(6.))
                             .text_size(px(13.))
-                            .text_color(text_primary())
                             .cursor_pointer()
-                            .hover(|el| el.bg(bg_hover()))
+                            .hover(move |el| {
+                                el.bg(if is_cur_var {
+                                    accent_bg_strong(hue)
+                                } else {
+                                    bg_hover()
+                                })
+                            })
                             .on_click(cx.listener(move |this, _ev, window, cx| {
                                 this.bind_layer_var(cur, var_row, Some(name.clone()), window, cx);
                             }))
@@ -9699,7 +10106,14 @@ impl UseModeView {
             .border_b_1()
             .border_color(border_light())
             .cursor_pointer()
-            .hover(|el| el.bg(bg_hover()))
+            .when(selected, |el| el.bg(accent_bg(hue)))
+            .hover(move |el| {
+                el.bg(if selected {
+                    accent_bg_hover(hue)
+                } else {
+                    bg_hover()
+                })
+            })
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 this.flush_inputs(window, cx);
                 let m = ev.modifiers();
@@ -9727,7 +10141,8 @@ impl UseModeView {
 
         if tint_view {
             // Tint cell: enable toggle, swatch (click opens the
-            // var-binding list), colour box, click-cycle mode.
+            // colour popover; var-mode rows open the var-binding
+            // list instead), colour box, click-cycle mode.
             let eff = self.effective_tint_entry(&layer);
             let (cr, cg, cb, ca) =
                 op_edit::parse_color(eff["color"].as_str().unwrap_or("")).unwrap_or((0, 0, 0, 255));
@@ -9777,13 +10192,8 @@ impl UseModeView {
                                 | ca as u32,
                         ))
                         .cursor_pointer()
-                        .on_click(cx.listener(move |this, _ev, _window, cx| {
-                            this.layer_var_for = if this.layer_var_for == Some(layer_ix) {
-                                None
-                            } else {
-                                Some(layer_ix)
-                            };
-                            cx.notify();
+                        .on_click(cx.listener(move |this, _ev, window, cx| {
+                            this.open_layer_color_pop(layer_ix, window, cx)
                         })),
                 );
             if let Some(input) = self.layer_tint_inputs.get(layer_ix).cloned() {
@@ -10168,13 +10578,18 @@ impl UseModeView {
                 .border_color(border_color())
                 .rounded(px(4.));
             for (si, s) in ini_defs::INI_SECTIONS.into_iter().enumerate() {
+                let is_cur = self.ini_section == s;
                 list = list.child(
                     div()
                         .id(("ini-section-opt", si))
+                        // `.dd-menu__item.is-selected` (accent + 600).
+                        .when(is_cur, |el| {
+                            el.text_color(accent(hue)).font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .when(!is_cur, |el| el.text_color(text_primary()))
                         .px(px(10.))
                         .py(px(7.))
                         .text_size(px(13.))
-                        .text_color(text_primary())
                         .cursor_pointer()
                         .hover(|el| el.bg(bg_hover()))
                         .on_click(cx.listener(move |this, _ev, window, cx| {
@@ -10562,7 +10977,18 @@ impl UseModeView {
             .border_b_1()
             .border_color(border_light())
             .cursor_pointer()
-            .hover(|el| el.bg(bg_hover()))
+            // components.css `.row--selected { background:
+            // var(--accent-bg) }`; on hover the selected row keeps
+            // an accent tint (`--accent-bg-hover`) instead of the
+            // plain hover grey.
+            .when(selected, |el| el.bg(accent_bg(hue)))
+            .hover(move |el| {
+                el.bg(if selected {
+                    accent_bg_hover(hue)
+                } else {
+                    bg_hover()
+                })
+            })
             .on_click(cx.listener(move |this, ev: &ClickEvent, _window, cx| {
                 let m = ev.modifiers();
                 op_select_click(
@@ -10750,6 +11176,7 @@ impl UseModeView {
                 let mut wrap = div().flex().items_center().gap(px(6.)).w_full();
                 wrap = wrap.child(
                     div()
+                        .id(("ini-swatch", ix))
                         .flex_none()
                         .w(px(28.))
                         .h(px(28.))
@@ -10760,7 +11187,11 @@ impl UseModeView {
                         } else {
                             border_color()
                         })
-                        .bg(sw_bg),
+                        .bg(sw_bg)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _ev, window, cx| {
+                            this.open_ini_color_pop(ix, window, cx)
+                        })),
                 );
                 if let Some(input) = &input {
                     wrap = wrap.child(op_input_box(input, var_mode));
@@ -11262,7 +11693,14 @@ impl UseModeView {
             .border_b_1()
             .border_color(border_light())
             .cursor_pointer()
-            .hover(|el| el.bg(bg_hover()))
+            .when(selected, |el| el.bg(accent_bg(hue)))
+            .hover(move |el| {
+                el.bg(if selected {
+                    accent_bg_hover(hue)
+                } else {
+                    bg_hover()
+                })
+            })
             .on_click(cx.listener(move |this, ev: &ClickEvent, _window, cx| {
                 let m = ev.modifiers();
                 op_select_click(
@@ -11333,6 +11771,510 @@ impl UseModeView {
                 }
                 cx.notify();
             }))
+    }
+
+    fn handle_root_mouse_move(
+        &mut self,
+        ev: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Colour-popover drags: the zone's mouse_down armed the
+        // drag; moves bubble to the root from anywhere.
+        let changed = {
+            let Some(pop) = &mut self.color_pop else {
+                return;
+            };
+            let Some(drag) = pop.drag else {
+                return;
+            };
+            let zone = match drag {
+                color_pop::CpDrag::Sv => color_pop::ZONE_SV,
+                color_pop::CpDrag::Hue => color_pop::ZONE_HUE,
+                color_pop::CpDrag::Alpha => color_pop::ZONE_ALPHA,
+                color_pop::CpDrag::Slider(i) => color_pop::zone_slider(i),
+            };
+            pop.apply_pointer(zone, f32::from(ev.position.x), f32::from(ev.position.y))
+        };
+        if changed {
+            self.apply_color_pop(window, cx);
+        }
+    }
+
+    fn handle_root_mouse_up(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pop) = &mut self.color_pop {
+            if pop.drag.take().is_some() {
+                self.schedule_tint_preview(cx);
+                self.schedule_layer_preview(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// One interactive popover zone: captures its window bounds via
+    /// a canvas, arms the drag and applies the pointer on mouse
+    /// down. `track` paints the zone's background/track.
+    fn cp_zone(
+        &self,
+        zone: usize,
+        height: f32,
+        track: gpui::AnyElement,
+        thumb: Option<(f32, f32, gpui::Rgba)>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let entity = cx.entity();
+        let drag = match zone {
+            color_pop::ZONE_SV => color_pop::CpDrag::Sv,
+            color_pop::ZONE_HUE => color_pop::CpDrag::Hue,
+            color_pop::ZONE_ALPHA => color_pop::CpDrag::Alpha,
+            z => color_pop::CpDrag::Slider(z - 3),
+        };
+        let mut el = div()
+            .id(("cp-zone", zone))
+            .relative()
+            .flex_1()
+            .h(px(height))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    let changed = if let Some(pop) = &mut this.color_pop {
+                        pop.drag = Some(drag);
+                        pop.apply_pointer(zone, f32::from(ev.position.x), f32::from(ev.position.y))
+                    } else {
+                        false
+                    };
+                    if changed {
+                        this.apply_color_pop(window, cx);
+                    }
+                    cx.notify();
+                }),
+            )
+            .child(
+                canvas(
+                    move |bounds, _window, cx| {
+                        let b = (
+                            f32::from(bounds.origin.x),
+                            f32::from(bounds.origin.y),
+                            f32::from(bounds.size.width),
+                            f32::from(bounds.size.height),
+                        );
+                        entity.update(cx, |this, _cx| {
+                            if let Some(pop) = &mut this.color_pop {
+                                pop.bounds[zone] = Some(b);
+                            }
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(track);
+        if let Some((px_pct, py_pct, color)) = thumb {
+            el = el.child(
+                div()
+                    .absolute()
+                    .left(relative(px_pct))
+                    .top(relative(py_pct))
+                    .ml(px(-7.))
+                    .mt(px(-7.))
+                    .w(px(14.))
+                    .h(px(14.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(gpui::white())
+                    .bg(color)
+                    .shadow_md(),
+            );
+        }
+        el
+    }
+
+    fn render_color_pop(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let pop = self.color_pop.as_ref()?;
+        let hue = self.accent_hue;
+        let (r, g, b, a) = (pop.r, pop.g, pop.b, pop.a);
+        let solid =
+            |rr: u8, gg: u8, bb: u8, aa: u8| gpui::rgba(u32::from_be_bytes([rr, gg, bb, aa]));
+        let hue_segments = |track_h: f32| {
+            let mut row = div().flex().w_full().h(px(track_h));
+            for i in 0..6 {
+                let c0 = color_pop::hsv_to_rgb(i as f32 * 60., 1., 1.);
+                let c1 = color_pop::hsv_to_rgb((i + 1) as f32 * 60., 1., 1.);
+                row = row.child(div().flex_1().h_full().bg(gpui::linear_gradient(
+                    90.,
+                    gpui::linear_color_stop(solid(c0.0, c0.1, c0.2, 255), 0.),
+                    gpui::linear_color_stop(solid(c1.0, c1.1, c1.2, 255), 1.),
+                )));
+            }
+            row
+        };
+
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .w(px(272.))
+            .p(px(12.))
+            .bg(bg_secondary())
+            .border_1()
+            .border_color(border_color())
+            .rounded(px(8.))
+            .shadow_lg();
+
+        match pop.kind {
+            color_pop::CpKind::Picker => {
+                // SV square: hue base + white→transparent + black
+                // gradient overlays, thumb at (s, 1−v).
+                let sv_track = div()
+                    .absolute()
+                    .inset_0()
+                    .bg(solid(
+                        color_pop::hsv_to_rgb(pop.h, 1., 1.).0,
+                        color_pop::hsv_to_rgb(pop.h, 1., 1.).1,
+                        color_pop::hsv_to_rgb(pop.h, 1., 1.).2,
+                        255,
+                    ))
+                    .child(div().absolute().inset_0().bg(gpui::linear_gradient(
+                        90.,
+                        gpui::linear_color_stop(gpui::white(), 0.),
+                        gpui::linear_color_stop(gpui::transparent_black(), 1.),
+                    )))
+                    .child(div().absolute().inset_0().bg(gpui::linear_gradient(
+                        180.,
+                        gpui::linear_color_stop(gpui::transparent_black(), 0.),
+                        gpui::linear_color_stop(gpui::black(), 1.),
+                    )));
+                panel = panel.child(self.cp_zone(
+                    color_pop::ZONE_SV,
+                    150.,
+                    sv_track.into_any_element(),
+                    Some((pop.s, 1. - pop.v, solid(r, g, b, 255))),
+                    cx,
+                ));
+                // Hue strip.
+                panel = panel.child(self.cp_zone(
+                    color_pop::ZONE_HUE,
+                    14.,
+                    hue_segments(14.).into_any_element(),
+                    Some((pop.h / 360., 0.5, solid(r, g, b, 255))),
+                    cx,
+                ));
+                // Alpha strip (colour fading in over grey).
+                let alpha_track = div().absolute().inset_0().bg(hsl(0., 0., 55.)).child(
+                    div().absolute().inset_0().bg(gpui::linear_gradient(
+                        90.,
+                        gpui::linear_color_stop(solid(r, g, b, 0), 0.),
+                        gpui::linear_color_stop(solid(r, g, b, 255), 1.),
+                    )),
+                );
+                panel = panel.child(self.cp_zone(
+                    color_pop::ZONE_ALPHA,
+                    14.,
+                    alpha_track.into_any_element(),
+                    Some((a as f32 / 255., 0.5, solid(r, g, b, a))),
+                    cx,
+                ));
+                // Mode tags + hex input.
+                let tag = |id: &'static str, label: &'static str, active: bool| {
+                    div()
+                        .id(id)
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(4.))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .when(active, |el| el.bg(accent_bg(hue)).text_color(accent(hue)))
+                        .when(!active, |el| el.text_color(text_secondary()))
+                        .child(label)
+                };
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            tag("cp-mode-hsb", "HSB", !pop.rgb_mode).on_click(cx.listener(
+                                |this, _ev, _window, cx| {
+                                    if let Some(p) = &mut this.color_pop {
+                                        p.rgb_mode = false;
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            tag("cp-mode-rgb", "RGB", pop.rgb_mode).on_click(cx.listener(
+                                |this, _ev, _window, cx| {
+                                    if let Some(p) = &mut this.color_pop {
+                                        p.rgb_mode = true;
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(div().flex_1().child(Input::new(&pop.hex))),
+                );
+                // Component sliders.
+                let labels: [&str; 4] = if pop.rgb_mode {
+                    ["R", "G", "B", "A"]
+                } else {
+                    ["H", "S", "V", "A"]
+                };
+                for i in 0..4 {
+                    let (val, mn, mx) = pop.slider_scale(i);
+                    let pct = if mx > mn { (val - mn) / (mx - mn) } else { 0. };
+                    // Track gradient per channel.
+                    let grad: gpui::AnyElement = match (pop.rgb_mode, i) {
+                        (false, 0) => hue_segments(12.).into_any_element(),
+                        (false, 1) => {
+                            let lo = color_pop::hsv_to_rgb(pop.h, 0., pop.v);
+                            let hi = color_pop::hsv_to_rgb(pop.h, 1., pop.v);
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .bg(gpui::linear_gradient(
+                                    90.,
+                                    gpui::linear_color_stop(solid(lo.0, lo.1, lo.2, 255), 0.),
+                                    gpui::linear_color_stop(solid(hi.0, hi.1, hi.2, 255), 1.),
+                                ))
+                                .into_any_element()
+                                .into()
+                        }
+                        (false, 2) => {
+                            let hi = color_pop::hsv_to_rgb(pop.h, 1., 1.);
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .bg(gpui::linear_gradient(
+                                    90.,
+                                    gpui::linear_color_stop(gpui::black(), 0.),
+                                    gpui::linear_color_stop(solid(hi.0, hi.1, hi.2, 255), 1.),
+                                ))
+                                .into_any_element()
+                                .into()
+                        }
+                        (false, _) => div()
+                            .absolute()
+                            .inset_0()
+                            .bg(hsl(0., 0., 55.))
+                            .child(div().absolute().inset_0().bg(gpui::linear_gradient(
+                                90.,
+                                gpui::linear_color_stop(solid(r, g, b, 0), 0.),
+                                gpui::linear_color_stop(solid(r, g, b, 255), 1.),
+                            )))
+                            .into_any_element()
+                            .into(),
+                        (true, 0) => div()
+                            .absolute()
+                            .inset_0()
+                            .bg(gpui::linear_gradient(
+                                90.,
+                                gpui::linear_color_stop(solid(0, g, b, 255), 0.),
+                                gpui::linear_color_stop(solid(255, g, b, 255), 1.),
+                            ))
+                            .into_any_element()
+                            .into(),
+                        (true, 1) => div()
+                            .absolute()
+                            .inset_0()
+                            .bg(gpui::linear_gradient(
+                                90.,
+                                gpui::linear_color_stop(solid(r, 0, b, 255), 0.),
+                                gpui::linear_color_stop(solid(r, 255, b, 255), 1.),
+                            ))
+                            .into_any_element()
+                            .into(),
+                        (true, 2) => div()
+                            .absolute()
+                            .inset_0()
+                            .bg(gpui::linear_gradient(
+                                90.,
+                                gpui::linear_color_stop(solid(r, g, 0, 255), 0.),
+                                gpui::linear_color_stop(solid(r, g, 255, 255), 1.),
+                            ))
+                            .into_any_element()
+                            .into(),
+                        _ => div()
+                            .absolute()
+                            .inset_0()
+                            .bg(hsl(0., 0., 55.))
+                            .child(div().absolute().inset_0().bg(gpui::linear_gradient(
+                                90.,
+                                gpui::linear_color_stop(solid(r, g, b, 0), 0.),
+                                gpui::linear_color_stop(solid(r, g, b, 255), 1.),
+                            )))
+                            .into_any_element()
+                            .into(),
+                    };
+                    let track_wrap = div().relative().flex_1().h(px(12.)).child(grad);
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .w(px(14.))
+                                    .flex_none()
+                                    .text_size(px(12.))
+                                    .text_color(text_secondary())
+                                    .child(labels[i]),
+                            )
+                            .child(self.cp_zone(
+                                color_pop::zone_slider(i),
+                                12.,
+                                track_wrap.into_any_element(),
+                                Some((pct, 0.5, solid(r, g, b, 255))),
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .w(px(36.))
+                                    .flex_none()
+                                    .text_size(px(12.))
+                                    .text_color(text_secondary())
+                                    .child(format!("{}", val.round() as i32)),
+                            ),
+                    );
+                }
+                // Preset palette.
+                let mut presets = div().flex().flex_wrap().gap(px(4.));
+                for (pi, hex) in color_pop::PRESETS.iter().enumerate() {
+                    let (pr, pg, pb, _) = color_pop::parse_hex_color(hex).unwrap();
+                    presets = presets.child(
+                        div()
+                            .id(("cp-preset", pi))
+                            .w(px(18.))
+                            .h(px(18.))
+                            .rounded(px(3.))
+                            .border_1()
+                            .border_color(border_color())
+                            .bg(solid(pr, pg, pb, 255))
+                            .cursor_pointer()
+                            .hover(|el| el.border_color(accent(hue)))
+                            .on_click(cx.listener(move |this, _ev, window, cx| {
+                                if let Some(p) = &mut this.color_pop {
+                                    p.set_rgb(pr, pg, pb);
+                                }
+                                this.apply_color_pop(window, cx);
+                            })),
+                    );
+                }
+                panel = panel.child(presets);
+            }
+            color_pop::CpKind::Adjust => {
+                // Before/after spectrum strips (13 solid samples).
+                let spectrum = |shifted: bool| {
+                    let mut row = div().flex().w_full().h(px(14.));
+                    for i in 0..=12u8 {
+                        let c = color_pop::hsv_to_rgb(i as f32 * 30., 1., 1.);
+                        let c = if shifted {
+                            color_pop::shift_rgb(c, &pop.adj)
+                        } else {
+                            c
+                        };
+                        row = row.child(div().flex_1().h_full().bg(solid(c.0, c.1, c.2, 255)));
+                    }
+                    row
+                };
+                panel = panel.child(spectrum(false));
+                panel = panel.child(spectrum(true));
+                let labels = ["H", "S", "L", "A"];
+                for i in 0..4 {
+                    let (val, mn, mx) = pop.slider_scale(i);
+                    let pct = (val - mn) / (mx - mn);
+                    let grad: gpui::AnyElement = match i {
+                        0 => hue_segments(12.).into_any_element(),
+                        1 => {
+                            let m = pop.adj[0] as f32;
+                            let lo = color_pop::hsv_to_rgb(m, 0., 1.);
+                            let hi = color_pop::hsv_to_rgb(m, 1., 1.);
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .bg(gpui::linear_gradient(
+                                    90.,
+                                    gpui::linear_color_stop(solid(lo.0, lo.1, lo.2, 255), 0.),
+                                    gpui::linear_color_stop(solid(hi.0, hi.1, hi.2, 255), 1.),
+                                ))
+                                .into_any_element()
+                                .into()
+                        }
+                        2 => div()
+                            .absolute()
+                            .inset_0()
+                            .bg(gpui::linear_gradient(
+                                90.,
+                                gpui::linear_color_stop(gpui::black(), 0.),
+                                gpui::linear_color_stop(gpui::white(), 1.),
+                            ))
+                            .into_any_element()
+                            .into(),
+                        _ => div()
+                            .absolute()
+                            .inset_0()
+                            .bg(gpui::linear_gradient(
+                                90.,
+                                gpui::linear_color_stop(solid(128, 128, 128, 0), 0.),
+                                gpui::linear_color_stop(solid(128, 128, 128, 255), 1.),
+                            ))
+                            .into_any_element()
+                            .into(),
+                    };
+                    let track_wrap = div().relative().flex_1().h(px(12.)).child(grad);
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .w(px(14.))
+                                    .flex_none()
+                                    .text_size(px(12.))
+                                    .text_color(text_secondary())
+                                    .child(labels[i]),
+                            )
+                            .child(self.cp_zone(
+                                color_pop::zone_slider(i),
+                                12.,
+                                track_wrap.into_any_element(),
+                                Some((pct, 0.5, solid(255, 255, 255, 255))),
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .w(px(36.))
+                                    .flex_none()
+                                    .text_size(px(12.))
+                                    .text_color(text_secondary())
+                                    .child(format!("{}", val as i32)),
+                            ),
+                    );
+                }
+            }
+        }
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    // Backdrop: outside click closes (the original's
+                    // popover outside-click path). Transparent — the
+                    // popover is non-modal in the original.
+                    div().absolute().inset_0().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, _window, cx| {
+                            this.close_color_pop(cx);
+                        }),
+                    ),
+                )
+                .child(div().absolute().right(px(16.)).bottom(px(16.)).child(panel))
+                .into_any_element(),
+        )
     }
 
     fn render_modal(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -13143,6 +14085,15 @@ impl gpui::Render for UseModeView {
             .text_color(text_primary())
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev, window, cx| this.handle_key_down(ev, window, cx)))
+            .on_mouse_move(
+                cx.listener(|this, ev, window, cx| this.handle_root_mouse_move(ev, window, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, window, cx| {
+                    this.handle_root_mouse_up(window, cx)
+                }),
+            )
             .child(titlebar)
             .child(toolbar)
             .child(
@@ -13155,6 +14106,11 @@ impl gpui::Render for UseModeView {
             );
         let root = if let Some(modal) = self.render_modal(cx) {
             root.child(modal)
+        } else {
+            root
+        };
+        let root = if let Some(pop) = self.render_color_pop(cx) {
+            root.child(pop)
         } else {
             root
         };
