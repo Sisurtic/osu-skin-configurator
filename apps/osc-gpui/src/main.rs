@@ -56,7 +56,8 @@ use std::time::{Duration, Instant};
 
 use drag::{
     plan_op_reorder, plan_tree_drop, reorder_order, root_append_order, DragStep, DropOutcome,
-    FileDrag, IniDrag, Ref as DragRef, TreeDrag, TreeTarget, Zone,
+    FileDrag, IniDrag, LayerDrag, LayerRowDrag, Ref as DragRef, TintDrag, TreeDrag, TreeTarget,
+    Zone,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -277,6 +278,13 @@ enum Modal {
     CenterPrompt {
         inputs: Vec<Entity<InputState>>,
         ix: usize,
+    },
+    /// Layer property popover (layer-editor.js `.layer-props-pop`):
+    /// 9-grid alignment + opacity/offset numeric inputs for one
+    /// layer of the selected stack.
+    LayerProps {
+        layer_ix: usize,
+        inputs: Vec<Entity<InputState>>,
     },
 }
 
@@ -1637,6 +1645,18 @@ enum PvMedia {
     Missing,
 }
 
+/// The tint stage panel's parallel input state: the colour text
+/// box, the six crop/darken number boxes (cropA, cropB, cropC,
+/// cropD, darkenD, darkenOpacity) and the three hue-shift boxes
+/// (hue, sat, light). The stage inputs edit the SELECTION's anchor
+/// entry; discrete edits fan out to every edit target.
+#[derive(Clone)]
+struct TintStageInputs {
+    color: Entity<InputState>,
+    nums: Vec<Entity<InputState>>,
+    hues: Vec<Entity<InputState>>,
+}
+
 struct UseModeView {
     config_dir: PathBuf,
     cfg: config_store::Config,
@@ -1766,6 +1786,40 @@ struct UseModeView {
     /// completions have no window handle to do it themselves).
     pending_ini_resync: bool,
     pending_file_resync: bool,
+    // ── Operation tables (edit mode phase 3: tint-editor.js +
+    // layer-editor.js) ────────────────────────────────────────
+    tint_inputs: Vec<Entity<InputState>>,
+    tint_sel: HashSet<usize>,
+    tint_anchor: Option<usize>,
+    tint_expanded: HashSet<String>,
+    tint_stage: Option<TintStageInputs>,
+    /// The tint entry the stage inputs were last synced from.
+    tint_stage_for: Option<usize>,
+    tint_mode_open: bool,
+    tint_var_open: bool,
+    tint_preview: Option<Arc<RenderImage>>,
+    tint_preview_missing: bool,
+    tint_preview_seq: u64,
+    layer_inputs: Vec<Entity<InputState>>,
+    layer_sel: HashSet<usize>,
+    layer_anchor: Option<usize>,
+    layer_inner_sel: HashSet<usize>,
+    layer_inner_anchor: Option<usize>,
+    layer_tint_view: bool,
+    pending_tint_resync: bool,
+    /// Per-layer tint colour boxes for the CURRENT stack (the
+    /// sub-list's tint view); rebuilt when the current stack
+    /// changes (`layer_tint_for` tracks which stack they mirror).
+    layer_tint_inputs: Vec<Entity<InputState>>,
+    layer_tint_for: Option<usize>,
+    /// The layer row whose var-binding list is open, if any.
+    layer_var_for: Option<usize>,
+    layer_preview: Option<Arc<RenderImage>>,
+    layer_preview_missing: bool,
+    layer_preview_seq: u64,
+    /// All colour variables (tint/layer var binding + display
+    /// resolution); `edit_var_values` keeps only rgb/rgba values.
+    edit_tint_vars: Vec<osc_core::preset_manager::ColorVar>,
     // ── Drag & drop (edit mode; see drag.rs) ───────────────────
     /// Scroll handles for the edit tree and the two operation
     /// tables — tracked so a drag near a list edge can auto-scroll
@@ -1774,6 +1828,9 @@ struct UseModeView {
     edit_scroll: UniformListScrollHandle,
     ini_scroll: ScrollHandle,
     file_scroll: ScrollHandle,
+    tint_scroll: ScrollHandle,
+    layer_scroll: ScrollHandle,
+    layer_inner_scroll: ScrollHandle,
     /// The tree drop the pointer is currently over (updated by
     /// rows' `on_drag_move`; the row that receives `on_drop`
     /// executes it). `Root` = blank list space.
@@ -1785,6 +1842,9 @@ struct UseModeView {
     /// insert before it). The overlay line itself is `drop_line`.
     ini_drop: Option<(usize, bool)>,
     file_drop: Option<(usize, bool)>,
+    tint_drop: Option<(usize, bool)>,
+    layer_drop: Option<(usize, bool)>,
+    layer_inner_drop: Option<(usize, bool)>,
     /// The shared 2px accent drop line in WINDOW coordinates
     /// (left, top, width), rendered by the root as an overlay —
     /// the original draws the op tables' line the same way (a
@@ -1985,6 +2045,37 @@ impl UseModeView {
             file_drop: None,
             drop_line: None,
             pending_file_resync: false,
+            tint_inputs: Vec::new(),
+            tint_sel: HashSet::new(),
+            tint_anchor: None,
+            tint_expanded: HashSet::new(),
+            tint_stage: None,
+            tint_stage_for: None,
+            tint_mode_open: false,
+            tint_var_open: false,
+            tint_preview: None,
+            tint_preview_missing: false,
+            tint_preview_seq: 0,
+            pending_tint_resync: false,
+            layer_inputs: Vec::new(),
+            layer_sel: HashSet::new(),
+            layer_anchor: None,
+            layer_inner_sel: HashSet::new(),
+            layer_inner_anchor: None,
+            layer_tint_view: false,
+            layer_tint_inputs: Vec::new(),
+            layer_tint_for: None,
+            layer_var_for: None,
+            layer_preview: None,
+            layer_preview_missing: false,
+            layer_preview_seq: 0,
+            edit_tint_vars: Vec::new(),
+            tint_scroll: ScrollHandle::new(),
+            layer_scroll: ScrollHandle::new(),
+            layer_inner_scroll: ScrollHandle::new(),
+            tint_drop: None,
+            layer_drop: None,
+            layer_inner_drop: None,
             preset_scroll: VirtualListScrollHandle::new(),
             pv_target: None,
             pv_media: PvMedia::Placeholder,
@@ -3043,6 +3134,28 @@ impl UseModeView {
             .update(cx, |s, cx| s.set_value(String::new(), window, cx));
         self.sync_ini_inputs(window, cx);
         self.sync_file_inputs(window, cx);
+        // Phase 3: same reset for the tint + layer tables.
+        self.tint_sel.clear();
+        self.tint_anchor = None;
+        self.tint_expanded.clear();
+        self.tint_stage = None;
+        self.tint_stage_for = None;
+        self.tint_mode_open = false;
+        self.tint_var_open = false;
+        self.tint_preview = None;
+        self.tint_preview_missing = false;
+        self.layer_sel.clear();
+        self.layer_anchor = None;
+        self.layer_inner_sel.clear();
+        self.layer_inner_anchor = None;
+        self.layer_tint_view = false;
+        self.layer_tint_inputs = Vec::new();
+        self.layer_tint_for = None;
+        self.layer_var_for = None;
+        self.layer_preview = None;
+        self.layer_preview_missing = false;
+        self.sync_tint_inputs(window, cx);
+        self.sync_layer_inputs(window, cx);
         self.refresh_edit_var_values();
         // Basic-tab thumbnail of the preview image, decoded in the
         // background under a generation guard (preview.rs pipeline).
@@ -3331,6 +3444,7 @@ impl UseModeView {
             return;
         };
         if let Ok(vars) = osc_core::preset_manager::list_color_vars(sp) {
+            self.edit_tint_vars = vars.clone();
             for v in vars {
                 if v.kind == "rgb" || v.kind == "rgba" {
                     self.edit_var_values
@@ -3387,12 +3501,1395 @@ impl UseModeView {
             .collect();
     }
 
+    // ── Phase 3: tint + layer data access ─────────────────────
+
+    fn tint_entries(&self) -> Vec<Value> {
+        self.edit_loaded
+            .as_ref()
+            .and_then(|e| e["actions"]["fileTints"].as_array().cloned())
+            .unwrap_or_default()
+    }
+
+    fn set_tint_entries(&mut self, entries: Vec<Value>) {
+        if let Some(e) = self.edit_loaded.as_mut() {
+            e["actions"]["fileTints"] = Value::Array(entries);
+        }
+        self.edit_actions_dirty = true;
+    }
+
+    fn layer_stacks(&self) -> Vec<Value> {
+        self.edit_loaded
+            .as_ref()
+            .and_then(|e| e["actions"]["fileLayers"].as_array().cloned())
+            .unwrap_or_default()
+    }
+
+    fn set_layer_stacks(&mut self, stacks: Vec<Value>) {
+        if let Some(e) = self.edit_loaded.as_mut() {
+            e["actions"]["fileLayers"] = Value::Array(stacks);
+        }
+        self.edit_actions_dirty = true;
+    }
+
+    /// The tint edit targets (tint-editor.js `getEditTargets`):
+    /// the selection when non-empty, else the anchor row.
+    fn tint_targets(&self) -> Vec<usize> {
+        let n = self.tint_entries().len();
+        if self.tint_sel.is_empty() {
+            return self.tint_anchor.filter(|a| *a < n).into_iter().collect();
+        }
+        let mut v: Vec<usize> = self.tint_sel.iter().copied().filter(|i| *i < n).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// The selected layer stack's index, when exactly one stack
+    /// is selected (the detail panel + preview work on one stack;
+    /// a multi-selection shows the original's hint instead).
+    fn layer_current(&self) -> Option<usize> {
+        if self.layer_sel.len() == 1 {
+            let i = *self.layer_sel.iter().next().unwrap();
+            if i < self.layer_stacks().len() {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn sync_tint_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tint_inputs = self
+            .tint_entries()
+            .iter()
+            .map(|e| {
+                let v = e["destination"].as_str().unwrap_or("").to_string();
+                cx.new(|cx| {
+                    let mut st = InputState::new(window, cx)
+                        .placeholder(ui_text::text("tint.destPlaceholder"));
+                    st.set_value(v, window, cx);
+                    st
+                })
+            })
+            .collect();
+    }
+
+    fn sync_layer_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.layer_inputs = self
+            .layer_stacks()
+            .iter()
+            .map(|s| {
+                let v = s["destination"].as_str().unwrap_or("").to_string();
+                cx.new(|cx| {
+                    let mut st = InputState::new(window, cx)
+                        .placeholder(ui_text::text("layer.destPlaceholder"));
+                    st.set_value(v, window, cx);
+                    st
+                })
+            })
+            .collect();
+    }
+
+    /// Rebuild the tint stage inputs from the anchor entry (the
+    /// panel presents the anchor; see `tint_stage_for`).
+    fn sync_tint_stage_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = self.tint_entries();
+        let anchor = self.tint_anchor.filter(|a| *a < entries.len());
+        self.tint_stage_for = anchor;
+        let Some(anchor) = anchor else {
+            self.tint_stage = None;
+            return;
+        };
+        let e = &entries[anchor];
+        let num = |k: &str, d: f64| e[k].as_f64().unwrap_or(d);
+        let mut mk = |v: String, cx: &mut gpui::App| {
+            cx.new(|cx| {
+                let mut st = InputState::new(window, cx);
+                st.set_value(v, window, cx);
+                st
+            })
+        };
+        let color = mk(
+            e["color"].as_str().unwrap_or("255,255,255,255").to_string(),
+            cx,
+        );
+        let nums = [
+            ("cropA", 0.0),
+            ("cropB", 0.0),
+            ("cropC", 32768.0),
+            ("cropD", 0.0),
+            ("darkenD", 0.0),
+            ("darkenOpacity", 0.0),
+        ]
+        .iter()
+        .map(|(k, d)| mk(op_edit::fmt_num(num(k, *d)), cx))
+        .collect();
+        let hues = ["hueShift", "satShift", "lightShift"]
+            .iter()
+            .map(|k| mk(op_edit::fmt_num(num(k, 0.0)), cx))
+            .collect();
+        self.tint_stage = Some(TintStageInputs { color, nums, hues });
+    }
+
+    /// Rebuild the per-layer tint colour boxes for the stack
+    /// they mirror (`layer_tint_for`).
+    fn sync_layer_tint_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.layer_tint_for = self.layer_current();
+        let stacks = self.layer_stacks();
+        let layers = self
+            .layer_tint_for
+            .and_then(|i| stacks.get(i))
+            .and_then(|s| s["layers"].as_array().cloned())
+            .unwrap_or_default();
+        self.layer_tint_inputs = layers
+            .iter()
+            .map(|l| {
+                let v = l["color"].as_str().unwrap_or("255,255,255,255").to_string();
+                cx.new(|cx| {
+                    let mut st = InputState::new(window, cx);
+                    st.set_value(v, window, cx);
+                    st
+                })
+            })
+            .collect();
+    }
+
+    /// Commit the stage panel's text boxes. The fan-out rule: a
+    /// box whose text still equals the ANCHOR's stored value is
+    /// not an edit — it touches nothing (so merely selecting rows
+    /// never rewrites the other targets); a changed box commits
+    /// to every edit target, each through its own colour-flush
+    /// decision. Returns whether anything changed.
+    fn commit_tint_stage(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(stage), Some(anchor)) = (&self.tint_stage, self.tint_anchor) else {
+            return false;
+        };
+        let mut entries = self.tint_entries();
+        if anchor >= entries.len() {
+            return false;
+        }
+        let targets = self.tint_targets();
+        let mut changed = false;
+        let mut need_resync = false;
+        // Colour: per-target flush decision (varMode rows and
+        // untouched references keep their stored string).
+        let raw = stage.color.read(cx).value().to_string();
+        let a_stored = entries[anchor]["color"]
+            .as_str()
+            .unwrap_or("255,255,255,255")
+            .to_string();
+        if raw != a_stored {
+            for &t in &targets {
+                let stored = entries[t]["color"]
+                    .as_str()
+                    .unwrap_or("255,255,255,255")
+                    .to_string();
+                let var_mode = entries[t]["varMode"].as_bool() == Some(true);
+                match osc_core::color_value::color_flush(&stored, &raw, var_mode, true) {
+                    osc_core::color_value::ColorFlush::Write(n) => {
+                        if stored != n {
+                            changed = true;
+                        }
+                        entries[t]["color"] = serde_json::json!(n);
+                    }
+                    osc_core::color_value::ColorFlush::Reset => {
+                        // The anchor box now shows text that is
+                        // not committable for some target; force
+                        // a stage resync so the box snaps back
+                        // (applied after this loop — `stage` is
+                        // borrowed from self here).
+                        need_resync = true;
+                    }
+                    osc_core::color_value::ColorFlush::Keep => {}
+                }
+            }
+        }
+        // Number boxes (crop/darken + hue-shift offsets).
+        let num_keys = [
+            "cropA",
+            "cropB",
+            "cropC",
+            "cropD",
+            "darkenD",
+            "darkenOpacity",
+        ];
+        for (i, k) in num_keys.iter().enumerate() {
+            let Some(input) = stage.nums.get(i) else {
+                continue;
+            };
+            let Ok(v) = input.read(cx).value().trim().parse::<f64>() else {
+                continue;
+            };
+            let a_stored =
+                entries[anchor][k]
+                    .as_f64()
+                    .unwrap_or(if *k == "cropC" { 32768.0 } else { 0.0 });
+            if v != a_stored {
+                for &t in &targets {
+                    entries[t][*k] = serde_json::json!(v);
+                }
+                changed = true;
+            }
+        }
+        for (i, k) in ["hueShift", "satShift", "lightShift"].iter().enumerate() {
+            let Some(input) = stage.hues.get(i) else {
+                continue;
+            };
+            let Ok(v) = input.read(cx).value().trim().parse::<f64>() else {
+                continue;
+            };
+            let a_stored = entries[anchor][k].as_f64().unwrap_or(0.0);
+            if v != a_stored {
+                for &t in &targets {
+                    entries[t][*k] = serde_json::json!(v);
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            self.set_tint_entries(entries);
+        }
+        if need_resync {
+            self.tint_stage_for = None;
+        }
+        changed
+    }
+
+    /// Flush the tint + layer tables: destinations (same commit
+    /// normalisation as the file table), the stage panel, and
+    /// `normalizeOp` clamping for every tint entry. `window` is
+    /// `None` on the detached path (input text is not rewritten
+    /// and an outside-skin destination clears silently).
+    fn flush_tint_layer(
+        &mut self,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut changed = false;
+        // Tint destinations.
+        let mut tents = self.tint_entries();
+        for (i, e) in tents.iter_mut().enumerate() {
+            let Some(input) = self.tint_inputs.get(i).cloned() else {
+                continue;
+            };
+            let raw = input.read(cx).value().to_string();
+            let norm = match window.as_deref_mut() {
+                Some(_) => self.normalize_dest(&raw),
+                None => op_edit::append_src_ext(&raw.trim().trim_matches('"').replace('\\', "/")),
+            };
+            if e["destination"].as_str() != Some(norm.as_str()) {
+                changed = true;
+            }
+            e["destination"] = serde_json::json!(norm);
+            if norm != raw {
+                if let Some(w) = window.as_deref_mut() {
+                    input.update(cx, |s, cx| s.set_value(norm.clone(), w, cx));
+                }
+            }
+        }
+        if self.edit_loaded.is_some() {
+            self.set_tint_entries(tents);
+        }
+        // Stage panel commit (reads the same boxes either way).
+        if self.commit_tint_stage(cx) {
+            changed = true;
+        }
+        // normalizeOp for every entry (needs the source height).
+        if let Some(sp) = self.skin_path.clone() {
+            let mut tents = self.tint_entries();
+            let mut any = false;
+            for e in tents.iter_mut() {
+                let before = e.clone();
+                let src = e["source"].as_str().unwrap_or("");
+                let exact = e["exact"].as_bool().unwrap_or(false);
+                let src_h = osc_core::preset_applier::resolve_preview_source(&sp, src, exact)
+                    .and_then(|p| image::image_dimensions(p).ok())
+                    .map(|(_, h)| h as f64);
+                op_edit::normalize_tint_entry(e, src_h);
+                if *e != before {
+                    any = true;
+                }
+            }
+            if any {
+                self.set_tint_entries(tents);
+                changed = true;
+            }
+        }
+        // Layer tint colours (sub-list tint view boxes), committed
+        // for the stack the boxes mirror — which may no longer be
+        // the current selection if the flush was triggered by a
+        // stack switch.
+        if let Some(for_ix) = self.layer_tint_for {
+            let mut stacks = self.layer_stacks();
+            if for_ix < stacks.len() {
+                let mut layers = stacks[for_ix]["layers"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let mut lchanged = false;
+                for (li, l) in layers.iter_mut().enumerate() {
+                    let Some(input) = self.layer_tint_inputs.get(li) else {
+                        continue;
+                    };
+                    let raw = input.read(cx).value().to_string();
+                    let stored = l["color"].as_str().unwrap_or("255,255,255,255").to_string();
+                    if raw == stored {
+                        continue;
+                    }
+                    let var_mode = l["varMode"].as_bool() == Some(true);
+                    match osc_core::color_value::color_flush(&stored, &raw, var_mode, true) {
+                        osc_core::color_value::ColorFlush::Write(n) => {
+                            l["color"] = serde_json::json!(n);
+                            lchanged = true;
+                        }
+                        osc_core::color_value::ColorFlush::Reset => {
+                            self.layer_tint_for = None;
+                        }
+                        osc_core::color_value::ColorFlush::Keep => {}
+                    }
+                }
+                if lchanged {
+                    stacks[for_ix]["layers"] = Value::Array(layers);
+                    self.set_layer_stacks(stacks);
+                    changed = true;
+                }
+            }
+        }
+        // Layer destinations.
+        let mut stacks = self.layer_stacks();
+        for (i, s) in stacks.iter_mut().enumerate() {
+            let Some(input) = self.layer_inputs.get(i).cloned() else {
+                continue;
+            };
+            let raw = input.read(cx).value().to_string();
+            let norm = match window.as_deref_mut() {
+                Some(_) => self.normalize_dest(&raw),
+                None => op_edit::append_src_ext(&raw.trim().trim_matches('"').replace('\\', "/")),
+            };
+            if s["destination"].as_str() != Some(norm.as_str()) {
+                changed = true;
+            }
+            s["destination"] = serde_json::json!(norm);
+            if norm != raw {
+                if let Some(w) = window.as_deref_mut() {
+                    input.update(cx, |s2, cx| s2.set_value(norm.clone(), w, cx));
+                }
+            }
+        }
+        if self.edit_loaded.is_some() {
+            self.set_layer_stacks(stacks);
+        }
+        changed
+    }
+
     /// Write the row inputs back into the loaded entry, applying
     /// the original's commit-time normalisation (colours canonical,
     /// destinations extension-stripped). Unparseable colour text
     /// cancels back to the stored value instead of committing. The
     /// actions-dirty flag is raised only when a stored value
     /// actually changes.
+    // ── Phase 3: tint operations ──────────────────────────────
+
+    /// Apply a patch to every tint edit target's entry object.
+    /// Callers flush first (the stage panel's pending text must
+    /// land before a discrete edit rewrites the same fields).
+    fn patch_tint_targets(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut serde_json::Map<String, Value>),
+    ) {
+        let targets = self.tint_targets();
+        if targets.is_empty() {
+            return;
+        }
+        let mut entries = self.tint_entries();
+        for t in targets {
+            if let Some(o) = entries[t].as_object_mut() {
+                f(o);
+            }
+        }
+        self.set_tint_entries(entries);
+        self.schedule_tint_preview(cx);
+        cx.notify();
+    }
+
+    /// Add tint entries from the system picker (tint-editor.js
+    /// `addTintImage`): PNG/JPG multi-select starting at the skin
+    /// root; files outside the skin are skipped with a warning.
+    fn add_tint_images(&mut self, cx: &mut Context<Self>) {
+        let skin = self.skin_path.clone();
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let picked = bg
+                .spawn(async move {
+                    file_dialog::pick_files_native(skin.as_deref(), file_dialog::PickFilter::PngJpg)
+                })
+                .await;
+            if picked.is_empty() {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.flush_inputs_detached(cx);
+                let skin_norm = this
+                    .skin_path
+                    .as_deref()
+                    .unwrap_or("")
+                    .replace(char::from(92), "/");
+                let mut entries = this.tint_entries();
+                let mut added: Vec<usize> = Vec::new();
+                let mut outside = false;
+                for p in &picked {
+                    let full = p.to_string_lossy().replace('\\', "/");
+                    let Some(rel) = full
+                        .strip_prefix(&skin_norm)
+                        .map(|r| r.trim_start_matches('/').to_string())
+                        .filter(|r| !r.is_empty())
+                    else {
+                        outside = true;
+                        continue;
+                    };
+                    added.push(entries.len());
+                    entries.push(serde_json::json!({
+                        "source": rel, "destination": "", "exact": false,
+                        "tintEnabled": false, "mode": "replace",
+                        "color": "255,255,255,255",
+                        "hueShift": 0, "satShift": 0, "lightShift": 0,
+                        "cropEnabled": false, "cropA": 0, "cropB": 0,
+                        "cropC": 32768, "cropD": 0, "cropTile": false,
+                        "cropTileDir": "down", "darkenD": 0, "darkenOpacity": 0
+                    }));
+                }
+                if outside {
+                    this.set_status(ui_text::text("file.outsideSkin"), true);
+                }
+                if !added.is_empty() {
+                    this.set_tint_entries(entries);
+                    this.tint_sel = added.iter().copied().collect();
+                    this.tint_anchor = added.last().copied();
+                    this.pending_tint_resync = true;
+                    this.refresh_edit_dirty(cx);
+                    this.schedule_tint_preview(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn delete_tint_payload(
+        &mut self,
+        payload: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_inputs(window, cx);
+        let mut entries = self.tint_entries();
+        let mut idx = payload;
+        idx.sort_unstable_by(|a, b| b.cmp(a));
+        for i in idx {
+            if i < entries.len() {
+                entries.remove(i);
+            }
+        }
+        self.set_tint_entries(entries);
+        self.tint_sel.clear();
+        self.tint_anchor = None;
+        self.tint_stage_for = None;
+        self.sync_tint_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        self.schedule_tint_preview(cx);
+        cx.notify();
+    }
+
+    fn reorder_tint(
+        &mut self,
+        payload: Vec<usize>,
+        to_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_inputs(window, cx);
+        let entries = self.tint_entries();
+        let count = payload.len();
+        let (entries, insert_at) = op_edit::reorder_array(&entries, &payload, to_index);
+        self.set_tint_entries(entries);
+        self.tint_sel = (insert_at..insert_at + count).collect();
+        self.tint_anchor = Some(insert_at);
+        self.tint_stage_for = None;
+        self.sync_tint_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        self.schedule_tint_preview(cx);
+        cx.notify();
+    }
+
+    /// Click a tint row's thumbnail to replace its source
+    /// (tint-editor.js thumbnail click → source picker). A group
+    /// header replaces the whole group: each picked file takes
+    /// over one member's source, keeping that member's other
+    /// parameters; extra picks clone the group head.
+    fn pick_tint_source(&mut self, first_ix: usize, group: bool, cx: &mut Context<Self>) {
+        let entries = self.tint_entries();
+        let Some(head) = entries.get(first_ix).cloned() else {
+            return;
+        };
+        let targets: Vec<usize> = if group {
+            let plan = op_edit::tint_row_plan(&entries);
+            plan.iter()
+                .find_map(|r| match r {
+                    op_edit::FileRow::Group { indices, .. } if indices.contains(&first_ix) => {
+                        Some(indices.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| vec![first_ix])
+        } else {
+            vec![first_ix]
+        };
+        let cur = head["source"].as_str().unwrap_or("").to_string();
+        let initial = PathBuf::from(self.skin_path.as_deref().unwrap_or(""))
+            .join(&cur)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string());
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let picked = bg
+                .spawn(async move {
+                    file_dialog::pick_files_native(
+                        initial.as_deref(),
+                        file_dialog::PickFilter::PngJpg,
+                    )
+                })
+                .await;
+            if picked.is_empty() {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.flush_inputs_detached(cx);
+                let skin_norm = this
+                    .skin_path
+                    .as_deref()
+                    .unwrap_or("")
+                    .replace(char::from(92), "/");
+                let mut rels: Vec<String> = Vec::new();
+                let mut outside = false;
+                for p in &picked {
+                    let full = p.to_string_lossy().replace('\\', "/");
+                    match full
+                        .strip_prefix(&skin_norm)
+                        .map(|r| r.trim_start_matches('/').to_string())
+                        .filter(|r| !r.is_empty())
+                    {
+                        Some(rel) => rels.push(rel),
+                        None => outside = true,
+                    }
+                }
+                if outside {
+                    this.set_status(ui_text::text("file.outsideSkin"), true);
+                }
+                if rels.is_empty() {
+                    return;
+                }
+                let entries = this.tint_entries();
+                let insert_at = targets[0].min(entries.len().saturating_sub(1));
+                let mut fresh: Vec<Value> = Vec::new();
+                for (k, rel) in rels.iter().enumerate() {
+                    let base_ix = targets.get(k).copied().unwrap_or(targets[0]);
+                    let mut e = entries.get(base_ix).cloned().unwrap_or(head.clone());
+                    e["source"] = serde_json::json!(rel);
+                    fresh.push(e);
+                }
+                let tset: HashSet<usize> = targets.iter().copied().collect();
+                let mut next: Vec<Value> = Vec::new();
+                for (i, e) in entries.into_iter().enumerate() {
+                    if i == insert_at {
+                        next.extend(fresh.iter().cloned());
+                    }
+                    if !tset.contains(&i) {
+                        next.push(e);
+                    }
+                }
+                this.tint_sel = (insert_at..insert_at + fresh.len()).collect();
+                this.tint_anchor = Some(insert_at);
+                this.tint_stage_for = None;
+                this.set_tint_entries(next);
+                this.pending_tint_resync = true;
+                this.refresh_edit_dirty(cx);
+                this.schedule_tint_preview(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Group-head Fill (tint-editor.js `fillTintGroup`): write
+    /// the head member's parameters (everything but its source)
+    /// onto every member of its sequence group.
+    fn fill_tint_group(&mut self, first_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_inputs(window, cx);
+        let entries = self.tint_entries();
+        let plan = op_edit::tint_row_plan(&entries);
+        let Some(indices) = plan.iter().find_map(|r| match r {
+            op_edit::FileRow::Group { indices, .. } if indices.contains(&first_ix) => {
+                Some(indices.clone())
+            }
+            _ => None,
+        }) else {
+            return;
+        };
+        let head = entries[indices[0]].clone();
+        let mut entries = entries;
+        for &ix in &indices[1..] {
+            let src = entries[ix]["source"].clone();
+            entries[ix] = head.clone();
+            entries[ix]["source"] = src;
+        }
+        self.set_tint_entries(entries);
+        self.sync_tint_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        self.schedule_tint_preview(cx);
+        cx.notify();
+    }
+
+    /// Bind a tint variable to the edit targets (tint-editor.js
+    /// `tintVarPartial`): the entry stores the reference plus a
+    /// snapshot of the variable's mode/offsets. `None` unbinds:
+    /// a still-referencing colour resets to the original's exit
+    /// values (white / multiply / zero offsets).
+    fn bind_tint_var(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_inputs(window, cx);
+        self.tint_var_open = false;
+        match name {
+            Some(name) => {
+                let var = self
+                    .edit_tint_vars
+                    .iter()
+                    .find(|v| v.kind == "tint" && v.name == name)
+                    .cloned();
+                let Some(var) = var else { return };
+                self.patch_tint_targets(cx, move |o| {
+                    o.insert(
+                        "color".into(),
+                        serde_json::json!(format!("var:tint:{}", var.name)),
+                    );
+                    o.insert("varMode".into(), serde_json::json!(true));
+                    if let Some(m) = &var.mode {
+                        o.insert("mode".into(), serde_json::json!(m));
+                    }
+                    o.insert(
+                        "hueShift".into(),
+                        serde_json::json!(var.hue_shift.unwrap_or(0.0)),
+                    );
+                    o.insert(
+                        "satShift".into(),
+                        serde_json::json!(var.sat_shift.unwrap_or(0.0)),
+                    );
+                    o.insert(
+                        "lightShift".into(),
+                        serde_json::json!(var.light_shift.unwrap_or(0.0)),
+                    );
+                });
+            }
+            None => {
+                self.patch_tint_targets(cx, |o| {
+                    o.remove("varMode");
+                    let is_ref = o
+                        .get("color")
+                        .and_then(|v| v.as_str())
+                        .map(|c| osc_core::preset_manager::parse_var_ref(c).is_some())
+                        .unwrap_or(false);
+                    if is_ref {
+                        o.insert("color".into(), serde_json::json!("255,255,255,255"));
+                        o.insert("mode".into(), serde_json::json!("multiply"));
+                        o.insert("hueShift".into(), serde_json::json!(0));
+                        o.insert("satShift".into(), serde_json::json!(0));
+                        o.insert("lightShift".into(), serde_json::json!(0));
+                    }
+                });
+            }
+        }
+        // The stage colour box must show the new stored string.
+        self.tint_stage_for = None;
+    }
+
+    // ── Phase 3: layer operations ─────────────────────────────
+
+    /// Patch one layer inside one stack, then refresh the
+    /// composite preview.
+    fn patch_layer(
+        &mut self,
+        stack_ix: usize,
+        layer_ix: usize,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut serde_json::Map<String, Value>),
+    ) {
+        let mut stacks = self.layer_stacks();
+        let Some(stack) = stacks.get_mut(stack_ix) else {
+            return;
+        };
+        let Some(layers) = stack["layers"].as_array_mut() else {
+            return;
+        };
+        let Some(layer) = layers.get_mut(layer_ix) else {
+            return;
+        };
+        if let Some(o) = layer.as_object_mut() {
+            f(o);
+        }
+        self.set_layer_stacks(stacks);
+        self.schedule_layer_preview(cx);
+        cx.notify();
+    }
+
+    fn add_layer_stack(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_inputs(window, cx);
+        let mut stacks = self.layer_stacks();
+        stacks.push(serde_json::json!({
+            "destination": "", "canvasMode": "bottom", "layers": []
+        }));
+        let ix = stacks.len() - 1;
+        self.set_layer_stacks(stacks);
+        self.layer_sel = HashSet::from([ix]);
+        self.layer_anchor = Some(ix);
+        self.layer_inner_sel.clear();
+        self.layer_inner_anchor = None;
+        self.layer_tint_view = false;
+        self.sync_layer_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        self.schedule_layer_preview(cx);
+        cx.notify();
+    }
+
+    fn delete_layer_payload(
+        &mut self,
+        payload: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_inputs(window, cx);
+        let mut stacks = self.layer_stacks();
+        let mut idx = payload;
+        idx.sort_unstable_by(|a, b| b.cmp(a));
+        for i in idx {
+            if i < stacks.len() {
+                stacks.remove(i);
+            }
+        }
+        self.set_layer_stacks(stacks);
+        self.layer_sel.clear();
+        self.layer_anchor = None;
+        self.layer_inner_sel.clear();
+        self.layer_inner_anchor = None;
+        self.sync_layer_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        self.schedule_layer_preview(cx);
+        cx.notify();
+    }
+
+    fn reorder_layer(
+        &mut self,
+        payload: Vec<usize>,
+        to_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_inputs(window, cx);
+        let stacks = self.layer_stacks();
+        let count = payload.len();
+        let (stacks, insert_at) = op_edit::reorder_array(&stacks, &payload, to_index);
+        self.set_layer_stacks(stacks);
+        self.layer_sel = (insert_at..insert_at + count).collect();
+        self.layer_anchor = Some(insert_at);
+        self.sync_layer_inputs(window, cx);
+        self.refresh_edit_dirty(cx);
+        self.schedule_layer_preview(cx);
+        cx.notify();
+    }
+
+    /// Add layers to the current stack (layer-editor.js add
+    /// button): every picked file is UNSHIFTED onto the stack, so
+    /// the final order is the reverse of the pick order — the
+    /// original's exact behaviour.
+    fn add_layers_to_stack(&mut self, cx: &mut Context<Self>) {
+        let Some(stack_ix) = self.layer_current() else {
+            return;
+        };
+        let skin = self.skin_path.clone();
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let picked = bg
+                .spawn(async move {
+                    file_dialog::pick_files_native(skin.as_deref(), file_dialog::PickFilter::PngJpg)
+                })
+                .await;
+            if picked.is_empty() {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.flush_inputs_detached(cx);
+                if this.layer_current() != Some(stack_ix) {
+                    return;
+                }
+                let skin_norm = this
+                    .skin_path
+                    .as_deref()
+                    .unwrap_or("")
+                    .replace(char::from(92), "/");
+                let mut rels: Vec<String> = Vec::new();
+                let mut outside = false;
+                for p in &picked {
+                    let full = p.to_string_lossy().replace('\\', "/");
+                    match full
+                        .strip_prefix(&skin_norm)
+                        .map(|r| r.trim_start_matches('/').to_string())
+                        .filter(|r| !r.is_empty())
+                    {
+                        Some(rel) => rels.push(rel),
+                        None => outside = true,
+                    }
+                }
+                if outside {
+                    this.set_status(ui_text::text("file.outsideSkin"), true);
+                }
+                if rels.is_empty() {
+                    return;
+                }
+                let mut stacks = this.layer_stacks();
+                let layers = stacks[stack_ix]["layers"]
+                    .as_array_mut()
+                    .expect("stack layers array");
+                for rel in &rels {
+                    layers.insert(
+                        0,
+                        serde_json::json!({
+                            "source": rel, "exact": false, "blendMode": "normal",
+                            "opacity": 100, "offsetX": 0, "offsetY": 0,
+                            "tintEnabled": false, "mode": "replace",
+                            "color": "255,255,255,255",
+                            "hueShift": 0, "satShift": 0, "lightShift": 0
+                        }),
+                    );
+                }
+                let k = rels.len();
+                this.set_layer_stacks(stacks);
+                this.layer_inner_sel = (0..k).collect();
+                this.layer_inner_anchor = Some(0);
+                this.refresh_edit_dirty(cx);
+                this.schedule_layer_preview(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn delete_layer_inner_payload(
+        &mut self,
+        stack_ix: usize,
+        payload: Vec<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut stacks = self.layer_stacks();
+        let Some(stack) = stacks.get_mut(stack_ix) else {
+            return;
+        };
+        let Some(layers) = stack["layers"].as_array_mut() else {
+            return;
+        };
+        let mut idx = payload;
+        idx.sort_unstable_by(|a, b| b.cmp(a));
+        for i in idx {
+            if i < layers.len() {
+                layers.remove(i);
+            }
+        }
+        self.set_layer_stacks(stacks);
+        self.layer_inner_sel.clear();
+        self.layer_inner_anchor = None;
+        self.refresh_edit_dirty(cx);
+        self.schedule_layer_preview(cx);
+        cx.notify();
+    }
+
+    fn reorder_layer_inner(
+        &mut self,
+        stack_ix: usize,
+        payload: Vec<usize>,
+        to_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let stacks = self.layer_stacks();
+        let Some(stack) = stacks.get(stack_ix) else {
+            return;
+        };
+        let layers = stack["layers"].as_array().cloned().unwrap_or_default();
+        let count = payload.len();
+        let (layers, insert_at) = op_edit::reorder_array(&layers, &payload, to_index);
+        let mut stacks = stacks;
+        stacks[stack_ix]["layers"] = Value::Array(layers);
+        self.set_layer_stacks(stacks);
+        self.layer_inner_sel = (insert_at..insert_at + count).collect();
+        self.layer_inner_anchor = Some(insert_at);
+        self.refresh_edit_dirty(cx);
+        self.schedule_layer_preview(cx);
+        cx.notify();
+    }
+
+    /// Replace one layer's source via the picker.
+    fn pick_layer_source(&mut self, stack_ix: usize, layer_ix: usize, cx: &mut Context<Self>) {
+        let stacks = self.layer_stacks();
+        let cur = stacks
+            .get(stack_ix)
+            .and_then(|s| s["layers"].as_array())
+            .and_then(|ls| ls.get(layer_ix))
+            .and_then(|l| l["source"].as_str())
+            .unwrap_or("")
+            .to_string();
+        let initial = PathBuf::from(self.skin_path.as_deref().unwrap_or(""))
+            .join(&cur)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string());
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let picked = bg
+                .spawn(async move {
+                    file_dialog::pick_files_native(
+                        initial.as_deref(),
+                        file_dialog::PickFilter::PngJpg,
+                    )
+                })
+                .await;
+            let Some(p) = picked.into_iter().next() else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.flush_inputs_detached(cx);
+                let skin_norm = this
+                    .skin_path
+                    .as_deref()
+                    .unwrap_or("")
+                    .replace(char::from(92), "/");
+                let full = p.to_string_lossy().replace('\\', "/");
+                let Some(rel) = full
+                    .strip_prefix(&skin_norm)
+                    .map(|r| r.trim_start_matches('/').to_string())
+                    .filter(|r| !r.is_empty())
+                else {
+                    this.set_status(ui_text::text("file.outsideSkin"), true);
+                    return;
+                };
+                this.patch_layer(stack_ix, layer_ix, cx, move |o| {
+                    o.insert("source".into(), serde_json::json!(rel));
+                });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Bind/unbind a tint variable on one layer (layer-editor.js
+    /// `layerVarPartial`; the unbind reset uses mode `replace`,
+    /// unlike the tint page's `multiply`).
+    fn bind_layer_var(
+        &mut self,
+        stack_ix: usize,
+        layer_ix: usize,
+        name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_inputs(window, cx);
+        self.layer_var_for = None;
+        match name {
+            Some(name) => {
+                let var = self
+                    .edit_tint_vars
+                    .iter()
+                    .find(|v| v.kind == "tint" && v.name == name)
+                    .cloned();
+                let Some(var) = var else { return };
+                self.patch_layer(stack_ix, layer_ix, cx, move |o| {
+                    o.insert(
+                        "color".into(),
+                        serde_json::json!(format!("var:tint:{}", var.name)),
+                    );
+                    o.insert("varMode".into(), serde_json::json!(true));
+                    if let Some(m) = &var.mode {
+                        o.insert("mode".into(), serde_json::json!(m));
+                    }
+                    o.insert(
+                        "hueShift".into(),
+                        serde_json::json!(var.hue_shift.unwrap_or(0.0)),
+                    );
+                    o.insert(
+                        "satShift".into(),
+                        serde_json::json!(var.sat_shift.unwrap_or(0.0)),
+                    );
+                    o.insert(
+                        "lightShift".into(),
+                        serde_json::json!(var.light_shift.unwrap_or(0.0)),
+                    );
+                });
+            }
+            None => {
+                self.patch_layer(stack_ix, layer_ix, cx, |o| {
+                    o.remove("varMode");
+                    let is_ref = o
+                        .get("color")
+                        .and_then(|v| v.as_str())
+                        .map(|c| osc_core::preset_manager::parse_var_ref(c).is_some())
+                        .unwrap_or(false);
+                    if is_ref {
+                        o.insert("color".into(), serde_json::json!("255,255,255,255"));
+                        o.insert("mode".into(), serde_json::json!("replace"));
+                        o.insert("hueShift".into(), serde_json::json!(0));
+                        o.insert("satShift".into(), serde_json::json!(0));
+                        o.insert("lightShift".into(), serde_json::json!(0));
+                    }
+                });
+            }
+        }
+    }
+
+    // ── Phase 3: layer property popover ───────────────────────
+
+    fn open_layer_props(
+        &mut self,
+        stack_ix: usize,
+        layer_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_inputs(window, cx);
+        let stacks = self.layer_stacks();
+        let Some(layer) = stacks
+            .get(stack_ix)
+            .and_then(|s| s["layers"].as_array())
+            .and_then(|ls| ls.get(layer_ix))
+        else {
+            return;
+        };
+        let vals = [
+            op_edit::fmt_num(layer["opacity"].as_f64().unwrap_or(100.0)),
+            op_edit::fmt_num(layer["offsetX"].as_f64().unwrap_or(0.0)),
+            op_edit::fmt_num(layer["offsetY"].as_f64().unwrap_or(0.0)),
+        ];
+        let inputs = vals
+            .into_iter()
+            .map(|v| {
+                cx.new(|cx| {
+                    let mut st = InputState::new(window, cx);
+                    st.set_value(v, window, cx);
+                    st
+                })
+            })
+            .collect();
+        self.modal = Some(Modal::LayerProps { layer_ix, inputs });
+        // Remember which stack the popover belongs to via the
+        // current selection (the popover only opens from it).
+        let _ = stack_ix;
+        cx.notify();
+    }
+
+    /// Canvas size of a stack from the layers' natural sizes
+    /// (layer-editor.js `canvasSizeFor`): `max` takes the
+    /// per-axis maximum, `bottom` the lowest layer's size;
+    /// layers without a readable image count as 1×1.
+    fn layer_canvas_size(&self, stack_ix: usize) -> (f64, f64) {
+        let stacks = self.layer_stacks();
+        let Some(stack) = stacks.get(stack_ix) else {
+            return (1.0, 1.0);
+        };
+        let sp = self.skin_path.as_deref().unwrap_or("");
+        let dims: Vec<(f64, f64)> = stack["layers"]
+            .as_array()
+            .map(|ls| {
+                ls.iter()
+                    .map(|l| {
+                        let src = l["source"].as_str().unwrap_or("");
+                        let exact = l["exact"].as_bool().unwrap_or(false);
+                        osc_core::preset_applier::resolve_preview_source(sp, src, exact)
+                            .and_then(|p| image::image_dimensions(p).ok())
+                            .map(|(w, h)| (w as f64, h as f64))
+                            .unwrap_or((1.0, 1.0))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if dims.is_empty() {
+            return (1.0, 1.0);
+        }
+        if stack["canvasMode"].as_str() == Some("max") {
+            let w = dims.iter().map(|d| d.0).fold(0.0, f64::max);
+            let h = dims.iter().map(|d| d.1).fold(0.0, f64::max);
+            (w.max(1.0), h.max(1.0))
+        } else {
+            dims.last().copied().unwrap_or((1.0, 1.0))
+        }
+    }
+
+    fn layer_props_align(&mut self, pos: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(stack_ix) = self.layer_current() else {
+            return;
+        };
+        let Some(Modal::LayerProps { layer_ix, inputs }) = &self.modal else {
+            return;
+        };
+        let layer_ix = *layer_ix;
+        let inputs = inputs.clone();
+        let (cw, ch) = self.layer_canvas_size(stack_ix);
+        let stacks = self.layer_stacks();
+        let (lw, lh) = stacks
+            .get(stack_ix)
+            .and_then(|s| s["layers"].as_array())
+            .and_then(|ls| ls.get(layer_ix))
+            .map(|l| {
+                let src = l["source"].as_str().unwrap_or("");
+                let exact = l["exact"].as_bool().unwrap_or(false);
+                let sp = self.skin_path.as_deref().unwrap_or("");
+                osc_core::preset_applier::resolve_preview_source(sp, src, exact)
+                    .and_then(|p| image::image_dimensions(p).ok())
+                    .map(|(w, h)| (w as f64, h as f64))
+                    .unwrap_or((1.0, 1.0))
+            })
+            .unwrap_or((1.0, 1.0));
+        let round2 = |v: f64| (v * 100.0).round() / 100.0;
+        let x = round2(if pos.contains("left") {
+            0.0
+        } else if pos.contains("right") {
+            cw - lw
+        } else {
+            (cw - lw) / 2.0
+        });
+        let y = round2(if pos.contains("top") {
+            0.0
+        } else if pos.contains("bottom") {
+            ch - lh
+        } else {
+            (ch - lh) / 2.0
+        });
+        self.patch_layer(stack_ix, layer_ix, cx, move |o| {
+            o.insert("offsetX".into(), serde_json::json!(x));
+            o.insert("offsetY".into(), serde_json::json!(y));
+        });
+        if let Some(ix_in) = inputs.get(1) {
+            ix_in.update(cx, |s, cx| s.set_value(op_edit::fmt_num(x), window, cx));
+        }
+        if let Some(iy_in) = inputs.get(2) {
+            iy_in.update(cx, |s, cx| s.set_value(op_edit::fmt_num(y), window, cx));
+        }
+        cx.notify();
+    }
+
+    fn confirm_layer_props(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(stack_ix) = self.layer_current() else {
+            self.modal = None;
+            return;
+        };
+        let Some(Modal::LayerProps { layer_ix, inputs }) = &self.modal else {
+            return;
+        };
+        let layer_ix = *layer_ix;
+        let inputs = inputs.clone();
+        let parse = |i: usize, d: f64| {
+            inputs
+                .get(i)
+                .and_then(|e| e.read(cx).value().trim().parse::<f64>().ok())
+                .unwrap_or(d)
+        };
+        let round2 = |v: f64| (v * 100.0).round() / 100.0;
+        let opacity = round2(parse(0, 100.0)).clamp(0.0, 100.0);
+        let ox = round2(parse(1, 0.0));
+        let oy = round2(parse(2, 0.0));
+        self.modal = None;
+        self.flush_inputs(window, cx);
+        self.patch_layer(stack_ix, layer_ix, cx, move |o| {
+            o.insert("opacity".into(), serde_json::json!(opacity));
+            o.insert("offsetX".into(), serde_json::json!(ox));
+            o.insert("offsetY".into(), serde_json::json!(oy));
+        });
+    }
+
+    // ── Phase 3: previews ─────────────────────────────────────
+
+    /// The entry as the preview must see it: a `var:` colour
+    /// resolves through the variable snapshot (mode + offsets
+    /// included for tint variables), like the original's
+    /// `resolveTintForPreview`.
+    fn effective_tint_entry(&self, e: &Value) -> Value {
+        let mut eff = e.clone();
+        let color = e["color"].as_str().unwrap_or("");
+        if let Some((kind, name)) = osc_core::preset_manager::parse_var_ref(color) {
+            if let Some(var) = self
+                .edit_tint_vars
+                .iter()
+                .find(|v| v.kind == kind && v.name == name)
+            {
+                let mut val = var.value.clone();
+                if val.matches(',').count() == 2 {
+                    val.push_str(",255");
+                }
+                eff["color"] = serde_json::json!(val);
+                if kind == "tint" {
+                    if let Some(m) = &var.mode {
+                        eff["mode"] = serde_json::json!(m);
+                    }
+                    eff["hueShift"] = serde_json::json!(var.hue_shift.unwrap_or(0.0));
+                    eff["satShift"] = serde_json::json!(var.sat_shift.unwrap_or(0.0));
+                    eff["lightShift"] = serde_json::json!(var.light_shift.unwrap_or(0.0));
+                }
+            }
+        }
+        eff
+    }
+
+    /// Tint preview: decode the anchor entry's source, run the
+    /// FULL core pipeline (`process_tint_image` — exactly what
+    /// apply writes). Two passes per the audit plan: a fast pass
+    /// capped at 512px lands first (parameter edits stay
+    /// responsive), a full pass capped at 1024px follows after a
+    /// short settle delay; the sequence guard drops stale work.
+    fn schedule_tint_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(anchor) = self.tint_anchor else {
+            self.tint_preview = None;
+            self.tint_preview_missing = false;
+            return;
+        };
+        let entries = self.tint_entries();
+        let Some(entry) = entries.get(anchor) else {
+            self.tint_preview = None;
+            self.tint_preview_missing = false;
+            return;
+        };
+        let Some(sp) = self.skin_path.clone() else {
+            return;
+        };
+        let eff = self.effective_tint_entry(entry);
+        self.tint_preview_seq += 1;
+        let seq = self.tint_preview_seq;
+        cx.spawn(async move |this, cx| {
+            for (cap, settle_ms) in [(512u32, 0u64), (1024u32, 300u64)] {
+                if settle_ms > 0 {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(settle_ms))
+                        .await;
+                    let alive = this
+                        .update(cx, |this, _cx| this.tint_preview_seq == seq)
+                        .unwrap_or(false);
+                    if !alive {
+                        return;
+                    }
+                }
+                let eff2 = eff.clone();
+                let sp2 = sp.clone();
+                let rendered = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let src = eff2["source"].as_str().unwrap_or("");
+                        let exact = eff2["exact"].as_bool().unwrap_or(false);
+                        let abs =
+                            osc_core::preset_applier::resolve_preview_source(&sp2, src, exact)?;
+                        let img = image::open(&abs).ok()?;
+                        let (sw, sh) = (img.width(), img.height());
+                        let img = if sw > cap || sh > cap {
+                            img.thumbnail(cap, cap)
+                        } else {
+                            img
+                        };
+                        let kh = if sh > 0 {
+                            img.height() as f64 / sh as f64
+                        } else {
+                            1.0
+                        };
+                        let mut op = osc_core::preset_applier::tint_op_from_value(&eff2);
+                        op_edit::scale_tint_op(&mut op, kh);
+                        let out = osc_core::preset_applier::process_tint_image(img.to_rgba8(), &op);
+                        Some(preview::rgba_to_render_image(out))
+                    })
+                    .await;
+                let stop = this
+                    .update(cx, |this, cx| {
+                        if this.tint_preview_seq != seq {
+                            return true;
+                        }
+                        match rendered {
+                            Some(img) => {
+                                this.tint_preview = Some(img);
+                                this.tint_preview_missing = false;
+                            }
+                            None => {
+                                this.tint_preview = None;
+                                this.tint_preview_missing = true;
+                            }
+                        }
+                        cx.notify();
+                        false
+                    })
+                    .unwrap_or(true);
+                if stop {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Layer preview: composite the current stack with the core
+    /// engine (`render_layer_stack` — exactly what apply writes),
+    /// thumbnailed to the preview cap.
+    fn schedule_layer_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(cur) = self.layer_current() else {
+            self.layer_preview = None;
+            self.layer_preview_missing = false;
+            return;
+        };
+        let stacks = self.layer_stacks();
+        let Some(stack) = stacks.get(cur).cloned() else {
+            return;
+        };
+        if stack["layers"].as_array().map(|l| l.is_empty()) == Some(true) {
+            self.layer_preview = None;
+            self.layer_preview_missing = false;
+            return;
+        }
+        let Some(sp) = self.skin_path.clone() else {
+            return;
+        };
+        self.layer_preview_seq += 1;
+        let seq = self.layer_preview_seq;
+        cx.spawn(async move |this, cx| {
+            let rendered = cx
+                .background_executor()
+                .spawn(async move {
+                    let out = osc_core::preset_applier::render_layer_stack(&sp, &stack).ok()?;
+                    let img = image::DynamicImage::ImageRgba8(out);
+                    let img = if img.width() > 1024 || img.height() > 1024 {
+                        img.thumbnail(1024, 1024)
+                    } else {
+                        img
+                    };
+                    Some(preview::rgba_to_render_image(img.to_rgba8()))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.layer_preview_seq != seq {
+                    return;
+                }
+                match rendered {
+                    Some(img) => {
+                        this.layer_preview = Some(img);
+                        this.layer_preview_missing = false;
+                    }
+                    None => {
+                        this.layer_preview = None;
+                        this.layer_preview_missing = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn flush_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dirty0 = self.edit_actions_dirty;
         let mut changed = false;
@@ -3471,6 +4968,9 @@ impl UseModeView {
         if self.edit_loaded.is_some() {
             self.set_unified_ops(&ops);
         }
+        if self.flush_tint_layer(Some(window), cx) {
+            changed = true;
+        }
         self.edit_actions_dirty = dirty0 || changed;
     }
 
@@ -3533,6 +5033,9 @@ impl UseModeView {
                 }
             }
             self.set_unified_ops(&ops);
+        }
+        if self.flush_tint_layer(None, cx) {
+            changed = true;
         }
         self.edit_actions_dirty = dirty0 || changed;
     }
@@ -5915,8 +7418,37 @@ impl UseModeView {
             if enabled {
                 t = t
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _ev, _window, cx| {
+                    .on_click(cx.listener(move |this, _ev, window, cx| {
+                        // Commit pending row/stage text before
+                        // leaving the tab (same flush discipline
+                        // as save); then the original's
+                        // selectFirstIfNone for the two new tabs.
+                        this.flush_inputs(window, cx);
                         this.edit_tab = tab;
+                        match tab {
+                            EditTab::Tint => {
+                                if this.tint_anchor.is_none() {
+                                    let n = this.tint_entries().len();
+                                    if n > 0 {
+                                        this.tint_sel = HashSet::from([0]);
+                                        this.tint_anchor = Some(0);
+                                        this.tint_stage_for = None;
+                                    }
+                                }
+                                this.schedule_tint_preview(cx);
+                            }
+                            EditTab::Layer => {
+                                if this.layer_current().is_none()
+                                    && this.layer_sel.is_empty()
+                                    && !this.layer_stacks().is_empty()
+                                {
+                                    this.layer_sel = HashSet::from([0]);
+                                    this.layer_anchor = Some(0);
+                                }
+                                this.schedule_layer_preview(cx);
+                            }
+                            _ => {}
+                        }
                         cx.notify();
                     }));
             } else if !target_none && !active {
@@ -6419,6 +7951,8 @@ impl UseModeView {
             }
             EditTab::Ini => self.render_ini_tab(cx),
             EditTab::Files => self.render_files_tab(cx),
+            EditTab::Tint if !target_none && !plain_group => self.render_tint_tab(cx),
+            EditTab::Layer if !target_none && !plain_group => self.render_layer_tab(cx),
             tab => {
                 // Tint / layer tabs stay read-only this phase
                 // (phase 3 owns them).
@@ -6473,7 +8007,11 @@ impl UseModeView {
                 .overflow_y_scroll()
                 .p(px(20.))
                 .child(div().w_full().px(px(36.)).py(px(24.)).child(content))
-        } else if matches!(self.edit_tab, EditTab::Ini | EditTab::Files) {
+        } else if matches!(
+            self.edit_tab,
+            EditTab::Ini | EditTab::Files | EditTab::Tint | EditTab::Layer
+        ) && !target_none
+        {
             // The INI / file tabs run their own sticky header +
             // scrolling grid (the original's .tab-content.active is
             // a flex column whose grid scrolls internally), so the
@@ -6504,6 +8042,1965 @@ impl UseModeView {
             .child(tabs_el)
             .child(content_wrap)
             .into_any_element()
+    }
+
+    /// Tint tab (tint-editor.js): a split view — the operation
+    /// table on the left (file / destination / exact, sequence
+    /// groups like the file table), the CPU preview + the two
+    /// stage panels on the right.
+    fn render_tint_tab(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let hue = self.accent_hue;
+        let entries = self.tint_entries();
+        let plan = op_edit::tint_row_plan(&entries);
+        let rows_members: Vec<Vec<usize>> = plan
+            .iter()
+            .map(|r| match r {
+                op_edit::FileRow::Single(i) => vec![*i],
+                op_edit::FileRow::Group { indices, .. } => indices.clone(),
+            })
+            .collect();
+
+        // ── Left: table ────────────────────────────────────────
+        let mut header = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .pb(px(10.))
+            .border_b_1()
+            .border_color(border_color())
+            .child(op_heading(
+                ui_text::text("tint.heading"),
+                ui_text::text("tint.desc"),
+            ));
+        header = header.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .mb(px(8.))
+                .child(
+                    op_sm_btn("tint-add", ui_text::text("tint.addImage"), hue, true, false)
+                        .on_click(cx.listener(|this, _ev, _window, cx| this.add_tint_images(cx))),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(text_muted())
+                        .child(ui_text::text("edit.hintAddSelect")),
+                ),
+        );
+        header = header.child(
+            op_delete_zone(
+                "tint-delete-zone",
+                !self.tint_sel.is_empty(),
+                ui_text::text("tint.deleteZone"),
+                cx,
+                |this, window, cx| {
+                    let payload: Vec<usize> = this.tint_sel.iter().copied().collect();
+                    this.delete_tint_payload(payload, window, cx);
+                },
+            )
+            .on_drop::<TintDrag>(cx.listener(|this, drag: &TintDrag, window, cx| {
+                this.tint_drop = None;
+                this.drop_line = None;
+                let payload = drag.members.clone();
+                this.delete_tint_payload(payload, window, cx);
+                cx.notify();
+            })),
+        );
+
+        let mut grid = div().flex().flex_col().w_full().text_size(px(13.));
+        if !entries.is_empty() {
+            grid = grid.child(op_head_row(vec![
+                (ui_text::text("tint.colFile"), None, true),
+                (ui_text::text("tint.colDest"), None, true),
+                (ui_text::text("file.colExact"), Some(120.), false),
+            ]));
+        } else {
+            grid = grid.child(
+                div()
+                    .py(px(20.))
+                    .text_size(px(13.))
+                    .text_color(text_muted())
+                    .text_center()
+                    .child(ui_text::text("tint.empty")),
+            );
+        }
+        for row in &plan {
+            match row {
+                op_edit::FileRow::Single(ix) => {
+                    let ix = *ix;
+                    grid = grid.child(self.render_tint_row(
+                        ix,
+                        vec![ix],
+                        &rows_members,
+                        None,
+                        true,
+                        cx,
+                    ));
+                }
+                op_edit::FileRow::Group { indices, key } => {
+                    let expanded = self.tint_expanded.contains(key);
+                    grid = grid.child(self.render_tint_row(
+                        indices[0],
+                        indices.clone(),
+                        &rows_members,
+                        Some(key.clone()),
+                        true,
+                        cx,
+                    ));
+                    if expanded {
+                        for &ix in indices {
+                            grid = grid.child(self.render_tint_row(
+                                ix,
+                                vec![ix],
+                                &rows_members,
+                                None,
+                                false,
+                                cx,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let body = div()
+            .id("tint-grid-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.tint_scroll)
+            .mt(px(6.))
+            .on_drag_move::<TintDrag>(cx.listener(
+                |this, ev: &DragMoveEvent<TintDrag>, window, cx| {
+                    let members = ev.drag(cx).members.clone();
+                    let focused_ix = this
+                        .tint_inputs
+                        .iter()
+                        .position(|e| e.read(cx).focus_handle(cx).is_focused(window));
+                    if let Some(fx) = focused_ix {
+                        if members.contains(&fx) {
+                            cx.stop_active_drag(window);
+                            this.tint_drop = None;
+                            this.drop_line = None;
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    let b = ev.bounds;
+                    if drag::pointer_inside(
+                        f32::from(b.origin.x),
+                        f32::from(b.origin.y),
+                        f32::from(b.size.width),
+                        f32::from(b.size.height),
+                        f32::from(ev.event.position.x),
+                        f32::from(ev.event.position.y),
+                    ) {
+                        let rel_y = f32::from(ev.event.position.y) - f32::from(b.origin.y);
+                        let h = f32::from(b.size.height);
+                        let mut off = this.tint_scroll.offset();
+                        let max_y = f32::from(this.tint_scroll.max_offset().height);
+                        if rel_y < 60. {
+                            off.y = px((f32::from(off.y) + 10.).min(0.));
+                            this.tint_scroll.set_offset(off);
+                        } else if rel_y > h - 60. {
+                            off.y = px((f32::from(off.y) - 10.).max(-max_y));
+                            this.tint_scroll.set_offset(off);
+                        }
+                    }
+                },
+            ))
+            .child(grid);
+        let left = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(header)
+            .child(body);
+
+        // ── Right: preview + stages ────────────────────────────
+        let mut preview_box = div()
+            .flex_1()
+            .min_h_0()
+            .mb(px(8.))
+            .rounded(px(4.))
+            .bg(hsl(0., 0., 0.07))
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden();
+        if let Some(img_arc) = &self.tint_preview {
+            preview_box = preview_box.child(
+                img(img_arc.clone())
+                    .w_full()
+                    .h_full()
+                    .object_fit(gpui::ObjectFit::Contain),
+            );
+        } else if self.tint_preview_missing {
+            preview_box = preview_box.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(text_muted())
+                    .child(ui_text::text("edit.previewMissing")),
+            );
+        }
+        let right = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(preview_box)
+            .child(self.render_tint_stages(cx));
+
+        div()
+            .flex()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .child(left)
+            .child(div().flex_none().w(px(4.)).mx(px(20.)))
+            .child(right)
+            .into_any_element()
+    }
+
+    /// One tint grid row (see `render_ini_row` for the shared
+    /// conventions). A click flushes first — the stage panel is
+    /// about to re-anchor, and its pending text belongs to the
+    /// row being left.
+    fn render_tint_row(
+        &mut self,
+        ix: usize,
+        members: Vec<usize>,
+        rows_members: &[Vec<usize>],
+        group_key: Option<String>,
+        draggable: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let hue = self.accent_hue;
+        let entries = self.tint_entries();
+        let e = entries.get(ix).cloned().unwrap_or(Value::Null);
+        let is_group = group_key.is_some();
+        let selected = members.iter().all(|m| self.tint_sel.contains(m)) && !members.is_empty();
+        let source = e["source"].as_str().unwrap_or("").to_string();
+        if let Some(first) = members.first() {
+            if let Some(f0) = entries.get(*first) {
+                let f0 = f0["source"].as_str().unwrap_or("").to_string();
+                self.ensure_file_thumb(&f0, cx);
+            }
+        }
+
+        // File cell: group tag (expansion) on headers, thumbnail
+        // (click = re-source), name (+ member count on headers).
+        let mut file_cell = div()
+            .flex_1()
+            .min_w(px(120.))
+            .px(px(12.))
+            .py(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(8.));
+        if let Some(gkey) = &group_key {
+            let gkey = gkey.clone();
+            file_cell = file_cell.child(
+                div()
+                    .id(("tint-group-tag", ix))
+                    .flex_none()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _ev, _window, cx| {
+                        if !this.tint_expanded.remove(&gkey) {
+                            this.tint_expanded.insert(gkey.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(op_tag(ui_text::text("ini.tagGroup"), OpTagKind::Group, hue)),
+            );
+        }
+        let thumb_img = self.file_thumbs.get(&source).cloned().flatten();
+        let mut thumb = div()
+            .id(("tint-thumb", ix))
+            .flex_none()
+            .w(px(28.))
+            .h(px(28.))
+            .rounded(px(3.))
+            .border_1()
+            .border_color(border_color())
+            .bg(bg_secondary())
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _ev, _window, cx| {
+                this.pick_tint_source(ix, is_group, cx);
+            }));
+        thumb = if let Some(arc_img) = thumb_img {
+            thumb.child(
+                img(arc_img)
+                    .w(px(28.))
+                    .h(px(28.))
+                    .object_fit(gpui::ObjectFit::Cover),
+            )
+        } else {
+            thumb.child(icon("file", 14., text_muted()))
+        };
+        file_cell = file_cell.child(thumb);
+        let (name_label, count_suffix) = if is_group {
+            let first = entries.get(members[0]).cloned().unwrap_or(Value::Null);
+            let last = entries
+                .get(*members.last().unwrap_or(&ix))
+                .cloned()
+                .unwrap_or(Value::Null);
+            (
+                seq_group_label(
+                    first["source"].as_str().unwrap_or(""),
+                    last["source"].as_str().unwrap_or(""),
+                ),
+                format!(" ({})", members.len()),
+            )
+        } else {
+            (op_edit::path_basename(&source), String::new())
+        };
+        file_cell = file_cell.child(
+            div()
+                .flex()
+                .items_baseline()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .text_color(if selected {
+                            accent(hue)
+                        } else {
+                            text_primary()
+                        })
+                        .child(name_label.clone()),
+                )
+                .when(!count_suffix.is_empty(), |d| {
+                    d.child(div().text_color(text_muted()).child(count_suffix))
+                }),
+        );
+        // Destination cell: the head member's box on headers.
+        let dest_cell = div()
+            .flex_1()
+            .min_w(px(120.))
+            .px(px(12.))
+            .py(px(8.))
+            .when_some(self.tint_inputs.get(ix).cloned(), |d, input| {
+                d.child(op_input_box(&input, false))
+            });
+
+        // Exact cell: only `@2x` sources can be exact (the stored
+        // value survives while the toggle is disabled, as in the
+        // original). Headers bind the head member (phase-2 rule).
+        let can_exact = op_edit::has_2x(&source);
+        let exact_on = e["exact"].as_bool().unwrap_or(false);
+        let mut exact_cell = div()
+            .w(px(120.))
+            .flex_none()
+            .px(px(6.))
+            .py(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .id(("tint-exact", ix))
+                    .flex_none()
+                    .when(can_exact, |d| d.cursor_pointer())
+                    .when(!can_exact, |d| d.opacity(0.4))
+                    .on_click(cx.listener(move |this, _ev, window, cx| {
+                        if !can_exact {
+                            return;
+                        }
+                        this.flush_inputs(window, cx);
+                        let mut entries = this.tint_entries();
+                        if let Some(o) = entries.get_mut(ix).and_then(|e| e.as_object_mut()) {
+                            let cur = o.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
+                            o.insert("exact".into(), serde_json::json!(!cur));
+                        }
+                        this.set_tint_entries(entries);
+                        this.schedule_tint_preview(cx);
+                        cx.notify();
+                    }))
+                    .child(op_toggle_visual(exact_on && can_exact, hue, !can_exact)),
+            );
+        if is_group {
+            exact_cell = exact_cell.child(
+                op_sm_btn(
+                    "tint-group-fill",
+                    ui_text::text("file.fillAll"),
+                    hue,
+                    false,
+                    false,
+                )
+                .on_click(
+                    cx.listener(move |this, _ev, window, cx| this.fill_tint_group(ix, window, cx)),
+                ),
+            );
+        }
+
+        let members_click = members.clone();
+        let rows_owned: Vec<Vec<usize>> = rows_members.to_vec();
+        let payload = TintDrag {
+            members: if selected && self.tint_sel.len() > members.len() {
+                let mut v: Vec<usize> = self.tint_sel.iter().copied().collect();
+                v.sort_unstable();
+                v
+            } else {
+                members.clone()
+            },
+            label: name_label.clone(),
+        };
+        let anchor = members.first().copied().unwrap_or(ix);
+        let members_len = members.len();
+        let row_el = div()
+            .id(("tint-row", ix))
+            .flex()
+            .w_full()
+            .border_b_1()
+            .border_color(border_light())
+            .cursor_pointer()
+            .hover(|el| el.bg(bg_hover()))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                this.flush_inputs(window, cx);
+                let m = ev.modifiers();
+                op_select_click(
+                    &mut this.tint_sel,
+                    &mut this.tint_anchor,
+                    &rows_owned,
+                    &members_click,
+                    m.control,
+                    m.shift,
+                );
+                this.schedule_tint_preview(cx);
+                cx.notify();
+            }))
+            .child(file_cell)
+            .child(dest_cell)
+            .child(exact_cell);
+        if !draggable {
+            return row_el;
+        }
+        row_el
+            .on_drag(
+                payload.clone(),
+                drag_ghost::<TintDrag>(payload.label.clone(), hue),
+            )
+            .on_drag_move::<TintDrag>(cx.listener(
+                move |this, ev: &DragMoveEvent<TintDrag>, _window, cx| {
+                    let b = ev.bounds;
+                    if !drag::pointer_inside(
+                        f32::from(b.origin.x),
+                        f32::from(b.origin.y),
+                        f32::from(b.size.width),
+                        f32::from(b.size.height),
+                        f32::from(ev.event.position.x),
+                        f32::from(ev.event.position.y),
+                    ) {
+                        return;
+                    }
+                    let before = f32::from(ev.event.position.y) - f32::from(b.origin.y)
+                        < f32::from(b.size.height) / 2.;
+                    this.tint_drop = Some((anchor, before));
+                    this.drop_line = Some((
+                        f32::from(b.origin.x),
+                        if before {
+                            f32::from(b.origin.y)
+                        } else {
+                            f32::from(b.origin.y) + f32::from(b.size.height)
+                        },
+                        f32::from(b.size.width),
+                    ));
+                    cx.notify();
+                },
+            ))
+            .on_drop::<TintDrag>(cx.listener(move |this, drag: &TintDrag, window, cx| {
+                let hint = this.tint_drop.take();
+                this.drop_line = None;
+                if let Some((a, before)) = hint {
+                    if a == anchor {
+                        if let Some(to) =
+                            plan_op_reorder(&drag.members, anchor, members_len, before)
+                        {
+                            let payload = drag.members.clone();
+                            this.reorder_tint(payload, to, window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            }))
+    }
+
+    /// The two stage panels under the tint preview. Stage bodies
+    /// dim and disable while their stage is off (the parameters
+    /// stay in memory and return when re-enabled — only the
+    /// header click toggles, per the original).
+    fn render_tint_stages(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let hue = self.accent_hue;
+        let entries = self.tint_entries();
+        let Some(anchor) = self.tint_anchor.filter(|a| *a < entries.len()) else {
+            return div()
+                .text_size(px(12.))
+                .text_color(text_muted())
+                .child(ui_text::text("tint.noSelection"))
+                .into_any_element();
+        };
+        let e = &entries[anchor];
+        let eff = self.effective_tint_entry(e);
+        let tint_on = e["tintEnabled"].as_bool().unwrap_or(false);
+        let crop_on = e["cropEnabled"].as_bool().unwrap_or(false);
+        let mode = eff["mode"].as_str().unwrap_or("replace").to_string();
+        let var_mode = e["varMode"].as_bool() == Some(true);
+        let var_name = osc_core::preset_manager::parse_var_ref(e["color"].as_str().unwrap_or(""))
+            .map(|(_, n)| n.to_string());
+        let (cr, cg, cb, ca) =
+            op_edit::parse_color(eff["color"].as_str().unwrap_or("")).unwrap_or((0, 0, 0, 255));
+        let stage_inputs = self.tint_stage.clone();
+
+        let stage_header = |id: &'static str, label: String, on: bool, key: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .px(px(10.))
+                .py(px(6.))
+                .bg(bg_secondary())
+                .border_b_2()
+                .border_color(if on {
+                    accent(hue)
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if on { accent(hue) } else { text_primary() })
+                .cursor_pointer()
+                .child(label)
+                .on_click(cx.listener(move |this, _ev, window, cx| {
+                    this.flush_inputs(window, cx);
+                    let cur = this
+                        .tint_entries()
+                        .get(this.tint_anchor.unwrap_or(0))
+                        .and_then(|e| e[key].as_bool())
+                        .unwrap_or(false);
+                    this.patch_tint_targets(cx, move |o| {
+                        o.insert(key.into(), serde_json::json!(!cur));
+                    });
+                }))
+        };
+        let num_field = |label: String, input: Option<Entity<InputState>>, disabled: bool| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(text_secondary())
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .w(px(84.))
+                        .flex_none()
+                        .when_some(input, |d, input| d.child(op_input_box(&input, disabled))),
+                )
+        };
+
+        // ── Tint stage body ──
+        let mut tint_body = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.))
+            .px(px(10.))
+            .py(px(8.))
+            .when(!tint_on, |d| d.opacity(0.4));
+        // Swatch + colour text + variable binding button.
+        tint_body = tint_body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(24.))
+                        .h(px(24.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(border_color())
+                        .bg(gpui::rgba(
+                            ((cr as u32) << 24)
+                                | ((cg as u32) << 16)
+                                | ((cb as u32) << 8)
+                                | ca as u32,
+                        )),
+                )
+                .when_some(
+                    stage_inputs.as_ref().map(|s| s.color.clone()),
+                    |d, input| {
+                        d.child(
+                            div()
+                                .w(px(150.))
+                                .flex_none()
+                                .child(op_input_box(&input, !tint_on)),
+                        )
+                    },
+                )
+                .child(
+                    div()
+                        .id("tint-var-btn")
+                        .flex_none()
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(border_color())
+                        .bg(if var_mode {
+                            accent_bg(hue)
+                        } else {
+                            bg_primary()
+                        })
+                        .text_size(px(12.))
+                        .text_color(if var_mode {
+                            accent(hue)
+                        } else {
+                            text_secondary()
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _ev, _window, cx| {
+                            this.tint_var_open = !this.tint_var_open;
+                            if this.tint_var_open {
+                                this.tint_mode_open = false;
+                            }
+                            cx.notify();
+                        }))
+                        .child(match &var_name {
+                            Some(n) => format!("var:tint:{n}"),
+                            None => ui_text::text("edit.varMode"),
+                        }),
+                ),
+        );
+        // Mode box (disabled in var mode — the variable owns the
+        // mode, as in the original).
+        let mode_label = ui_text::text(&format!("tint.mode_{}", mode.replace('-', "_")));
+        tint_body = tint_body.child(
+            div()
+                .id("tint-mode-box")
+                .flex_none()
+                .min_w(px(110.))
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .px(px(10.))
+                .bg(bg_primary())
+                .border_1()
+                .border_color(border_color())
+                .rounded(px(4.))
+                .when(!tint_on || var_mode, |d| d.opacity(0.4))
+                .when(tint_on && !var_mode, |d| {
+                    d.cursor_pointer()
+                        .on_click(cx.listener(|this, _ev, _window, cx| {
+                            this.tint_mode_open = !this.tint_mode_open;
+                            if this.tint_mode_open {
+                                this.tint_var_open = false;
+                            }
+                            cx.notify();
+                        }))
+                })
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(text_primary())
+                        .child(mode_label),
+                )
+                .child(icon("caret-down", 12., text_muted())),
+        );
+        // Hue-shift offsets.
+        if mode == "hue-shift" {
+            for (i, key) in ["tint.hueShift", "tint.satShift", "tint.lightShift"]
+                .into_iter()
+                .enumerate()
+            {
+                tint_body = tint_body.child(num_field(
+                    ui_text::text(key),
+                    stage_inputs.as_ref().and_then(|s| s.hues.get(i).cloned()),
+                    !tint_on,
+                ));
+            }
+        }
+        let mut tint_stage = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .mb(px(6.))
+            .border_1()
+            .border_color(border_color())
+            .rounded(px(4.))
+            .child(stage_header(
+                "tint-stage-head",
+                ui_text::text("tint.stageTint"),
+                tint_on,
+                "tintEnabled",
+            ))
+            .child(tint_body);
+        if self.tint_mode_open && tint_on && !var_mode {
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .mx(px(10.))
+                .mb(px(8.))
+                .bg(bg_secondary())
+                .border_1()
+                .border_color(border_color())
+                .rounded(px(4.));
+            let mut opt_ix = 0usize;
+            for (gi, group) in op_edit::TINT_MODE_GROUPS.iter().enumerate() {
+                if gi > 0 {
+                    list = list.child(div().h(px(1.)).mx(px(8.)).bg(border_color()));
+                }
+                for m in *group {
+                    let m = *m;
+                    let is_cur = m == mode;
+                    opt_ix += 1;
+                    list = list.child(
+                        div()
+                            .id(("tint-mode-opt", opt_ix))
+                            .px(px(10.))
+                            .py(px(6.))
+                            .text_size(px(13.))
+                            .text_color(if is_cur { accent(hue) } else { text_primary() })
+                            .cursor_pointer()
+                            .hover(|el| el.bg(bg_hover()))
+                            .on_click(cx.listener(move |this, _ev, window, cx| {
+                                this.flush_inputs(window, cx);
+                                this.tint_mode_open = false;
+                                this.patch_tint_targets(cx, move |o| {
+                                    o.insert("mode".into(), serde_json::json!(m));
+                                });
+                            }))
+                            .child(ui_text::text(&format!("tint.mode_{}", m.replace('-', "_")))),
+                    );
+                }
+            }
+            tint_stage = tint_stage.child(list);
+        }
+        if self.tint_var_open && tint_on {
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .mx(px(10.))
+                .mb(px(8.))
+                .bg(bg_secondary())
+                .border_1()
+                .border_color(border_color())
+                .rounded(px(4.));
+            list = list.child(
+                div()
+                    .id("tint-var-none")
+                    .px(px(10.))
+                    .py(px(6.))
+                    .text_size(px(13.))
+                    .text_color(text_primary())
+                    .cursor_pointer()
+                    .hover(|el| el.bg(bg_hover()))
+                    .on_click(cx.listener(|this, _ev, window, cx| {
+                        this.bind_tint_var(None, window, cx);
+                    }))
+                    .child(ui_text::text("tint.varLiteral")),
+            );
+            for var in self.edit_tint_vars.iter().filter(|v| v.kind == "tint") {
+                let name = var.name.clone();
+                let label = format!(
+                    "{} ({})",
+                    var.name,
+                    ui_text::text(&format!(
+                        "tint.mode_{}",
+                        var.mode.as_deref().unwrap_or("replace").replace('-', "_")
+                    ))
+                );
+                list = list.child(
+                    div()
+                        .id(("tint-var-opt", var.id as usize))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .text_size(px(13.))
+                        .text_color(text_primary())
+                        .cursor_pointer()
+                        .hover(|el| el.bg(bg_hover()))
+                        .on_click(cx.listener(move |this, _ev, window, cx| {
+                            this.bind_tint_var(Some(name.clone()), window, cx);
+                        }))
+                        .child(label),
+                );
+            }
+            tint_stage = tint_stage.child(list);
+        }
+
+        // ── Crop stage body ──
+        let tile = e["cropTile"].as_bool().unwrap_or(false);
+        let tile_dir = e["cropTileDir"].as_str().unwrap_or("down").to_string();
+        let mut crop_body = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.))
+            .px(px(10.))
+            .py(px(8.))
+            .when(!crop_on, |d| d.opacity(0.4));
+        for (i, key) in ["edit.cropA", "edit.cropD", "edit.cropB", "edit.cropC"]
+            .into_iter()
+            .enumerate()
+        {
+            // nums order: cropA, cropB, cropC, cropD, darkenD,
+            // darkenOpacity — map the field order A, D, B, C like
+            // the original's stage layout.
+            let num_ix = [0usize, 3, 1, 2][i];
+            crop_body = crop_body.child(num_field(
+                ui_text::text(key),
+                stage_inputs
+                    .as_ref()
+                    .and_then(|s| s.nums.get(num_ix).cloned()),
+                !crop_on,
+            ));
+        }
+        crop_body = crop_body
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(text_secondary())
+                            .child(ui_text::text("edit.cropTile")),
+                    )
+                    .child(
+                        div()
+                            .id("tint-tile-toggle")
+                            .flex_none()
+                            .when(crop_on, |d| {
+                                d.cursor_pointer()
+                                    .on_click(cx.listener(|this, _ev, window, cx| {
+                                        this.flush_inputs(window, cx);
+                                        let cur = this
+                                            .tint_entries()
+                                            .get(this.tint_anchor.unwrap_or(0))
+                                            .and_then(|e| e["cropTile"].as_bool())
+                                            .unwrap_or(false);
+                                        this.patch_tint_targets(cx, move |o| {
+                                            o.insert("cropTile".into(), serde_json::json!(!cur));
+                                        });
+                                    }))
+                            })
+                            .child(op_toggle_visual(tile, hue, !crop_on)),
+                    )
+                    .child(
+                        div()
+                            .id("tint-tile-dir")
+                            .flex_none()
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(border_color())
+                            .bg(bg_primary())
+                            .text_size(px(12.))
+                            .text_color(text_secondary())
+                            .when(crop_on && tile, |d| {
+                                d.cursor_pointer()
+                                    .on_click(cx.listener(|this, _ev, window, cx| {
+                                        this.flush_inputs(window, cx);
+                                        let cur = this
+                                            .tint_entries()
+                                            .get(this.tint_anchor.unwrap_or(0))
+                                            .and_then(|e| {
+                                                e["cropTileDir"].as_str().map(str::to_string)
+                                            })
+                                            .unwrap_or_else(|| "down".to_string());
+                                        let next = if cur == "down" { "up" } else { "down" };
+                                        this.patch_tint_targets(cx, move |o| {
+                                            o.insert("cropTileDir".into(), serde_json::json!(next));
+                                        });
+                                    }))
+                            })
+                            .when(!tile, |d| d.opacity(0.4))
+                            .child(ui_text::text(if tile_dir == "up" {
+                                "edit.tileUpHint"
+                            } else {
+                                "edit.tileDownHint"
+                            })),
+                    ),
+            )
+            .child(div().flex_none().w(px(1.)).h(px(20.)).bg(border_color()))
+            .child(num_field(
+                ui_text::text("edit.darkenD"),
+                stage_inputs.as_ref().and_then(|s| s.nums.get(4).cloned()),
+                !crop_on,
+            ))
+            .child(num_field(
+                ui_text::text("edit.darkenOpacity"),
+                stage_inputs.as_ref().and_then(|s| s.nums.get(5).cloned()),
+                !crop_on,
+            ));
+        let crop_stage = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .border_1()
+            .border_color(border_color())
+            .rounded(px(4.))
+            .child(stage_header(
+                "crop-stage-head",
+                ui_text::text("edit.stagePercy"),
+                crop_on,
+                "cropEnabled",
+            ))
+            .child(crop_body);
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(
+                div()
+                    .mb(px(6.))
+                    .text_size(px(11.))
+                    .text_color(text_muted())
+                    .child(ui_text::text("edit.hintApply")),
+            )
+            .child(tint_stage)
+            .child(crop_stage)
+            .into_any_element()
+    }
+
+    /// Layer tab (layer-editor.js): the stack table on the left;
+    /// on the right, the composite preview over the selected
+    /// stack's detail panel (layer sub-list in row or tint view).
+    fn render_layer_tab(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let hue = self.accent_hue;
+        let stacks = self.layer_stacks();
+
+        // ── Left: stack table ──────────────────────────────────
+        let mut header = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .pb(px(10.))
+            .border_b_1()
+            .border_color(border_color())
+            .child(op_heading(
+                ui_text::text("layer.heading"),
+                ui_text::text("layer.desc"),
+            ));
+        header = header.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .mb(px(8.))
+                .child(
+                    op_sm_btn(
+                        "layer-add",
+                        ui_text::text("layer.addStack"),
+                        hue,
+                        true,
+                        false,
+                    )
+                    .on_click(
+                        cx.listener(|this, _ev, window, cx| this.add_layer_stack(window, cx)),
+                    ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(text_muted())
+                        .child(ui_text::text("edit.hintAddSelect")),
+                ),
+        );
+        header = header.child(
+            op_delete_zone(
+                "layer-delete-zone",
+                !self.layer_sel.is_empty(),
+                ui_text::text("layer.deleteZone"),
+                cx,
+                |this, window, cx| {
+                    let payload: Vec<usize> = this.layer_sel.iter().copied().collect();
+                    this.delete_layer_payload(payload, window, cx);
+                },
+            )
+            .on_drop::<LayerDrag>(cx.listener(|this, drag: &LayerDrag, window, cx| {
+                this.layer_drop = None;
+                this.drop_line = None;
+                let payload = drag.members.clone();
+                this.delete_layer_payload(payload, window, cx);
+                cx.notify();
+            })),
+        );
+
+        let mut grid = div().flex().flex_col().w_full().text_size(px(13.));
+        if !stacks.is_empty() {
+            grid = grid.child(op_head_row(vec![
+                (ui_text::text("layer.colComposite"), None, true),
+                (ui_text::text("tint.colDest"), None, true),
+                (ui_text::text("layer.colCanvas"), Some(80.), false),
+            ]));
+        } else {
+            grid = grid.child(
+                div()
+                    .py(px(20.))
+                    .text_size(px(13.))
+                    .text_color(text_muted())
+                    .text_center()
+                    .child(ui_text::text("layer.empty")),
+            );
+        }
+        for ix in 0..stacks.len() {
+            grid = grid.child(self.render_layer_row(ix, cx));
+        }
+        let body = div()
+            .id("layer-grid-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.layer_scroll)
+            .mt(px(6.))
+            .on_drag_move::<LayerDrag>(cx.listener(
+                |this, ev: &DragMoveEvent<LayerDrag>, window, cx| {
+                    let members = ev.drag(cx).members.clone();
+                    let focused_ix = this
+                        .layer_inputs
+                        .iter()
+                        .position(|e| e.read(cx).focus_handle(cx).is_focused(window));
+                    if let Some(fx) = focused_ix {
+                        if members.contains(&fx) {
+                            cx.stop_active_drag(window);
+                            this.layer_drop = None;
+                            this.drop_line = None;
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    let b = ev.bounds;
+                    if drag::pointer_inside(
+                        f32::from(b.origin.x),
+                        f32::from(b.origin.y),
+                        f32::from(b.size.width),
+                        f32::from(b.size.height),
+                        f32::from(ev.event.position.x),
+                        f32::from(ev.event.position.y),
+                    ) {
+                        let rel_y = f32::from(ev.event.position.y) - f32::from(b.origin.y);
+                        let h = f32::from(b.size.height);
+                        let mut off = this.layer_scroll.offset();
+                        let max_y = f32::from(this.layer_scroll.max_offset().height);
+                        if rel_y < 60. {
+                            off.y = px((f32::from(off.y) + 10.).min(0.));
+                            this.layer_scroll.set_offset(off);
+                        } else if rel_y > h - 60. {
+                            off.y = px((f32::from(off.y) - 10.).max(-max_y));
+                            this.layer_scroll.set_offset(off);
+                        }
+                    }
+                },
+            ))
+            .child(grid);
+        let left = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(header)
+            .child(body);
+
+        // ── Right: preview + detail ────────────────────────────
+        let multi = self.layer_sel.len() > 1;
+        let cur = self.layer_current();
+        let cur_layers = cur
+            .and_then(|i| stacks.get(i))
+            .and_then(|s| s["layers"].as_array().cloned())
+            .unwrap_or_default();
+        let mut preview_box = div()
+            .flex_1()
+            .min_h_0()
+            .mb(px(8.))
+            .rounded(px(4.))
+            .bg(hsl(0., 0., 0.07))
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden();
+        if multi {
+            preview_box = preview_box.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(text_muted())
+                    .child(ui_text::text("layer.multiSelectHint")),
+            );
+        } else if cur.is_some() && cur_layers.is_empty() {
+            preview_box = preview_box.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(text_muted())
+                    .child(ui_text::text("layer.noLayers")),
+            );
+        } else if let Some(img_arc) = &self.layer_preview {
+            preview_box = preview_box.child(
+                img(img_arc.clone())
+                    .w_full()
+                    .h_full()
+                    .object_fit(gpui::ObjectFit::Contain),
+            );
+        } else if self.layer_preview_missing {
+            preview_box = preview_box.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(text_muted())
+                    .child(ui_text::text("edit.previewMissing")),
+            );
+        }
+        let right = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(preview_box)
+            .child(self.render_layer_detail(cx));
+
+        div()
+            .flex()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .child(left)
+            .child(div().flex_none().w(px(4.)).mx(px(20.)))
+            .child(right)
+            .into_any_element()
+    }
+
+    /// One stack row: composite cell (lowest layer's thumbnail +
+    /// its name + layer count), destination box, canvas-mode
+    /// toggle (on = `max`, off = `bottom`).
+    fn render_layer_row(&mut self, ix: usize, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let hue = self.accent_hue;
+        let stacks = self.layer_stacks();
+        let stack = stacks.get(ix).cloned().unwrap_or(Value::Null);
+        let layers = stack["layers"].as_array().cloned().unwrap_or_default();
+        let selected = self.layer_sel.contains(&ix);
+        let bottom_src = layers
+            .last()
+            .and_then(|l| l["source"].as_str())
+            .unwrap_or("")
+            .to_string();
+        if !bottom_src.is_empty() {
+            self.ensure_file_thumb(&bottom_src, cx);
+        }
+        let thumb_img = self.file_thumbs.get(&bottom_src).cloned().flatten();
+        let name_label = if layers.is_empty() {
+            "-".to_string()
+        } else {
+            op_edit::path_basename(&bottom_src)
+        };
+        let count_suffix = if layers.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", layers.len())
+        };
+
+        let mut comp_cell = div()
+            .flex_1()
+            .min_w(px(120.))
+            .px(px(12.))
+            .py(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(8.));
+        let mut thumb = div()
+            .flex_none()
+            .w(px(28.))
+            .h(px(28.))
+            .rounded(px(3.))
+            .border_1()
+            .border_color(border_color())
+            .bg(bg_secondary())
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden();
+        thumb = if let Some(arc_img) = thumb_img {
+            thumb.child(
+                img(arc_img)
+                    .w(px(28.))
+                    .h(px(28.))
+                    .object_fit(gpui::ObjectFit::Cover),
+            )
+        } else {
+            thumb.child(icon("file", 14., text_muted()))
+        };
+        comp_cell = comp_cell.child(thumb).child(
+            div()
+                .flex()
+                .items_baseline()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .text_color(if selected {
+                            accent(hue)
+                        } else {
+                            text_primary()
+                        })
+                        .child(name_label.clone()),
+                )
+                .when(!count_suffix.is_empty(), |d| {
+                    d.child(div().text_color(text_muted()).child(count_suffix))
+                }),
+        );
+
+        let dest_cell = div()
+            .flex_1()
+            .min_w(px(120.))
+            .px(px(12.))
+            .py(px(8.))
+            .when_some(self.layer_inputs.get(ix).cloned(), |d, input| {
+                d.child(op_input_box(&input, false))
+            });
+
+        let is_max = stack["canvasMode"].as_str() == Some("max");
+        let canvas_cell = div()
+            .w(px(80.))
+            .flex_none()
+            .px(px(12.))
+            .py(px(8.))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id(("layer-canvas", ix))
+                    .flex_none()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _ev, window, cx| {
+                        this.flush_inputs(window, cx);
+                        let mut stacks = this.layer_stacks();
+                        if let Some(o) = stacks.get_mut(ix).and_then(|s| s.as_object_mut()) {
+                            let cur = o
+                                .get("canvasMode")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("bottom")
+                                .to_string();
+                            o.insert(
+                                "canvasMode".into(),
+                                serde_json::json!(if cur == "max" { "bottom" } else { "max" }),
+                            );
+                        }
+                        this.set_layer_stacks(stacks);
+                        this.schedule_layer_preview(cx);
+                        cx.notify();
+                    }))
+                    .child(op_toggle_visual(is_max, hue, false)),
+            );
+
+        let rows_owned: Vec<Vec<usize>> = (0..stacks.len()).map(|i| vec![i]).collect();
+        let payload = LayerDrag {
+            members: if selected && self.layer_sel.len() > 1 {
+                let mut v: Vec<usize> = self.layer_sel.iter().copied().collect();
+                v.sort_unstable();
+                v
+            } else {
+                vec![ix]
+            },
+            label: name_label,
+        };
+        div()
+            .id(("layer-row", ix))
+            .flex()
+            .w_full()
+            .border_b_1()
+            .border_color(border_light())
+            .cursor_pointer()
+            .hover(|el| el.bg(bg_hover()))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                this.flush_inputs(window, cx);
+                let m = ev.modifiers();
+                let was_current = this.layer_current();
+                op_select_click(
+                    &mut this.layer_sel,
+                    &mut this.layer_anchor,
+                    &rows_owned,
+                    &[ix],
+                    m.control,
+                    m.shift,
+                );
+                if this.layer_current() != was_current {
+                    // Switching stacks resets the sub-list
+                    // (the original resets its tint view too).
+                    this.layer_inner_sel.clear();
+                    this.layer_inner_anchor = None;
+                    this.layer_tint_view = false;
+                    this.layer_var_for = None;
+                }
+                this.schedule_layer_preview(cx);
+                cx.notify();
+            }))
+            .child(comp_cell)
+            .child(dest_cell)
+            .child(canvas_cell)
+            .on_drag(
+                payload.clone(),
+                drag_ghost::<LayerDrag>(payload.label.clone(), hue),
+            )
+            .on_drag_move::<LayerDrag>(cx.listener(
+                move |this, ev: &DragMoveEvent<LayerDrag>, _window, cx| {
+                    let b = ev.bounds;
+                    if !drag::pointer_inside(
+                        f32::from(b.origin.x),
+                        f32::from(b.origin.y),
+                        f32::from(b.size.width),
+                        f32::from(b.size.height),
+                        f32::from(ev.event.position.x),
+                        f32::from(ev.event.position.y),
+                    ) {
+                        return;
+                    }
+                    let before = f32::from(ev.event.position.y) - f32::from(b.origin.y)
+                        < f32::from(b.size.height) / 2.;
+                    this.layer_drop = Some((ix, before));
+                    this.drop_line = Some((
+                        f32::from(b.origin.x),
+                        if before {
+                            f32::from(b.origin.y)
+                        } else {
+                            f32::from(b.origin.y) + f32::from(b.size.height)
+                        },
+                        f32::from(b.size.width),
+                    ));
+                    cx.notify();
+                },
+            ))
+            .on_drop::<LayerDrag>(cx.listener(move |this, drag: &LayerDrag, window, cx| {
+                let hint = this.layer_drop.take();
+                this.drop_line = None;
+                if let Some((a, before)) = hint {
+                    if a == ix {
+                        if let Some(to) = plan_op_reorder(&drag.members, ix, 1, before) {
+                            let payload = drag.members.clone();
+                            this.reorder_layer(payload, to, window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            }))
+    }
+
+    /// The detail panel for the current stack: add-layer /
+    /// view-toggle toolbar, the inner delete zone, and the
+    /// layer sub-list (max-height 300px, internally scrolling —
+    /// the original's `.op-grid-scroll--sub`).
+    fn render_layer_detail(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let hue = self.accent_hue;
+        if self.layer_sel.len() > 1 {
+            return div()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(text_muted())
+                .child(ui_text::text("layer.multiSelectHint"))
+                .into_any_element();
+        }
+        let Some(cur) = self.layer_current() else {
+            return div()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(text_muted())
+                .child(ui_text::text("layer.noSelection"))
+                .into_any_element();
+        };
+        let stacks = self.layer_stacks();
+        let layers = stacks
+            .get(cur)
+            .and_then(|s| s["layers"].as_array().cloned())
+            .unwrap_or_default();
+        let tint_view = self.layer_tint_view;
+
+        let mut col = div().flex().flex_col().flex_none();
+        col = col.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .mb(px(8.))
+                .child(
+                    op_sm_btn(
+                        "layer-add-row",
+                        ui_text::text("layer.addLayer"),
+                        hue,
+                        true,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _ev, _window, cx| this.add_layers_to_stack(cx))),
+                )
+                .child(
+                    op_sm_btn(
+                        "layer-view-toggle",
+                        ui_text::text(if tint_view {
+                            "layer.rowView"
+                        } else {
+                            "layer.tintView"
+                        }),
+                        hue,
+                        false,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                        this.layer_tint_view = !this.layer_tint_view;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(text_muted())
+                        .child(ui_text::text("layer.deleteHint")),
+                ),
+        );
+        col = col.child(
+            op_delete_zone(
+                "layer-inner-delete-zone",
+                !self.layer_inner_sel.is_empty(),
+                ui_text::text("layer.layerDeleteZone"),
+                cx,
+                move |this, _window, cx| {
+                    let payload: Vec<usize> = this.layer_inner_sel.iter().copied().collect();
+                    this.delete_layer_inner_payload(cur, payload, cx);
+                },
+            )
+            .on_drop::<LayerRowDrag>(cx.listener(
+                move |this, drag: &LayerRowDrag, _window, cx| {
+                    this.layer_inner_drop = None;
+                    this.drop_line = None;
+                    let payload = drag.members.clone();
+                    this.delete_layer_inner_payload(cur, payload, cx);
+                    cx.notify();
+                },
+            )),
+        );
+
+        let mut grid = div().flex().flex_col().w_full().text_size(px(13.));
+        if !layers.is_empty() {
+            grid = grid.child(op_head_row(if tint_view {
+                vec![
+                    (ui_text::text("layer.colFile"), None, true),
+                    (ui_text::text("layer.colTint"), None, true),
+                ]
+            } else {
+                vec![
+                    (ui_text::text("layer.colFile"), None, true),
+                    (ui_text::text("layer.colBlend"), None, true),
+                    (ui_text::text("file.colExact"), Some(120.), false),
+                ]
+            }));
+        } else {
+            grid = grid.child(
+                div()
+                    .py(px(16.))
+                    .text_size(px(13.))
+                    .text_color(text_muted())
+                    .text_center()
+                    .child(ui_text::text("layer.noLayers")),
+            );
+        }
+        for li in 0..layers.len() {
+            grid = grid.child(self.render_layer_sublayer(cur, li, cx));
+        }
+        let scroll = div()
+            .id("layer-inner-scroll")
+            .flex_none()
+            .max_h(px(300.))
+            .overflow_y_scroll()
+            .track_scroll(&self.layer_inner_scroll)
+            .mt(px(6.))
+            .on_drag_move::<LayerRowDrag>(cx.listener(
+                move |this, ev: &DragMoveEvent<LayerRowDrag>, window, cx| {
+                    let members = ev.drag(cx).members.clone();
+                    let focused_ix = this
+                        .layer_tint_inputs
+                        .iter()
+                        .position(|e| e.read(cx).focus_handle(cx).is_focused(window));
+                    if let Some(fx) = focused_ix {
+                        if members.contains(&fx) {
+                            cx.stop_active_drag(window);
+                            this.layer_inner_drop = None;
+                            this.drop_line = None;
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    let b = ev.bounds;
+                    if drag::pointer_inside(
+                        f32::from(b.origin.x),
+                        f32::from(b.origin.y),
+                        f32::from(b.size.width),
+                        f32::from(b.size.height),
+                        f32::from(ev.event.position.x),
+                        f32::from(ev.event.position.y),
+                    ) {
+                        let rel_y = f32::from(ev.event.position.y) - f32::from(b.origin.y);
+                        let h = f32::from(b.size.height);
+                        let mut off = this.layer_inner_scroll.offset();
+                        let max_y = f32::from(this.layer_inner_scroll.max_offset().height);
+                        if rel_y < 60. {
+                            off.y = px((f32::from(off.y) + 10.).min(0.));
+                            this.layer_inner_scroll.set_offset(off);
+                        } else if rel_y > h - 60. {
+                            off.y = px((f32::from(off.y) - 10.).max(-max_y));
+                            this.layer_inner_scroll.set_offset(off);
+                        }
+                    }
+                },
+            ))
+            .child(grid);
+        col = col.child(scroll);
+
+        // Var-binding list for the layer row that asked for it.
+        if let Some(var_row) = self.layer_var_for {
+            if var_row < layers.len() {
+                let mut list = div()
+                    .flex()
+                    .flex_col()
+                    .mt(px(8.))
+                    .bg(bg_secondary())
+                    .border_1()
+                    .border_color(border_color())
+                    .rounded(px(4.));
+                list = list.child(
+                    div()
+                        .id("layer-var-none")
+                        .px(px(10.))
+                        .py(px(6.))
+                        .text_size(px(13.))
+                        .text_color(text_primary())
+                        .cursor_pointer()
+                        .hover(|el| el.bg(bg_hover()))
+                        .on_click(cx.listener(move |this, _ev, window, cx| {
+                            this.bind_layer_var(cur, var_row, None, window, cx);
+                        }))
+                        .child(ui_text::text("tint.varLiteral")),
+                );
+                for var in self.edit_tint_vars.iter().filter(|v| v.kind == "tint") {
+                    let name = var.name.clone();
+                    list = list.child(
+                        div()
+                            .id(("layer-var-opt", var.id as usize))
+                            .px(px(10.))
+                            .py(px(6.))
+                            .text_size(px(13.))
+                            .text_color(text_primary())
+                            .cursor_pointer()
+                            .hover(|el| el.bg(bg_hover()))
+                            .on_click(cx.listener(move |this, _ev, window, cx| {
+                                this.bind_layer_var(cur, var_row, Some(name.clone()), window, cx);
+                            }))
+                            .child(var.name.clone()),
+                    );
+                }
+                col = col.child(list);
+            }
+        }
+        col.into_any_element()
+    }
+
+    /// One layer row inside the current stack. Row view: file /
+    /// blend (☰ props button + click-cycle mode box) / exact.
+    /// Tint view: file / tint (enable toggle, swatch, colour
+    /// box, click-cycle mode). A tint-enabled layer carries the
+    /// original's 2px accent left bar.
+    fn render_layer_sublayer(
+        &mut self,
+        stack_ix: usize,
+        layer_ix: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let hue = self.accent_hue;
+        let stacks = self.layer_stacks();
+        let layer = stacks
+            .get(stack_ix)
+            .and_then(|s| s["layers"].as_array())
+            .and_then(|ls| ls.get(layer_ix))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let selected = self.layer_inner_sel.contains(&layer_ix);
+        let source = layer["source"].as_str().unwrap_or("").to_string();
+        self.ensure_file_thumb(&source, cx);
+        let thumb_img = self.file_thumbs.get(&source).cloned().flatten();
+        let tint_view = self.layer_tint_view;
+        let tint_on = layer["tintEnabled"].as_bool().unwrap_or(false);
+
+        // File cell.
+        let mut thumb = div()
+            .id(("layer-thumb", layer_ix))
+            .flex_none()
+            .w(px(28.))
+            .h(px(28.))
+            .rounded(px(3.))
+            .border_1()
+            .border_color(border_color())
+            .bg(bg_secondary())
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _ev, _window, cx| {
+                this.pick_layer_source(stack_ix, layer_ix, cx);
+            }));
+        thumb = if let Some(arc_img) = thumb_img {
+            thumb.child(
+                img(arc_img)
+                    .w(px(28.))
+                    .h(px(28.))
+                    .object_fit(gpui::ObjectFit::Cover),
+            )
+        } else {
+            thumb.child(icon("file", 14., text_muted()))
+        };
+        let file_cell = div()
+            .flex_1()
+            .min_w(px(120.))
+            .px(px(12.))
+            .py(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(thumb)
+            .child(
+                div()
+                    .truncate()
+                    .text_color(if selected {
+                        accent(hue)
+                    } else {
+                        text_primary()
+                    })
+                    .child(op_edit::path_basename(&source)),
+            );
+
+        let mut row = div()
+            .id(("layer-sub-row", layer_ix))
+            .flex()
+            .w_full()
+            .border_b_1()
+            .border_color(border_light())
+            .cursor_pointer()
+            .hover(|el| el.bg(bg_hover()))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                this.flush_inputs(window, cx);
+                let m = ev.modifiers();
+                let rows: Vec<Vec<usize>> = (0..this
+                    .layer_stacks()
+                    .get(stack_ix)
+                    .and_then(|s| s["layers"].as_array().map(|a| a.len()))
+                    .unwrap_or(0))
+                    .map(|i| vec![i])
+                    .collect();
+                op_select_click(
+                    &mut this.layer_inner_sel,
+                    &mut this.layer_inner_anchor,
+                    &rows,
+                    &[layer_ix],
+                    m.control,
+                    m.shift,
+                );
+                cx.notify();
+            }))
+            .child(file_cell);
+        if tint_on {
+            row = row.border_l_2().border_color(accent(hue));
+        }
+
+        if tint_view {
+            // Tint cell: enable toggle, swatch (click opens the
+            // var-binding list), colour box, click-cycle mode.
+            let eff = self.effective_tint_entry(&layer);
+            let (cr, cg, cb, ca) =
+                op_edit::parse_color(eff["color"].as_str().unwrap_or("")).unwrap_or((0, 0, 0, 255));
+            let lmode = eff["mode"].as_str().unwrap_or("replace").to_string();
+            let mut tint_cell = div()
+                .flex_1()
+                .min_w(px(120.))
+                .px(px(12.))
+                .py(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.));
+            tint_cell = tint_cell
+                .child(
+                    div()
+                        .id(("layer-tint-toggle", layer_ix))
+                        .flex_none()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _ev, window, cx| {
+                            this.flush_inputs(window, cx);
+                            let cur = this
+                                .layer_stacks()
+                                .get(stack_ix)
+                                .and_then(|s| s["layers"].as_array())
+                                .and_then(|ls| ls.get(layer_ix))
+                                .and_then(|l| l["tintEnabled"].as_bool())
+                                .unwrap_or(false);
+                            this.patch_layer(stack_ix, layer_ix, cx, move |o| {
+                                o.insert("tintEnabled".into(), serde_json::json!(!cur));
+                            });
+                        }))
+                        .child(op_toggle_visual(tint_on, hue, false)),
+                )
+                .child(
+                    div()
+                        .id(("layer-swatch", layer_ix))
+                        .flex_none()
+                        .w(px(24.))
+                        .h(px(24.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(border_color())
+                        .bg(gpui::rgba(
+                            ((cr as u32) << 24)
+                                | ((cg as u32) << 16)
+                                | ((cb as u32) << 8)
+                                | ca as u32,
+                        ))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _ev, _window, cx| {
+                            this.layer_var_for = if this.layer_var_for == Some(layer_ix) {
+                                None
+                            } else {
+                                Some(layer_ix)
+                            };
+                            cx.notify();
+                        })),
+                );
+            if let Some(input) = self.layer_tint_inputs.get(layer_ix).cloned() {
+                tint_cell = tint_cell.child(
+                    div()
+                        .w(px(130.))
+                        .flex_none()
+                        .child(op_input_box(&input, !tint_on)),
+                );
+            }
+            tint_cell = tint_cell.child(
+                div()
+                    .id(("layer-tint-mode", layer_ix))
+                    .flex_none()
+                    .min_w(px(100.))
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .px(px(10.))
+                    .bg(bg_primary())
+                    .border_1()
+                    .border_color(border_color())
+                    .rounded(px(4.))
+                    .when(!tint_on, |d| d.opacity(0.4))
+                    .when(tint_on, |d| {
+                        d.cursor_pointer().on_click(cx.listener(
+                            move |this, ev: &ClickEvent, window, cx| {
+                                this.flush_inputs(window, cx);
+                                let cur = this
+                                    .layer_stacks()
+                                    .get(stack_ix)
+                                    .and_then(|s| s["layers"].as_array())
+                                    .and_then(|ls| ls.get(layer_ix))
+                                    .and_then(|l| l["mode"].as_str().map(str::to_string))
+                                    .unwrap_or_else(|| "replace".to_string());
+                                let modes = op_edit::TINT_MODES_FLAT;
+                                let pos = modes.iter().position(|m| *m == cur).unwrap_or(0);
+                                let next = if ev.modifiers().shift {
+                                    modes[(pos + modes.len() - 1) % modes.len()]
+                                } else {
+                                    modes[(pos + 1) % modes.len()]
+                                };
+                                this.patch_layer(stack_ix, layer_ix, cx, move |o| {
+                                    o.insert("mode".into(), serde_json::json!(next));
+                                });
+                            },
+                        ))
+                    })
+                    .child(div().text_size(px(13.)).text_color(text_primary()).child(
+                        ui_text::text(&format!("tint.mode_{}", lmode.replace('-', "_"))),
+                    )),
+            );
+            row = row.child(tint_cell);
+        } else {
+            // Blend cell: props button + click-cycle mode box.
+            let blend = layer["blendMode"].as_str().unwrap_or("normal").to_string();
+            let blend_cell = div()
+                .flex_1()
+                .min_w(px(120.))
+                .px(px(12.))
+                .py(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .id(("layer-props-btn", layer_ix))
+                        .flex_none()
+                        .w(px(28.))
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(border_color())
+                        .bg(bg_primary())
+                        .text_size(px(14.))
+                        .text_color(text_secondary())
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _ev, window, cx| {
+                            this.open_layer_props(stack_ix, layer_ix, window, cx);
+                        }))
+                        .child("☰"),
+                )
+                .child(
+                    div()
+                        .id(("layer-blend", layer_ix))
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .px(px(10.))
+                        .bg(bg_primary())
+                        .border_1()
+                        .border_color(border_color())
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                            this.flush_inputs(window, cx);
+                            let cur = this
+                                .layer_stacks()
+                                .get(stack_ix)
+                                .and_then(|s| s["layers"].as_array())
+                                .and_then(|ls| ls.get(layer_ix))
+                                .and_then(|l| l["blendMode"].as_str().map(str::to_string))
+                                .unwrap_or_else(|| "normal".to_string());
+                            let modes = op_edit::LAYER_BLEND_MODES;
+                            let pos = modes.iter().position(|m| *m == cur).unwrap_or(0);
+                            let next = if ev.modifiers().shift {
+                                modes[(pos + modes.len() - 1) % modes.len()]
+                            } else {
+                                modes[(pos + 1) % modes.len()]
+                            };
+                            this.patch_layer(stack_ix, layer_ix, cx, move |o| {
+                                o.insert("blendMode".into(), serde_json::json!(next));
+                            });
+                        }))
+                        .child(div().text_size(px(13.)).text_color(text_primary()).child(
+                            ui_text::text(&format!("layer.mode_{}", blend.replace('-', "_"))),
+                        )),
+                );
+            // Exact cell.
+            let can_exact = op_edit::has_2x(&source);
+            let exact_on = layer["exact"].as_bool().unwrap_or(false);
+            let exact_cell = div()
+                .w(px(120.))
+                .flex_none()
+                .px(px(12.))
+                .py(px(8.))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id(("layer-exact", layer_ix))
+                        .flex_none()
+                        .when(can_exact, |d| d.cursor_pointer())
+                        .when(!can_exact, |d| d.opacity(0.4))
+                        .on_click(cx.listener(move |this, _ev, window, cx| {
+                            if !can_exact {
+                                return;
+                            }
+                            this.flush_inputs(window, cx);
+                            let cur = this
+                                .layer_stacks()
+                                .get(stack_ix)
+                                .and_then(|s| s["layers"].as_array())
+                                .and_then(|ls| ls.get(layer_ix))
+                                .and_then(|l| l["exact"].as_bool())
+                                .unwrap_or(false);
+                            this.patch_layer(stack_ix, layer_ix, cx, move |o| {
+                                o.insert("exact".into(), serde_json::json!(!cur));
+                            });
+                        }))
+                        .child(op_toggle_visual(exact_on && can_exact, hue, !can_exact)),
+                );
+            row = row.child(blend_cell).child(exact_cell);
+        }
+
+        let payload = LayerRowDrag {
+            members: if selected && self.layer_inner_sel.len() > 1 {
+                let mut v: Vec<usize> = self.layer_inner_sel.iter().copied().collect();
+                v.sort_unstable();
+                v
+            } else {
+                vec![layer_ix]
+            },
+            label: op_edit::path_basename(&source),
+        };
+        row.on_drag(
+            payload.clone(),
+            drag_ghost::<LayerRowDrag>(payload.label.clone(), hue),
+        )
+        .on_drag_move::<LayerRowDrag>(cx.listener(
+            move |this, ev: &DragMoveEvent<LayerRowDrag>, _window, cx| {
+                let b = ev.bounds;
+                if !drag::pointer_inside(
+                    f32::from(b.origin.x),
+                    f32::from(b.origin.y),
+                    f32::from(b.size.width),
+                    f32::from(b.size.height),
+                    f32::from(ev.event.position.x),
+                    f32::from(ev.event.position.y),
+                ) {
+                    return;
+                }
+                let before = f32::from(ev.event.position.y) - f32::from(b.origin.y)
+                    < f32::from(b.size.height) / 2.;
+                this.layer_inner_drop = Some((layer_ix, before));
+                this.drop_line = Some((
+                    f32::from(b.origin.x),
+                    if before {
+                        f32::from(b.origin.y)
+                    } else {
+                        f32::from(b.origin.y) + f32::from(b.size.height)
+                    },
+                    f32::from(b.size.width),
+                ));
+                cx.notify();
+            },
+        ))
+        .on_drop::<LayerRowDrag>(cx.listener(
+            move |this, drag: &LayerRowDrag, _window, cx| {
+                let hint = this.layer_inner_drop.take();
+                this.drop_line = None;
+                if let Some((a, before)) = hint {
+                    if a == layer_ix {
+                        if let Some(to) = plan_op_reorder(&drag.members, layer_ix, 1, before) {
+                            let payload = drag.members.clone();
+                            this.reorder_layer_inner(stack_ix, payload, to, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            },
+        ))
     }
 
     /// INI tab (ini-editor.js): sticky header (heading + add bar +
@@ -8025,6 +11522,109 @@ impl UseModeView {
                         );
                 Some(card(ui_text::text("preview.fpsTitle"), body, actions))
             }
+            Some(Modal::LayerProps { layer_ix, inputs }) => {
+                let layer_ix = *layer_ix;
+                let inputs = inputs.clone();
+                let _ = layer_ix;
+                // 9-grid alignment (layer-editor.js `.align-grid`):
+                // three flex rows of three 28px cells; clicking a
+                // cell writes the aligned offsets immediately.
+                let positions = [
+                    "top-left",
+                    "top",
+                    "top-right",
+                    "left",
+                    "center",
+                    "right",
+                    "bottom-left",
+                    "bottom",
+                    "bottom-right",
+                ];
+                let mut grid9 = div().flex().flex_col().gap(px(4.)).flex_none();
+                for (ri, row_pos) in positions.chunks(3).enumerate() {
+                    let mut row_el = div().flex().gap(px(4.));
+                    for (ci, pos) in row_pos.iter().enumerate() {
+                        let pos = *pos;
+                        row_el = row_el.child(
+                            div()
+                                .id(("layer-align", ri * 3 + ci))
+                                .w(px(28.))
+                                .h(px(28.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(border_color())
+                                .bg(bg_primary())
+                                .cursor_pointer()
+                                .hover(|el| el.bg(accent_bg(hue)))
+                                .on_click(cx.listener(move |this, _ev, window, cx| {
+                                    this.layer_props_align(pos, window, cx)
+                                })),
+                        );
+                    }
+                    grid9 = grid9.child(row_el);
+                }
+                let field = |label: String, input: Option<Entity<InputState>>| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .w(px(64.))
+                                .flex_none()
+                                .text_size(px(12.))
+                                .text_color(text_secondary())
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .w(px(90.))
+                                .flex_none()
+                                .when_some(input, |d, input| d.child(op_input_box(&input, false))),
+                        )
+                };
+                let body = div()
+                    .flex()
+                    .gap(px(16.))
+                    .child(grid9)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(field(
+                                ui_text::text("layer.opacity"),
+                                inputs.first().cloned(),
+                            ))
+                            .child(field(
+                                ui_text::text("layer.offsetX"),
+                                inputs.get(1).cloned(),
+                            ))
+                            .child(field(
+                                ui_text::text("layer.offsetY"),
+                                inputs.get(2).cloned(),
+                            )),
+                    )
+                    .into_any_element();
+                let actions = div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        primary_btn("modal-props-confirm", ui_text::text("dialog.confirm"))
+                            .on_click(cx.listener(|this, _ev, window, cx| {
+                                this.confirm_layer_props(window, cx)
+                            })),
+                    )
+                    .child(
+                        secondary_btn("modal-props-cancel", ui_text::text("dialog.cancel"))
+                            .on_click(cx.listener(|this, _ev, _window, cx| {
+                                this.modal = None;
+                                cx.notify();
+                            })),
+                    );
+                Some(card(ui_text::text("layer.propsTitle"), body, actions))
+            }
             Some(Modal::CenterPrompt { inputs, .. }) => {
                 // ini-editor.js `promptCenterValues`: explanatory
                 // text + three .form-input fields (28px border
@@ -8903,6 +12503,21 @@ impl gpui::Render for UseModeView {
             self.pending_file_resync = false;
             self.sync_file_inputs(window, cx);
         }
+        if self.pending_tint_resync {
+            self.pending_tint_resync = false;
+            self.sync_tint_inputs(window, cx);
+        }
+        // The tint stage panel mirrors the anchor row; rebuild its
+        // boxes whenever the anchor moved (row click, reorder,
+        // var bind reset, target load).
+        if self.edit_tab == EditTab::Tint && self.tint_stage_for != self.tint_anchor {
+            self.sync_tint_stage_inputs(window, cx);
+        }
+        // Same for the layer sub-list's tint colour boxes, which
+        // mirror the currently selected stack.
+        if self.edit_tab == EditTab::Layer && self.layer_tint_for != self.layer_current() {
+            self.sync_layer_tint_inputs(window, cx);
+        }
         // Drag hints are only meaningful while a drag is live; a
         // drag that ended without a drop (Esc, released over a
         // non-target) must not leave a stale line/highlight behind.
@@ -8910,12 +12525,18 @@ impl gpui::Render for UseModeView {
             && (self.tree_drop.is_some()
                 || self.ini_drop.is_some()
                 || self.file_drop.is_some()
+                || self.tint_drop.is_some()
+                || self.layer_drop.is_some()
+                || self.layer_inner_drop.is_some()
                 || self.drop_line.is_some()
                 || self.tree_dragging.is_some())
         {
             self.tree_drop = None;
             self.ini_drop = None;
             self.file_drop = None;
+            self.tint_drop = None;
+            self.layer_drop = None;
+            self.layer_inner_drop = None;
             self.drop_line = None;
             self.tree_dragging = None;
         }

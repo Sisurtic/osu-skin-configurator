@@ -604,6 +604,7 @@
   },
   "edit": {
     "stageTint": "Tint",
+    "varLiteral": "Literal colour",
     "stageCrop": "Crop",
     "stageDarken": "Darken",
     "cropA": "Cut height",

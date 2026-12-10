@@ -47,6 +47,29 @@ pub struct FileDrag {
     pub label: String,
 }
 
+/// Same, for the tint table.
+#[derive(Clone)]
+pub struct TintDrag {
+    pub members: Vec<usize>,
+    pub label: String,
+}
+
+/// Same, for the layer-stack table (whole stacks).
+#[derive(Clone)]
+pub struct LayerDrag {
+    pub members: Vec<usize>,
+    pub label: String,
+}
+
+/// Same, for the layer sub-list. Members are REAL array indices
+/// — the sub-list renders in array order, unlike the
+/// sequence-grouped outer tables.
+#[derive(Clone)]
+pub struct LayerRowDrag {
+    pub members: Vec<usize>,
+    pub label: String,
+}
+
 /// A child reference in the tree (mirrors the scan JSON's
 /// `{type, id}` children entries and osc-core's `ChildRef`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]

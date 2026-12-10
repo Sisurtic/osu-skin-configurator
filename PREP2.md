@@ -1269,3 +1269,78 @@ GPUI 旧实现量测：按钮 x 27→395 设备 px（内缩仅 ≈17)、按钮�
 2. 预设拖到分组中段：分组高亮（nest），松手后进组；拖到分组上/下 25% 为该组前后插入。
 3. 拖拽全程删除区不应常亮——只有指针真正进入删除区时才变亮。
 4. INI/文件表拖行换序应生效（同一根因顺带修复）。
+
+### 三期：染色＋图层（2026-12-10，用户点名补未还原的操作内容）
+
+原版「染色」与「图层」两页自编辑模式一期起是只读摘要，本期补成完整可编辑，与一二期同一提交模型：行输入在保存/结构操作/脏守卫判定前统一 flush 并套原版规范化、离散控件点击即写（先 flush 再落笔）、脏标记快照＋动作布尔、四段式保存通道（save_preset / set_group_actions 等）不变。
+
+#### 原版盘点（出处均为原版代码，非截图推测）
+
+**染色（tint-editor.js 2702 行 / gl-preview.js / utils/tint-pipeline.js）**
+
+- 条目字段：`source, destination, exact, tintEnabled, color, mode, hueShift, satShift, lightShift, varMode?, cropEnabled, cropA, cropB, cropC, cropD, cropTile, cropTileDir, darkenD, darkenOpacity`。`darkenEnabled` 是派生量不存储（变暗生效条件 = cropEnabled 且 darkenOpacity>0；darkenD 只控偏移）；`defaultOp` 缺省：color 白、mode `replace`、cropC 32768、cropTileDir `down`、余皆 0/false。
+- 15 种模式与 osc-core `apply_tint_stage1` 一一对应；下拉分组顺序 MODE_GROUPS：[replace] [darken, multiply] [lighten, screen] [overlay, soft-light, hard-light] [difference, exclusion] [hue, saturation, color, luminosity, hue-shift]。颜色的 alpha 是混合强度而非输出不透明度，源 alpha 保留，a==0 像素跳过。hue-shift 的偏移走 HSL（色相 /360 环绕、饱和/明度 /100 钳制）。
+- 后端三段式（以 osc-core 为准）：Stage1 染色 → Stage2 裁剪（源分 TOP 1:1 置顶 / MIDDLE 拉伸或平铺 / BOTTOM 1:1 锚底，输出高 cropC、顶部留白 cropB）→ Stage3 变暗（ghost 原位半透 + opaque 上移 darkenD 行 over 合成）。`normalizeOp` 在数字提交时钳制：仅 cropEnabled 时；cropA 先受源高约束、再受输出高约束，cropD 随后，cropC 不得小于 cropA；cropB/darken 数字不钳（可溢出画布）。
+- 阶段语义：关阶段只掉 Enabled 标志，参数保留在内存供重开恢复；阶段头点击切换。stage 改动作用于全部编辑目标（选区，空集回退锚行）；整组选中时原版走组头临时参数＋Fill 落成员——GPUI 沿二期定例：组头呈现首成员，Fill 把首成员参数（除 source）写入全员。
+- 列表三列（文件/目标路径/精确查找），序图列折叠规则与文件表同（同 base、同 style、序号严格 +1、≥2 成组）；exact 仅 @2x 源可用，禁用时数据值保留；缩略图点击换源（组头整组替换）；添加图片走系统对话框（PNG/JPG 多选、起始皮肤根、只收皮肤内文件）。
+- var 模式：右键色块切换 varMode；进入即绑第一个 tint 变量并快照其 mode/三偏移，color 存 `var:tint:名`；退出时若 color 仍是引用则重置为白/`multiply`/偏移清零。varMode 时模式下拉禁用（模式归变量所有）。GPUI 以显式变量按钮＋绑定列表代替右键（见已知差异）。
+
+**图层（layer-editor.js 1399 行 / preset-editor.js 序列化段）**
+
+- 栈条目：`{destination, canvasMode: 'bottom'|'max', layers: [...]}`，layers[0] 为最上层。层字段：`source, exact, blendMode, opacity(0..100), offsetX, offsetY` ＋每层 Stage-1 染色全套（无 crop/darken）。缺省：blendMode `normal`、opacity 100、mode `replace`。层染色模式用染色全表（含 replace、hue-shift）；历史误存的层染色 mode=`normal` 在原版 normalize 时映射为 `replace`。BLEND_MODES 分组与染色同系但无 replace/hue-shift、多 `normal` 与 `luminosity`（共 14 种）。
+- 外层列表三列：合成（最底层缩略图＋文件名＋层数 `(N)`，0 层显示 `-` 无计数）/ 目标路径 / 画布尺寸开关（on=max）。dest 提交规范化与文件/染色表同口径。
+- 详情：添加图层（对话框 PNG/JPG 多选、起始皮肤根、只收皮肤内；所选文件逐个 `unshift` 到栈首，最终顺序与选择顺序相反——原版如此，本期照做）＋视图切换（普通/染色，全局布尔、切栈重置）；子列表 max-height 300px 内滚；普通视图列＝文件/叠加模式（下拉前有 28×28 的 ☰ 属性按钮）/精确查找，染色视图列＝文件/着色（色块＋模式下拉）。**单行右键切换的是该层 tintEnabled，不是视图**（PREP2 早期盘点「右键切换单行普通/染色视图」的说法与代码不符，以此为准更正）；tint 开启的层左缘有 2px accent 竖条。
+- 属性浮层（☰）：9 宫格对齐＋offsetX/offsetY/opacity 数字输入。9 宫格只写 offset：h = 含 left→0、含 right→画布宽−层宽、否则居中；v 同理；结果保留 2 位小数。画布尺寸：max 取各层自然尺寸逐轴最大；bottom 取最底层尺寸（读不到图的层按 1×1）。数字提交 round 到 2 位小数，opacity 钳 0..100，offset 不钳。
+- 合成预览（原版 canvas2D）：逐层 bottom→top 以 globalAlpha＋globalCompositeOperation 绘制，`luminosity→lightness` 是与后端数学不一致的原版近似。**GPUI 不复制该近似**：预览直接调后端合成（见下），预览==应用结果。
+- 后端合成（osc-core `apply_layers`，基准实现）：每层先 Stage-1 染色预处理；画布 bottom=最底层（数组末位中可解析者）尺寸、max=逐轴最大；自底向上逐像素 `blend_rgb`（强度=opacity×像素 alpha）后 over 合成；dest 为空＝就地覆盖底层源文件。
+
+**保存序列化差异（如实记录）**：原版 doSave 对 fileTints/fileLayers 走白名单重建（未启用阶段的参数不落盘；该白名单甚至漏了 tint 的 `exact`，而 getSelectedActions 包含它，疑为原版遗漏）。GPUI 自一期起的定例是全量 blob 保真：编辑器以载入的完整 JSON 为真值、整表写回，未知字段与未启用阶段参数一律保留。本期沿用定例，不按 JS 白名单重建——tint 的 exact 在 GPUI 侧可编辑且保真。此差异为有意保留（防一期修过的数据丢失类问题回归）。
+
+#### 实现
+
+**osc-core（新增公开面，全部复用既有基准数学，无第二套实现）**
+
+- `tint_op_from_value(&Value) -> TintOp`：按 normalizeTint 缺省规则从条目构造 TintOp；apply 的两处内联构造（预设染色循环、图层染色预处理）改走此函数，消除三份字段表漂移。
+- `process_tint_image(RgbaImage, &TintOp) -> RgbaImage`：自 `apply_tint` 抽出「解码后→编码前」的完整三段式变换，apply 改为 open→process→write。GPUI 预览调它，渲染结果即应用将写出的像素（原版 WebGL 预览的 f32/双线性等近似差自此不存在）。
+- `compose_layer_stack` 自 `apply_layers` 抽出（resolve＋每层染色＋画布＋合成循环），apply 改为 compose→dest 路径→写图；新增 `render_layer_stack` 转调 compose 供预览。
+- `resolve_preview_source`：预览用源解析（@2x 回退与 apply 同规则，含大小写校验）。
+
+**GPUI（apps/osc-gpui）**
+
+- 状态与一二期同构：`tint_inputs/tint_sel/tint_anchor/tint_expanded`、`layer_inputs/layer_sel/layer_anchor/layer_inner_sel/layer_inner_anchor`、三组滚动句柄与三组 drop hint、异步回填标志 `pending_tint_resync`。stage 面板输入组 `TintStageInputs`（颜色＋6 个裁剪/变暗数字＋3 个 hue-shift 数字）镜像锚行，由根 render 在锚行变化时重建（`tint_stage_for` 追踪）；图层染色视图的颜色框 `layer_tint_inputs` 镜像当前栈（`layer_tint_for` 追踪）。
+- flush：`flush_inputs`/`flush_inputs_detached` 末尾统一调 `flush_tint_layer`——两页 dest 走与文件表同一 `normalize_dest`（detached 版走 appendSrcExt 内联，同文件表先例）；stage 提交规则：**框内文本与锚行存储值相同＝未编辑，不触碰任何目标**（防仅切换选区就把锚行参数覆写到其他目标）；改过的框才扇出到全部目标，颜色逐目标走核心库 `color_flush` 决策（varMode 行恒 Keep、未动引用逐字保留，与二期定案同通道）；最后对每条 tint 跑 `normalize_tint_entry`（op_edit 中 `normalizeOp` 的逐行移植，源高经 `resolve_preview_source`＋`image_dimensions` 取得）。
+- 行点击先 flush 再改选区（stage 待提交文本归属被离开的行，与原版 blur 提交语义一致）；进入染色/图层标签时 selectFirstIfNone（原版语义）并调度预览。
+- 拖拽：新增 `TintDrag`/`LayerDrag`/`LayerRowDrag` 三个同构 payload，全部 drag_move 监听带 `drag::pointer_inside` 守卫（2026-12-09 定罪的接线纪律）；两表与子列表均支持拖拽重排（计划函数 `plan_op_reorder`＋`reorder_array`，子列表用真实数组下标）与拖到删除区删除；容器 drag_move 做焦点行 stop_active_drag 守卫＋60px/±10px 边缘自动滚动，与两表完全同构。层序调整只走拖拽，无按钮。
+- 图层属性浮层用根级 `Modal::LayerProps`（9 宫格点击即按自然尺寸计算并写 offset、回填输入框；确认时 opacity/offset 按原版 round2＋钳制提交）。
+- var 绑定：变量快照经 `refresh_edit_var_values` 一并载入（`edit_tint_vars` 全量）；绑定写 `var:tint:名`＋varMode＋变量 mode/偏移快照；解绑重置按页区分（染色页 `multiply`、图层 `replace`，与原版两处代码分别一致）。预览经 `effective_tint_entry` 以变量当前值解析引用，所见即变量现值。
+
+#### CPU 预览性能口径与降采样策略
+
+- 管线：解码 → thumbnail 到上限 → 按高度比缩放 TintOp 的像素参数（crop/darken 均为源像素坐标）→ `process_tint_image` → BGRA 互换包 RenderImage。图层：`render_layer_stack` 全尺寸合成后 thumbnail 到 1024（合成数学与尺寸无关，无需参数缩放）。
+- 两段式（审计预案落地）：参数编辑后先出长边 512 的快速帧，停顿 300ms 后自动补长边 1024 的全质量帧；序号守卫丢弃过期任务，快速连改只保留最后一轮。原版这些参数全是数字输入＋滚轮步进（无滑杆拖动），故「跟手帧＋松手帧」以「编辑即出低清、停顿补高清」实现，交互语义等价。
+- 性能基线沿用审计粗测（虚拟机 release、约 1.5 vCPU，偏悲观）：1024 预览 hue-shift 约 73ms、multiply 约 11ms；512 档约再降 4 倍。真机（用户机器）预期显著更快；纹理上传开销仍未单独测，以真机验收为准。
+
+#### 测试与验证
+
+- `cargo test -p osc-core`：**91 passed / 0 failed / 1 ignored**（基线 85 不回归）。新增 6 个：`tint_op_from_value_defaults_and_fields`、`process_tint_image_crop_geometry`（裁剪 tail/blank/拉伸行映射逐行断言）、`process_tint_image_darken_ghost`（ghost alpha 与 over 合成逐像素断言）、`layer_stack_render_and_source_resolution`（@2x 回退/exact 拒绝/合成像素/全缺失报错；断言值按后端 blend 先 lerp 再 over 的既有语义，非朴素 over——预览对齐应用而非教科书公式）、`editor_tint_actions_full_field_set_round_trip`、`editor_layer_actions_full_field_set_round_trip`（完整字段集＋未知字段，经 save_preset 与 set_group_actions 双通道往返逐值相等）。
+- Windows 目标 cargo check（假 MSVC 垫片）：dev 与 release-fast 均**零错误、零警告**；`cargo fmt --all` 已跑。
+- 注意：check 只证类型层，真机 `Run-GPUI.bat` 仍是最终验收关。
+
+#### 已知差异
+
+1. varMode 切换与图层单行 tint 视图切换在原版是右键手势；GPUI 统一改为显式控件（染色页变量按钮＋绑定列表、图层染色视图每行显式开关、色块点击打开绑定列表）。功能等价，手势不同。
+2. 原版 stage 整组编辑走组头临时参数（改动先存临时值、Fill 才落成员，组头显示模板而非成员值）；GPUI 沿二期定例组头绑定首成员＋Fill 写全员，stage 面板恒显示锚行（首成员）值。单行与多选编辑无此差异。
+3. 染色页模式选择用流内分组列表（带原版分隔线分组）；图层行内模式（混合/染色）用点击循环＋Shift 反向循环（沿二期 Section 值先例），无下拉列表。
+4. 原版染色预览有平移/缩放视图器与超高（>2000）视口虚拟化、裁剪引导线；GPUI 为 Contain 静态展示，无视图变换与引导线。图层预览同理无 ImageViewer 平移缩放。
+5. 保存保真口径与原版白名单不同（见上「保存序列化差异」）：GPUI 保留未启用阶段参数与未知字段，原版会丢弃；tint exact 原版保存白名单遗漏、GPUI 保留。
+6. 颜色选择无系统取色器/吸管：颜色以文本框输入（与二期 INI 颜色行同口径），色块仅展示解析色。
+7. 数字输入无滚轮步进（原版 stage 数字框支持滚轮±1、Shift ±10）；提交时机为 flush 点（保存/切行/切标签/离散操作前），原版为 change（失焦）事件，语义等价。
+8. 图层多选栈时右侧详情按原版显示 multiSelectHint、预览区同文案；批量跨栈属性同步原版亦无（其多选仅用于批量删除），未发明。
+
+#### 真机验收口径
+
+1. 染色页：选一条预设，添加图片（皮肤外文件应被警告跳过），开着色段选 multiply 改颜色，预览即时变化（先低清后高清补帧）；切 hue-shift 调三偏移，预览色相随之转。保存后回使用模式应用该预设，打开目标皮肤文件核对应被真实染色（预览==文件）。
+2. 裁剪段：开拉伸段设 cropA/cropC，预览构图变化与应用后文件一致；开平铺切 up/down、设 darkenOpacity，预览出现变暗拖影。
+3. var 绑定：对含 tint 变量的皮肤，绑定变量后条目显示 `var:tint:名`；不编辑直接保存，重进仍是引用原串（不被解析值覆写）；到颜色变量处改变量值（四期前可用原版或手改 .osp 外手段），重开预览应随变量现值变化。
+4. 图层页：新建栈，添加 2–3 张图层（注意顺序与选择相反），拖拽换序，改混合模式/不透明度，预览合成随之变；☰ 浮层点 9 宫格右下，层跳到画布右下角；canvas 开关切 max 后画布变大。保存→应用→目标文件与预览一致。
+5. 两页各拖一行到删除区删除、拖行换序，保存后重进顺序不回滚；含未知字段的旧预设（如二期建的）反复保存后字段不丢。

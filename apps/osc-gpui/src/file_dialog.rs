@@ -23,6 +23,9 @@ pub(crate) enum PickFilter {
     Png,
     /// File-operation picker (file-copy-editor.js): all files.
     AllFiles,
+    /// Tint/layer source picker (tint-editor.js / layer-editor.js):
+    /// png/jpg/jpeg only.
+    PngJpg,
 }
 
 /// Show the Windows open-file dialog filtered to image files and
@@ -79,6 +82,7 @@ pub(crate) fn pick_files_native(initial_dir: Option<&str>, filter: PickFilter) -
             ),
             PickFilter::Png => concat!("PNG\0*.png\0", "All files\0*.*\0\0"),
             PickFilter::AllFiles => concat!("All files\0*.*\0\0"),
+            PickFilter::PngJpg => concat!("Image\0*.png;*.jpg;*.jpeg\0", "All files\0*.*\0\0"),
         };
         let filter_wide: Vec<u16> = filter_str.encode_utf16().collect();
         let initial_wide: Vec<u16> = initial_dir

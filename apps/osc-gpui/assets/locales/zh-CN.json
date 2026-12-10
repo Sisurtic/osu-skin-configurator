@@ -624,6 +624,7 @@
   },
   "edit": {
     "stageTint": "着色",
+    "varLiteral": "字面颜色",
     "stageCrop": "裁剪",
     "stageDarken": "暗化",
     "cropA": "切割高度",

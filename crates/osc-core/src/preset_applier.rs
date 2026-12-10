@@ -338,10 +338,78 @@ pub struct TintOp {
     pub light_shift: f64,
 }
 
+/// Build a [`TintOp`] from a stored `fileTints` entry — or from a
+/// layer's tint fields, which use the same key set. Defaults mirror
+/// preset-editor.js's `normalizeTint` (compact storage omits them).
+pub fn tint_op_from_value(v: &Value) -> TintOp {
+    TintOp {
+        tint_enabled: v
+            .get("tintEnabled")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        color: v
+            .get("color")
+            .and_then(|x| x.as_str())
+            .unwrap_or("255,255,255,255")
+            .to_string(),
+        mode: v
+            .get("mode")
+            .and_then(|x| x.as_str())
+            .unwrap_or("replace")
+            .to_string(),
+        crop_enabled: v
+            .get("cropEnabled")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        crop_a: v.get("cropA").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        crop_b: v.get("cropB").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        crop_c: v.get("cropC").and_then(|x| x.as_f64()).unwrap_or(32768.0),
+        crop_d: v.get("cropD").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        crop_tile: v.get("cropTile").and_then(|x| x.as_bool()).unwrap_or(false),
+        crop_tile_dir: v
+            .get("cropTileDir")
+            .and_then(|x| x.as_str())
+            .unwrap_or("down")
+            .to_string(),
+        darken_enabled: v
+            .get("darkenEnabled")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        darken_d: v.get("darkenD").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        darken_opacity: v
+            .get("darkenOpacity")
+            .and_then(|x| x.as_f64())
+            .unwrap_or(0.0),
+        hue_shift: v.get("hueShift").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        sat_shift: v.get("satShift").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        light_shift: v.get("lightShift").and_then(|x| x.as_f64()).unwrap_or(0.0),
+    }
+}
+
+/// Resolve a stored source for PREVIEW purposes: the absolute path
+/// of the file that apply would read (with the `@2x` fallback when
+/// `exact` is off), or `None` when apply would skip the source
+/// (missing / case-mismatched). Thin wrapper over `resolve_source`
+/// with no destination and no warnings sink.
+pub fn resolve_preview_source(skin_path: &str, source: &str, exact: bool) -> Option<String> {
+    resolve_source(skin_path, source, "", exact, "", &mut Vec::new()).map(|(p, _)| p)
+}
+
 fn apply_tint(src: &str, dest: &str, op: &TintOp) -> Result<(), String> {
     let img = image::open(src).map_err(|e| e.to_string())?;
-    let mut rgba = img.to_rgba8();
+    let rgba = process_tint_image(img.to_rgba8(), op);
+    let (w, h) = rgba.dimensions();
+    write_image_by_ext(dest, &rgba, w, h)
+}
 
+/// The full tint pipeline (stage 1 tint → stage 2 crop → stage 3
+/// darken) on an in-memory image — the exact transform `apply_tint`
+/// performs between decode and encode, exposed so the GPUI tint
+/// preview renders precisely what apply will write (the original's
+/// preview used a WebGL approximation of the same math). Callers
+/// previewing a downscaled copy scale the crop/darken parameters
+/// first (they are in source pixels).
+pub fn process_tint_image(mut rgba: image::RgbaImage, op: &TintOp) -> image::RgbaImage {
     // Stage 1: tint (parallelized across pixel rows via rayon).
     apply_tint_stage1(&mut rgba, op);
 
@@ -515,8 +583,7 @@ fn apply_tint(src: &str, dest: &str, op: &TintOp) -> Result<(), String> {
         }
     }
 
-    let (w, h) = rgba.dimensions();
-    write_image_by_ext(dest, &rgba, w, h)
+    rgba
 }
 
 // Write an RGBA buffer to `dest`, picking the encoder by the destination path's
@@ -762,7 +829,7 @@ pub fn apply_tint_stage1(rgba: &mut image::RgbaImage, op: &TintOp) {
 // layer is the source). The blended result is then over-composited onto the
 // accumulator with strength = layerOpacity * layerPixelAlpha. 'normal' = plain
 // alpha-over (no blend).
-fn apply_layers(skin_path: &str, stack: &Value) -> Result<(), String> {
+fn compose_layer_stack(skin_path: &str, stack: &Value) -> Result<image::RgbaImage, String> {
     let dest_rel = stack
         .get("destination")
         .and_then(|v| v.as_str())
@@ -804,37 +871,13 @@ fn apply_layers(skin_path: &str, stack: &Value) -> Result<(), String> {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         if tint_enabled {
-            let top = TintOp {
-                tint_enabled: true,
-                color: l
-                    .get("color")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("255,255,255,255")
-                    .to_string(),
-                // 'replace' is the tint-mode default (mirrors normalizeTint). Note
-                // 'normal' is a BLENDMODE, not a tint mode — legacy presets may carry
-                // it here; the backend's _-fallback happens to be replace-equivalent,
-                // but the GL PREVIEW misreads 'normal' as multiply, so we normalize
-                // on the frontend (preset-editor) to keep preview == apply.
-                mode: l
-                    .get("mode")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("replace")
-                    .to_string(),
-                crop_enabled: false,
-                crop_a: 0.0,
-                crop_b: 0.0,
-                crop_c: 32768.0,
-                crop_d: 0.0,
-                crop_tile: false,
-                crop_tile_dir: "down".to_string(),
-                darken_enabled: false,
-                darken_d: 0.0,
-                darken_opacity: 0.0,
-                hue_shift: l.get("hueShift").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                sat_shift: l.get("satShift").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                light_shift: l.get("lightShift").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            };
+            // Same key set as a fileTints entry; crop/darken fields
+            // are inert here (stage 1 reads only the tint fields).
+            // 'replace' is the tint-mode default (mirrors
+            // normalizeTint). Note 'normal' is a BLENDMODE, not a
+            // tint mode — legacy presets may carry it here; stage
+            // 1's fallback arm is replace-equivalent.
+            let top = tint_op_from_value(l);
             apply_tint_stage1(&mut img, &top);
         }
         let (w, h) = img.dimensions();
@@ -911,6 +954,30 @@ fn apply_layers(skin_path: &str, stack: &Value) -> Result<(), String> {
             }
         }
     }
+
+    Ok(acc)
+}
+
+/// Render a layer stack to its composite image — the exact pixels
+/// `apply_layers` would write, for the GPUI layer preview (the
+/// original's preview composited with canvas2D blend operations,
+/// which approximate this math).
+pub fn render_layer_stack(skin_path: &str, stack: &Value) -> Result<image::RgbaImage, String> {
+    compose_layer_stack(skin_path, stack)
+}
+
+fn apply_layers(skin_path: &str, stack: &Value) -> Result<(), String> {
+    let acc = compose_layer_stack(skin_path, stack)?;
+    let (cw, ch) = acc.dimensions();
+    let dest_rel = stack
+        .get("destination")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let layers = stack
+        .get("layers")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
 
     // Destination path (mirrors tint's three-branch resolution). Uses the
     // LOWEST layer (last in the array) for the source filename + in-place output.
@@ -1468,57 +1535,7 @@ fn apply_one_set(
                 Some(v) => v,
                 None => continue,
             };
-        let op = TintOp {
-            tint_enabled: tint
-                .get("tintEnabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            color: tint
-                .get("color")
-                .and_then(|v| v.as_str())
-                .unwrap_or("255,255,255,255")
-                .to_string(),
-            mode: tint
-                .get("mode")
-                .and_then(|v| v.as_str())
-                .unwrap_or("replace")
-                .to_string(),
-            crop_enabled: tint
-                .get("cropEnabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            crop_a: tint.get("cropA").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            crop_b: tint.get("cropB").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            crop_c: tint
-                .get("cropC")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(32768.0),
-            crop_d: tint.get("cropD").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            crop_tile: tint
-                .get("cropTile")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            crop_tile_dir: tint
-                .get("cropTileDir")
-                .and_then(|v| v.as_str())
-                .unwrap_or("down")
-                .to_string(),
-            darken_enabled: tint
-                .get("darkenEnabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            darken_d: tint.get("darkenD").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            darken_opacity: tint
-                .get("darkenOpacity")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0),
-            hue_shift: tint.get("hueShift").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            sat_shift: tint.get("satShift").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            light_shift: tint
-                .get("lightShift")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0),
-        };
+        let op = tint_op_from_value(tint);
 
         let is_dir_only =
             dest_rel.is_empty() || dest_rel.ends_with('/') || dest_rel.ends_with('\\');
@@ -2700,5 +2717,144 @@ mod resolve_vars_tests {
         assert_eq!(ini.len(), 1);
         assert!(!tints.is_empty());
         assert!(warns.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod preview_pipeline_tests {
+    //! Phase-3 (tint/layer editor) preview plumbing: the in-memory
+    //! pipeline must be the apply pipeline, not an approximation.
+    use super::*;
+    use serde_json::json;
+
+    fn blank_op() -> TintOp {
+        TintOp {
+            tint_enabled: false,
+            color: "255,255,255,255".into(),
+            mode: "replace".into(),
+            crop_enabled: false,
+            crop_a: 0.0,
+            crop_b: 0.0,
+            crop_c: 32768.0,
+            crop_d: 0.0,
+            crop_tile: false,
+            crop_tile_dir: "down".into(),
+            darken_enabled: false,
+            darken_d: 0.0,
+            darken_opacity: 0.0,
+            hue_shift: 0.0,
+            sat_shift: 0.0,
+            light_shift: 0.0,
+        }
+    }
+
+    #[test]
+    fn tint_op_from_value_defaults_and_fields() {
+        // Compact storage: only the fields a save wrote.
+        let op = tint_op_from_value(&json!({"source": "a.png"}));
+        assert!(!op.tint_enabled && !op.crop_enabled);
+        assert_eq!(op.color, "255,255,255,255");
+        assert_eq!(op.mode, "replace");
+        assert_eq!(op.crop_c, 32768.0);
+        let op = tint_op_from_value(&json!({
+            "tintEnabled": true, "mode": "hue-shift", "color": "1,2,3,4",
+            "hueShift": -30, "cropEnabled": true, "cropA": 5, "cropC": 900
+        }));
+        assert!(op.tint_enabled && op.crop_enabled);
+        assert_eq!(op.hue_shift, -30.0);
+        assert_eq!(op.crop_a, 5.0);
+        assert_eq!(op.crop_c, 900.0);
+    }
+
+    #[test]
+    fn process_tint_image_crop_geometry() {
+        // 2x4 source, distinct rows. Crop: tail 1, blank 1, out 6,
+        // no stretch range (whole body stretches): body rows are
+        // source rows 1..4 mapped over output rows 2..6.
+        let mut img = image::RgbaImage::new(2, 4);
+        for y in 0..4 {
+            for x in 0..2 {
+                img.put_pixel(x, y, image::Rgba([10 * (y as u8 + 1), 0, 0, 255]));
+            }
+        }
+        let mut op = blank_op();
+        op.crop_enabled = true;
+        op.crop_a = 1.0;
+        op.crop_b = 1.0;
+        op.crop_c = 6.0;
+        let out = process_tint_image(img, &op);
+        assert_eq!(out.dimensions(), (2, 6));
+        assert_eq!(out.get_pixel(0, 0)[3], 0, "blank row is transparent");
+        assert_eq!(out.get_pixel(0, 1)[0], 10, "tail row 1:1 from source row 0");
+        // Stretch rows: sy = tail + into*b/stretch_out (integer div)
+        // with b=3, stretch_out=4 → output rows 2..6 map to source
+        // rows 1,1,2,3 (values 20,20,30,40).
+        assert_eq!(out.get_pixel(0, 2)[0], 20);
+        assert_eq!(out.get_pixel(0, 3)[0], 20);
+        assert_eq!(out.get_pixel(0, 4)[0], 30);
+        assert_eq!(out.get_pixel(0, 5)[0], 40);
+    }
+
+    #[test]
+    fn process_tint_image_darken_ghost() {
+        // Opaque 1x2 image, crop on with out = source height, darken
+        // shift 1 at 50%: row 0 shows ghost only (alpha halved),
+        // row 1 shows opaque row 0 over ghost of row 1.
+        let mut img = image::RgbaImage::new(1, 2);
+        img.put_pixel(0, 0, image::Rgba([100, 0, 0, 255]));
+        img.put_pixel(0, 1, image::Rgba([0, 0, 200, 255]));
+        let mut op = blank_op();
+        op.crop_enabled = true;
+        op.crop_c = 2.0;
+        op.darken_d = 1.0;
+        op.darken_opacity = 50.0;
+        let out = process_tint_image(img, &op);
+        assert_eq!(out.get_pixel(0, 0)[3], 128, "ghost alpha = 255*0.5 rounded");
+        assert_eq!(out.get_pixel(0, 0)[0], 100, "ghost keeps straight rgb");
+        assert_eq!(out.get_pixel(0, 1)[3], 255);
+        assert_eq!(out.get_pixel(0, 1)[0], 100, "opaque copy of row 0 on top");
+    }
+
+    fn write_png(dir: &std::path::Path, name: &str, px: [u8; 4]) {
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba(px));
+        img.save(dir.join(name)).unwrap();
+    }
+
+    #[test]
+    fn layer_stack_render_and_source_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let sp = dir.path().to_str().unwrap().to_string();
+        write_png(dir.path(), "base.png", [0, 0, 255, 255]);
+        write_png(dir.path(), "top.png", [255, 0, 0, 128]);
+        // @2x fallback: only the SD variant exists, exact off.
+        write_png(dir.path(), "hd.png", [0, 255, 0, 255]);
+
+        let resolved = resolve_preview_source(&sp, "hd@2x.png", false)
+            .expect("falls back to the non-@2x file");
+        assert!(resolved.ends_with("hd.png"));
+        assert!(resolve_preview_source(&sp, "hd@2x.png", true).is_none());
+        assert!(resolve_preview_source(&sp, "nope.png", false).is_none());
+
+        let stack = json!({
+            "destination": "out.png", "canvasMode": "bottom",
+            "layers": [
+                {"source": "top.png", "blendMode": "normal", "opacity": 100},
+                {"source": "base.png", "blendMode": "normal", "opacity": 100}
+            ]
+        });
+        let out = render_layer_stack(&sp, &stack).unwrap();
+        assert_eq!(out.dimensions(), (2, 2));
+        // Half-transparent red over opaque blue, in the backend's
+        // own semantics: blend_rgb first lerps base→source by
+        // strength*alpha (≈0.502), then the over-comp applies the
+        // same factor again → (64, 0, 191). The preview must match
+        // apply exactly, not the naive single-over result.
+        let p = out.get_pixel(0, 0);
+        assert_eq!((p[0], p[1], p[2], p[3]), (64, 0, 191, 255));
+
+        // A stack whose sources are all missing errors like apply.
+        let bad = json!({"destination": "x.png",
+            "layers": [{"source": "gone.png", "blendMode": "normal", "opacity": 100}]});
+        assert!(render_layer_stack(&sp, &bad).is_err());
     }
 }

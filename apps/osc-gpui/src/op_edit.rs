@@ -364,3 +364,124 @@ pub fn reorder_array<T: Clone>(
     }
     (rest, insert_at)
 }
+
+/// Format a number the way JS `String(number)` renders the
+/// values these editors hold: integers without a decimal point.
+pub fn fmt_num(v: f64) -> String {
+    if v == v.trunc() && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+/// The tint table's row plan — the same sequence-collapse as the
+/// file table, keyed on each entry's `source` (tint-editor.js uses
+/// the shared OpTable grouping over the source column).
+pub fn tint_row_plan(ops: &[Value]) -> Vec<FileRow> {
+    file_row_plan(ops, |e| {
+        e.get("source").and_then(|v| v.as_str()).unwrap_or("")
+    })
+}
+
+/// Port of tint-editor.js `normalizeOp`: clamp the crop numbers
+/// against the output height and (when the source's natural
+/// height is known) the source height, at numeric-commit time.
+/// Only an enabled crop stage is normalized; the darken numbers
+/// are deliberately unclamped (they may overflow the canvas).
+pub fn normalize_tint_entry(e: &mut Value, src_h: Option<f64>) {
+    let Some(obj) = e.as_object_mut() else { return };
+    if obj.get("cropEnabled").and_then(|v| v.as_bool()) != Some(true) {
+        return;
+    }
+    let get = |o: &serde_json::Map<String, Value>, k: &str| {
+        o.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0)
+    };
+    let mut a = get(obj, "cropA");
+    let mut d = get(obj, "cropD");
+    let mut c = get(obj, "cropC");
+    if c == 0.0 {
+        c = 32768.0;
+    }
+    let out_h = c.max(1.0);
+    if let Some(src_h) = src_h {
+        if src_h > 0.0 {
+            a = a.min((src_h - d).max(0.0));
+            d = d.min((src_h - a).max(0.0));
+        }
+    }
+    a = a.min(out_h);
+    d = d.min((out_h - a).max(0.0));
+    c = c.max(a);
+    let put = |o: &mut serde_json::Map<String, Value>, k: &str, v: f64| {
+        if let Some(n) = serde_json::Number::from_f64(v) {
+            o.insert(k.to_string(), Value::Number(n));
+        }
+    };
+    put(obj, "cropA", a);
+    put(obj, "cropD", d);
+    put(obj, "cropC", c);
+}
+
+/// Scale a TintOp's pixel-space parameters (crop geometry,
+/// darken shift) by `k` — the preview renders a downscaled copy
+/// of the source, and the crop/darken parameters are in source
+/// pixels.
+pub fn scale_tint_op(op: &mut osc_core::preset_applier::TintOp, k: f64) {
+    op.crop_a *= k;
+    op.crop_b *= k;
+    op.crop_c *= k;
+    op.crop_d *= k;
+    op.darken_d *= k;
+}
+
+/// Tint modes in the original's dropdown grouping order
+/// (tint-editor.js `MODE_GROUPS`): replace stands alone, then
+/// darken/lighten pairs, the light-blend trio, difference pair,
+/// and the HSL family ending in hue-shift.
+pub const TINT_MODE_GROUPS: [&[&str]; 6] = [
+    &["replace"],
+    &["darken", "multiply"],
+    &["lighten", "screen"],
+    &["overlay", "soft-light", "hard-light"],
+    &["difference", "exclusion"],
+    &["hue", "saturation", "color", "luminosity", "hue-shift"],
+];
+
+/// The same modes flattened (click-cycle order for layer tint).
+pub const TINT_MODES_FLAT: [&str; 15] = [
+    "replace",
+    "darken",
+    "multiply",
+    "lighten",
+    "screen",
+    "overlay",
+    "soft-light",
+    "hard-light",
+    "difference",
+    "exclusion",
+    "hue",
+    "saturation",
+    "color",
+    "luminosity",
+    "hue-shift",
+];
+
+/// Layer blend modes (layer-editor.js `BLEND_MODES`): the tint
+/// family minus replace/hue-shift, plus `normal`.
+pub const LAYER_BLEND_MODES: [&str; 14] = [
+    "normal",
+    "darken",
+    "multiply",
+    "lighten",
+    "screen",
+    "overlay",
+    "soft-light",
+    "hard-light",
+    "difference",
+    "exclusion",
+    "hue",
+    "saturation",
+    "color",
+    "luminosity",
+];

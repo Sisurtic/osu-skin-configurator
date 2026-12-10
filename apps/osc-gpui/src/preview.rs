@@ -179,3 +179,14 @@ pub struct VarRow {
     /// Tint rows render after the rgb/rgba rows, below a divider.
     pub is_tint: bool,
 }
+
+/// Wrap an in-memory RGBA image as a GPUI render image (R/B swap
+/// to BGRA, as `decode_preview_image` does) — the tint/layer
+/// editor previews compose their pixels in osc-core and hand the
+/// result over here.
+pub fn rgba_to_render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
+    for px in rgba.pixels_mut() {
+        px.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(rgba), 1)))
+}

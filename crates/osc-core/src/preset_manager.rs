@@ -4253,4 +4253,104 @@ mod editor_tests {
             "group deletes round-trip"
         );
     }
+
+    #[test]
+    fn editor_tint_actions_full_field_set_round_trip() {
+        let (_dir, sp) = fresh_test_skin();
+        let sp = sp.as_str();
+        // The full fileTints field set the phase-3 editor can
+        // produce: both stages enabled, hue-shift offsets, an
+        // @2x exact entry, a var-mode entry, and an unknown key.
+        let tints = json!([
+            {"source": "a@2x.png", "destination": "out/a", "exact": true,
+             "tintEnabled": true, "mode": "multiply", "color": "10,20,30,40"},
+            {"source": "b.png", "destination": "",
+             "tintEnabled": true, "mode": "hue-shift", "color": "255,255,255,128",
+             "hueShift": -45, "satShift": 10, "lightShift": -5,
+             "cropEnabled": true, "cropA": 12, "cropB": 3, "cropC": 1200,
+             "cropD": 40, "cropTile": true, "cropTileDir": "up",
+             "darkenD": 6, "darkenOpacity": 55},
+            {"source": "c.png", "destination": "",
+             "tintEnabled": true, "mode": "replace",
+             "color": "var:tint:main", "varMode": true},
+            {"source": "d.png", "destination": "", "futureKey": [1, 2]}
+        ]);
+        let data = json!({
+            "meta": {"name": "Tints", "description": ""},
+            "actions": {"skinIni": [], "fileCopies": [], "fileDeletes": [],
+                        "fileTints": tints, "fileLayers": []}
+        });
+        let id = save_preset(sp, None, &data).unwrap();
+        let loaded = load_preset(sp, id).expect("preset loads");
+        // Edit only the name, save the blob back — the tint array
+        // must come through byte-for-byte, order included.
+        let mut edited = loaded.clone();
+        edited["meta"]["name"] = json!("Tints2");
+        save_preset(sp, Some(id), &edited).unwrap();
+        let after = load_preset(sp, id).expect("preset reloads");
+        assert_eq!(after["actions"]["fileTints"], tints);
+
+        // Same array through the table-group actions channel.
+        let table = add_group(sp, "T", None, "table").unwrap();
+        let actions = json!({"skinIni": [], "fileCopies": [], "fileDeletes": [],
+                             "fileTints": tints, "fileLayers": []});
+        set_group_actions(sp, table, &actions).unwrap();
+        let scan = scan_skin(sp);
+        let g = scan["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["id"] == json!(table))
+            .expect("table group in scan");
+        assert_eq!(g["actions"]["fileTints"], tints);
+    }
+
+    #[test]
+    fn editor_layer_actions_full_field_set_round_trip() {
+        let (_dir, sp) = fresh_test_skin();
+        let sp = sp.as_str();
+        // The full fileLayers field set: canvasMode 'max', per-layer
+        // tint (solid + hue-shift + var-mode), offsets, exact, and
+        // unknown keys at both levels.
+        let layers = json!([
+            {"destination": "out/comp", "canvasMode": "max", "futureStackKey": "x",
+             "layers": [
+                {"source": "top@2x.png", "exact": true, "blendMode": "overlay",
+                 "opacity": 80, "offsetX": -4, "offsetY": 7,
+                 "tintEnabled": true, "mode": "screen", "color": "1,2,3,4"},
+                {"source": "mid.png", "blendMode": "normal", "opacity": 100,
+                 "tintEnabled": true, "mode": "hue-shift", "color": "255,255,255,200",
+                 "hueShift": 90, "satShift": -20, "lightShift": 15},
+                {"source": "var.png", "blendMode": "multiply", "opacity": 65.5,
+                 "tintEnabled": true, "mode": "replace",
+                 "color": "var:tint:shade", "varMode": true, "futureLayerKey": 9},
+                {"source": "base.png", "blendMode": "normal", "opacity": 100}
+             ]},
+            {"destination": "", "layers": []}
+        ]);
+        let data = json!({
+            "meta": {"name": "Layers", "description": ""},
+            "actions": {"skinIni": [], "fileCopies": [], "fileDeletes": [],
+                        "fileTints": [], "fileLayers": layers}
+        });
+        let id = save_preset(sp, None, &data).unwrap();
+        let mut loaded = load_preset(sp, id).expect("preset loads");
+        loaded["meta"]["name"] = json!("Layers2");
+        save_preset(sp, Some(id), &loaded).unwrap();
+        let after = load_preset(sp, id).expect("preset reloads");
+        assert_eq!(after["actions"]["fileLayers"], layers);
+
+        let table = add_group(sp, "T", None, "table").unwrap();
+        let actions = json!({"skinIni": [], "fileCopies": [], "fileDeletes": [],
+                             "fileTints": [], "fileLayers": layers});
+        set_group_actions(sp, table, &actions).unwrap();
+        let scan = scan_skin(sp);
+        let g = scan["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["id"] == json!(table))
+            .expect("table group in scan");
+        assert_eq!(g["actions"]["fileLayers"], layers);
+    }
 }
